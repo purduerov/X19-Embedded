@@ -95,7 +95,7 @@ struct CanFrame {
 // ============================================================================
 
 class ThrusterKinematics {
-public:
+  public:
     static float clamp_axis(float val) {
         if (std::isnan(val) || std::isinf(val)) {
             return 0.0f;
@@ -113,7 +113,7 @@ public:
      * 1.0, the entire group is scaled down proportionally to preserve vehicle
      * direction rather than clipping individual actuators.
      */
-    static rov_thruster_cmd_t mix(const JoystickInput& input) {
+    static rov_thruster_cmd_t mix(const JoystickInput &input) {
         rov_thruster_cmd_t cmd;
         for (int i = 0; i < 8; ++i) {
             cmd.pwm_us[i] = ROV_PWM_STOP_US;
@@ -127,12 +127,7 @@ public:
         const float pitch = clamp_axis(input.pitch);
 
         // Horizontal layout (T1..T4: FR, FL, RR, RL)
-        float horiz[4] = {
-            fwd - strf - yaw,
-            fwd + strf + yaw,
-            fwd + strf - yaw,
-            fwd - strf + yaw
-        };
+        float horiz[4] = {fwd - strf - yaw, fwd + strf + yaw, fwd + strf - yaw, fwd - strf + yaw};
 
         float max_h = 1.0f;
         for (int i = 0; i < 4; ++i) {
@@ -145,12 +140,7 @@ public:
         }
 
         // Vertical layout (T5..T8: FR, FL, RR, RL)
-        float vertical_vals[4] = {
-            vert - roll - pitch,
-            vert + roll - pitch,
-            vert - roll + pitch,
-            vert + roll + pitch
-        };
+        float vertical_vals[4] = {vert - roll - pitch, vert + roll - pitch, vert - roll + pitch, vert + roll + pitch};
 
         float max_v = 1.0f;
         for (int i = 0; i < 4; ++i) {
@@ -182,12 +172,12 @@ public:
 // ============================================================================
 
 class ICanTransport {
-public:
+  public:
     virtual ~ICanTransport() = default;
     virtual bool open() = 0;
     virtual void close() = 0;
-    virtual bool send(uint32_t can_id, const uint8_t* data, uint8_t len) = 0;
-    virtual bool receive(CanFrame& frame, uint32_t timeout_ms) = 0;
+    virtual bool send(uint32_t can_id, const uint8_t *data, uint8_t len) = 0;
+    virtual bool receive(CanFrame &frame, uint32_t timeout_ms) = 0;
 };
 
 // ============================================================================
@@ -195,7 +185,7 @@ public:
 // ============================================================================
 
 class SilTcpTransport : public ICanTransport {
-private:
+  private:
     std::string host;
     int port;
     socket_handle_t sock{INVALID_SOCKET};
@@ -209,12 +199,10 @@ private:
     };
 #pragma pack(pop)
 
-public:
+  public:
     SilTcpTransport(std::string h, int p) : host(std::move(h)), port(p) {}
 
-    ~SilTcpTransport() override {
-        close();
-    }
+    ~SilTcpTransport() override { close(); }
 
     bool open() override {
 #ifdef _WIN32
@@ -235,7 +223,7 @@ public:
         addr.sin_port = htons(static_cast<uint16_t>(port));
         inet_pton(AF_INET, host.c_str(), &addr.sin_addr);
 
-        if (connect(sock, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0) {
+        if (connect(sock, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) != 0) {
             CLOSE_SOCKET(sock);
             sock = INVALID_SOCKET;
             return false;
@@ -262,22 +250,22 @@ public:
         }
     }
 
-    bool send(uint32_t can_id, const uint8_t* data, uint8_t len) override {
+    bool send(uint32_t can_id, const uint8_t *data, uint8_t len) override {
         if (IS_INVALID_SOCKET(sock) || len > 64) {
             return false;
         }
         SilPacket pkt{};
-        pkt.magic = 0x524F5643; // "ROVC"
+        pkt.magic = 0x524F5643;  // "ROVC"
         pkt.id = can_id;
         pkt.len = len;
         if (data && len > 0) {
             std::memcpy(pkt.data, data, len);
         }
-        const int sent = ::send(sock, reinterpret_cast<const char*>(&pkt), sizeof(pkt), 0);
+        const int sent = ::send(sock, reinterpret_cast<const char *>(&pkt), sizeof(pkt), 0);
         return sent == static_cast<int>(sizeof(pkt));
     }
 
-    bool receive(CanFrame& frame, uint32_t timeout_ms) override {
+    bool receive(CanFrame &frame, uint32_t timeout_ms) override {
         if (IS_INVALID_SOCKET(sock)) {
             return false;
         }
@@ -297,7 +285,7 @@ public:
         int received = 0;
         const int target = static_cast<int>(sizeof(pkt));
         while (received < target) {
-            const int n = ::recv(sock, reinterpret_cast<char*>(&pkt) + received, target - received, 0);
+            const int n = ::recv(sock, reinterpret_cast<char *>(&pkt) + received, target - received, 0);
             if (n <= 0) {
                 return false;
             }
@@ -321,16 +309,14 @@ public:
 
 #ifdef __linux__
 class SocketCanTransport : public ICanTransport {
-private:
+  private:
     std::string interface_name;
     int sock{-1};
 
-public:
+  public:
     explicit SocketCanTransport(std::string iface) : interface_name(std::move(iface)) {}
 
-    ~SocketCanTransport() override {
-        close();
-    }
+    ~SocketCanTransport() override { close(); }
 
     bool open() override {
         sock = socket(PF_CAN, SOCK_RAW, CAN_RAW);
@@ -359,7 +345,7 @@ public:
         addr.can_family = AF_CAN;
         addr.can_ifindex = ifr.ifr_ifindex;
 
-        if (bind(sock, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
+        if (bind(sock, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) < 0) {
             perror("[SocketCAN] bind failed");
             close();
             return false;
@@ -376,14 +362,14 @@ public:
         }
     }
 
-    bool send(uint32_t can_id, const uint8_t* data, uint8_t len) override {
+    bool send(uint32_t can_id, const uint8_t *data, uint8_t len) override {
         if (sock < 0 || len > 64) {
             return false;
         }
         struct canfd_frame frame{};
         frame.can_id = can_id;
         frame.len = len;
-        frame.flags = CANFD_BRS; // Bit Rate Switch (5 Mbps data phase)
+        frame.flags = CANFD_BRS;  // Bit Rate Switch (5 Mbps data phase)
         if (data && len > 0) {
             std::memcpy(frame.data, data, len);
         }
@@ -391,7 +377,7 @@ public:
         return bytes_sent == sizeof(frame);
     }
 
-    bool receive(CanFrame& frame, uint32_t timeout_ms) override {
+    bool receive(CanFrame &frame, uint32_t timeout_ms) override {
         if (sock < 0) {
             return false;
         }
@@ -426,7 +412,7 @@ public:
 // ============================================================================
 
 class PiGateway {
-private:
+  private:
     std::unique_ptr<ICanTransport> transport;
     std::atomic<bool> running{false};
     std::atomic<bool> emergency_stop{false};
@@ -439,11 +425,10 @@ private:
     rov_env_telemetry_t latest_env{};
     rov_power_telemetry_t latest_power{};
 
-public:
-    PiGateway(std::unique_ptr<ICanTransport> t, bool v = false)
-        : transport(std::move(t)), verbose(v) {}
+  public:
+    PiGateway(std::unique_ptr<ICanTransport> t, bool v = false) : transport(std::move(t)), verbose(v) {}
 
-    void set_joystick(const JoystickInput& js) {
+    void set_joystick(const JoystickInput &js) {
         latest_joystick = js;
         last_joystick_time = std::chrono::steady_clock::now();
     }
@@ -455,7 +440,7 @@ public:
         std::cerr << "\n[PiGateway] *** EMERGENCY STOP TRIGGERED ***\n";
     }
 
-    void process_incoming_frame(const CanFrame& frame) {
+    void process_incoming_frame(const CanFrame &frame) {
         if (frame.id == ROV_CAN_ID_EMERGENCY_BREAK) {
             if (frame.len >= 2 && frame.data[0] == 0xAA && frame.data[1] == 0x55) {
                 emergency_stop = true;
@@ -467,26 +452,23 @@ public:
         } else if (frame.id == ROV_CAN_ID_NAV_TELEMETRY) {
             if (rov_can_unpack_nav_telemetry(frame.data, frame.len, &latest_nav) == ROV_OK) {
                 if (verbose) {
-                    std::printf("[NAV 0x200] Depth: %5.2fm | Gyro: (%+5.2f, %+5.2f, %+5.2f) | Quat: (%4.2f, %4.2f, %4.2f, %4.2f)\n",
-                                static_cast<double>(latest_nav.depth_meters),
-                                static_cast<double>(latest_nav.gyro_x_rad_s),
-                                static_cast<double>(latest_nav.gyro_y_rad_s),
-                                static_cast<double>(latest_nav.gyro_z_rad_s),
-                                static_cast<double>(latest_nav.q_w),
-                                static_cast<double>(latest_nav.q_x),
-                                static_cast<double>(latest_nav.q_y),
-                                static_cast<double>(latest_nav.q_z));
+                    std::printf(
+                        "[NAV 0x200] Depth: %5.2fm | Gyro: (%+5.2f, %+5.2f, %+5.2f) | Quat: (%4.2f, %4.2f, %4.2f, "
+                        "%4.2f)\n",
+                        static_cast<double>(latest_nav.depth_meters), static_cast<double>(latest_nav.gyro_x_rad_s),
+                        static_cast<double>(latest_nav.gyro_y_rad_s), static_cast<double>(latest_nav.gyro_z_rad_s),
+                        static_cast<double>(latest_nav.q_w), static_cast<double>(latest_nav.q_x),
+                        static_cast<double>(latest_nav.q_y), static_cast<double>(latest_nav.q_z));
                 }
             }
         } else if (frame.id == ROV_CAN_ID_ENV_TELEMETRY) {
             if (rov_can_unpack_env_telemetry(frame.data, frame.len, &latest_env) == ROV_OK) {
                 if (verbose) {
-                    std::printf("[ENV 0x210] Press: %6.1fhPa | Hum: %4.1f%% | Temp: %4.1fC | Leak: 0x%02X | 5V Rail: %4.2fV\n",
-                                static_cast<double>(latest_env.pressure_hpa),
-                                static_cast<double>(latest_env.humidity_pct),
-                                static_cast<double>(latest_env.temperature_c),
-                                latest_env.leak_flags,
-                                static_cast<double>(latest_env.rail_voltage_mv) / 1000.0);
+                    std::printf(
+                        "[ENV 0x210] Press: %6.1fhPa | Hum: %4.1f%% | Temp: %4.1fC | Leak: 0x%02X | 5V Rail: %4.2fV\n",
+                        static_cast<double>(latest_env.pressure_hpa), static_cast<double>(latest_env.humidity_pct),
+                        static_cast<double>(latest_env.temperature_c), latest_env.leak_flags,
+                        static_cast<double>(latest_env.rail_voltage_mv) / 1000.0);
                 }
             }
         } else if (frame.id == ROV_CAN_ID_POWER_TELEMETRY) {
@@ -528,8 +510,8 @@ public:
             // 2. Watchdog & Thruster Command Transmission (CAN 0x100)
             rov_thruster_cmd_t thruster_cmd;
             const auto elapsed_since_js = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - last_joystick_time
-            ).count();
+                                              std::chrono::steady_clock::now() - last_joystick_time)
+                                              .count();
 
             // If emergency stop is active or joystick timed out (>250ms), send neutral PWM
             if (emergency_stop || elapsed_since_js > 250) {
@@ -569,18 +551,16 @@ public:
         std::cout << "[PiGateway] Shutdown complete. Sent neutral safety frame.\n";
     }
 
-    void stop() {
-        running = false;
-    }
+    void stop() { running = false; }
 };
 
-} // namespace rov
+}  // namespace rov
 
 // ============================================================================
 // CLI & Main Entrypoint
 // ============================================================================
 
-static void print_usage(const char* prog) {
+static void print_usage(const char *prog) {
     std::cout << "Usage: " << prog << " [options]\n"
               << "Options:\n"
               << "  --sil <host:port>   Connect to SIL Bridge server (default: 127.0.0.1:8765)\n"
@@ -643,7 +623,7 @@ static int run_mix_self_test() {
     return 0;
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
     std::string sil_addr = "127.0.0.1:8765";
     std::string can_iface = "";
     bool verbose = false;
