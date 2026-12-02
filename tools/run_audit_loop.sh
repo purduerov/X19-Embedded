@@ -4,7 +4,7 @@ set -euo pipefail
 # ── Configuration ───────────────────────────────────────────────────────────
 INTERVAL="${INTERVAL:-3600}"        # seconds between cycles
 DRY="${DRY:-false}"                 # set to true for dry-run
-ONCE="${ONCE:-false}"               # set to true to run once then exit
+ONCE="${ONCE:-true}"                # default to once (launchd or manual control)
 
 CLANG_TIDY="/opt/homebrew/opt/llvm/bin/clang-tidy"
 CLANG_FORMAT="/opt/homebrew/opt/llvm/bin/clang-format"
@@ -203,9 +203,25 @@ run_cycle() {
         return 0
     fi
 
-    # Step 6: Commit and push
-    log "  Changes detected: ${has_changes} files modified"
+    # Step 5b: Stage and check the diff
     git add -A
+    local diff_output
+    diff_output=$(git diff --cached --stat 2>&1)
+    local diff_lines
+    diff_lines=$(echo "$diff_output" | tail -1)
+    # Extract total changes: "N files changed, X insertions(+), Y deletions(-)"
+    local total_changes
+    total_changes=$(echo "$diff_output" | tail -1 | grep -oP '\d+(?= insertion)' || echo "0")
+
+    if [[ "$total_changes" -eq 0 ]]; then
+        log "  No actual changes detected (formatting already applied)"
+        git reset --quiet HEAD 2>/dev/null || true
+        return 0
+    fi
+
+    log "  Changes detected: $diff_lines"
+
+    # Step 6: Commit and push
     git commit -m "audit: automated clang-tidy fixes (cycle ${CYCLE})" 2>&1 || true
     git push -u --force-with-lease origin "$branch_name" 2>&1 || {
         log "  ✗ Push failed"; return 1
