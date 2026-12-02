@@ -273,6 +273,17 @@ EOF
     git branch -D "$branch_name" 2>/dev/null || true
 }
 
+# ── Command-line argument parsing ───────────────────────────────────────────
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --once)    ONCE=true;       shift ;;
+        --dry)     DRY=true;        shift ;;
+        --interval) INTERVAL="$2"; shift 2 ;;
+        --help)    echo "Usage: $0 [--once] [--dry] [--interval SECS]"; exit 0 ;;
+        *)         echo "Unknown option: $1"; exit 1 ;;
+    esac
+done
+
 # ── Entry point ─────────────────────────────────────────────────────────────
 
 log "Starting audit loop (interval=${INTERVAL}s, dry=${DRY})"
