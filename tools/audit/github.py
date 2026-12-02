@@ -65,21 +65,24 @@ def _build_pr_body(
     files_changed: list[str],
 ) -> str:
     """Build PR body markdown."""
+    test_status = "✅ Passed" if test_passed else "❌ Failed"
+    file_list = "\n".join(f"- {f}" for f in files_changed)
+
     body = f"""## Automated Code Quality Audit
 
 **Date:** {datetime.now():%Y-%m-%d %H:%M:%S}
 **Tool:** clang-tidy + clang-format
 **Warnings found:** {warnings_count}
-**Tests:** {'✅ Passed' if test_passed else '❌ Failed'}
+**Tests:** {test_status}
 
 ### Files Changed
 ```
-" + "\n".join(f"- {f}" for f in files_changed) + "
+{file_list}
 ```
 """
 
     if warnings_list:
-        body += f"\n### Warnings (sample)\n```\n"
+        body += f"### Warnings (sample)\n```\n"
         body += "\n".join(warnings_list[:20])
         body += "\n```\n"
 
