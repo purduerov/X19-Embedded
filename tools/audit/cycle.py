@@ -9,12 +9,11 @@ from audit.static_analysis import run_clang_tidy, run_clang_format
 from audit.tests import run_tests
 from audit.git_utils import (
     git_fetch, git_checkout, git_commit, git_push,
-    git_diff_stat, git_diff_names, git_status_porcelain,
+    git_diff_names, git_status_porcelain,
     git_branch_list, git_reset_hard, git_stash_save,
-    git_stash_pop, git_delete_branch, git_stdout,
+    git_stash_pop, git_delete_branch,
 )
 from audit.github import create_pr, get_pr_number, check_pr_comments
-from audit.collector import collect_all
 
 
 def log(msg: str, prefix: str = "[audit]") -> None:
@@ -64,32 +63,31 @@ def run_cycle(dry: bool = False) -> bool:
     branch_name = "audit/fix"
     if branch_name in git_branch_list():
         git_checkout(branch_name)
-        git_reset_hard()
-        git_fetch()
-        git_checkout("origin/master")
-        git_checkout(branch_name)
+        git_reset_hard("origin/master")
     else:
         git_checkout(branch_name, create=True, from_branch="origin/master")
 
     # 7. Apply formatting and check for changes
     run_clang_format(files)
 
-    diff_stat = git_diff_stat()
-    if not diff_stat or "no changes" in diff_stat.lower():
+    # Check for changes using git status
+    status = git_status_porcelain()
+    if not status or status.strip() == "":
         log("  No actual changes detected (formatting already applied)")
         git_checkout("master")
         git_delete_branch(branch_name)
         git_stash_pop()
         return True
 
-    log(f"  Changes detected:\n{diff_stat}")
+    modified_files = [s.split()[1] for s in status.splitlines() if len(s.split()) >= 2]
+    log(f"  Changes detected: {len(modified_files)} file(s) modified")
 
     # 8. Commit and push
     git_commit("audit: automated clang-tidy fixes")
     git_push(branch_name, force=True)
 
     # 9. Create PR
-    files_changed = git_diff_names()
+    files_changed = git_diff_names("HEAD~1")
     pr_url = create_pr(
         branch=branch_name,
         warnings_count=warnings_count,
