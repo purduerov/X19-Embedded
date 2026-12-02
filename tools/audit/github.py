@@ -38,20 +38,27 @@ def create_pr(
         warnings_count, test_passed, warnings_list, files_changed
     )
 
-    # Create PR
-    result = gh(
-        "pr", "create",
-        "--base", "master",
-        "--head", branch,
-        "--title", "audit: automated clang-tidy fixes",
-        "--body", pr_body,
-        "--label", label,
-    )
+    # First try to get existing PR
+    existing = _get_existing_pr_url(branch)
+    if existing:
+        return existing
+
+    # Create new PR
+    try:
+        result = gh(
+            "pr", "create",
+            "--base", "master",
+            "--head", branch,
+            "--title", "audit: automated clang-tidy fixes",
+            "--body", pr_body,
+            "--label", label,
+            "--fill",  # Don't open editor
+        )
+    except Exception:
+        return None
 
     if not result or "already exists" in result.lower():
-        # Try to get existing PR
-        pr_url = _get_existing_pr_url(branch)
-        return pr_url
+        return _get_existing_pr_url(branch)
 
     # Get PR URL
     pr_url = gh("pr", "view", "--json", "url", "-q", ".url")
