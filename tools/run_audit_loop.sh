@@ -265,12 +265,72 @@ EOF
         return 1
     }
 
-    log "  ✓ PR created: $(gh pr view --json url -q '.url' 2>/dev/null || echo 'N/A')"
+    local pr_url
+    pr_url=$(gh pr view --json url -q '.url' 2>/dev/null || echo 'N/A')
+    log "  ✓ PR created: $pr_url"
+
+    # Step 8: Check for PR review comments
+    local pr_number
+    pr_number=$(gh pr view --json number -q '.number' 2>/dev/null || echo "")
+    if [[ -n "$pr_number" ]]; then
+        log "▶ Checking PR #${pr_number} for comments..."
+        check_pr_comments "$pr_number" "$branch_name" "$saved_branch"
+    fi
 
     # Cleanup
     rm -f "$pr_body" "$warnings_file"
     git checkout "$saved_branch" 2>/dev/null || true
     git branch -D "$branch_name" 2>/dev/null || true
+}
+
+# ── Check PR comments and apply fixes ───────────────────────────────────────
+check_pr_comments() {
+    local pr_number="$1"
+    local branch_name="$2"
+    local saved_branch="$3"
+
+    # Get all comments on the PR
+    local comments
+    comments=$(gh pr view "$pr_number" --comments --json comments -q '.comments[]?.body' 2>/dev/null || echo "")
+
+    if [[ -z "$comments" || "$comments" == "null" ]]; then
+        log "  ℹ No comments on PR"
+        return 0
+    fi
+
+    # Check for review requests or fix requests
+    local needs_fix=false
+    while IFS= read -r comment; do
+        if echo "$comment" | grep -qi "fix\|change\|please\|could you"; then
+            needs_fix=true
+            log "  ℹ Found actionable comment on PR #${pr_number}"
+        fi
+    done <<< "$comments"
+
+    if [[ "$needs_fix" == false ]]; then
+        log "  ℹ No actionable comments found"
+        return 0
+    fi
+
+    log "▶ Attempting to address PR #${pr_number} comments..."
+    git checkout "$branch_name" 2>/dev/null || {
+        log "  ✗ Could not checkout $branch_name"
+        return 1
+    }
+
+    # For now, just log what was found — actual auto-fixing of review comments
+    # would require parsing specific patterns (e.g., "rename X to Y")
+    local comment_count
+    comment_count=$(echo "$comments" | grep -c '.' || echo 0)
+    log "  ℹ $comment_count comment(s) found — manual review recommended"
+    log "  ℹ View PR: https://github.com/purduerov/X19-Embedded/pull/${pr_number}"
+
+    # Push the branch in case there are any auto-fixes to apply
+    git push --force-with-lease origin "$branch_name" 2>&1 || {
+        log "  ⚠ Push failed (may have no new changes)"
+    }
+
+    git checkout "$saved_branch" 2>/dev/null || true
 }
 
 # ── Command-line argument parsing ───────────────────────────────────────────
