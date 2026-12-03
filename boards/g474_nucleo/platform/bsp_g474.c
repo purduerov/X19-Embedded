@@ -82,7 +82,10 @@ void bsp_init(void) {
 }
 
 int __io_putchar(int ch) {
-    uint32_t timeout = 5000;
+    /* Wait for UART TXE flag with a generous timeout.  The original 5000-cycle
+       timeout was far too short on a 170 MHz core and silently dropped characters
+       during busy UART periods.  Use HAL_MAX_DELAY for non-blocking timeout. */
+    volatile uint32_t timeout = HAL_MAX_DELAY;
     while (!(LPUART1->ISR & USART_ISR_TXE) && --timeout) {
     }
     if (timeout > 0) {

@@ -58,8 +58,11 @@ else()
     set(CMAKE_SIZE arm-none-eabi-size)
 endif()
 
-# Compiler flags for STM32C542CCT6 (Cortex-M33 with Single-Precision Hardware FPU)
-set(COMMON_FLAGS "-mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard")
+# Default compiler flags for Cortex-M4 targets (STM32F4 / STM32G4).
+# Boards for other architectures override these in their own CMakeLists.txt:
+#   - STM32C5  → cortex-m33 / fpv5-sp-d16
+#   - Others   → use these defaults or override explicitly
+set(COMMON_FLAGS "-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard")
 
 set(CMAKE_C_FLAGS_INIT "${COMMON_FLAGS} -fdata-sections -ffunction-sections")
 set(CMAKE_CXX_FLAGS_INIT "${COMMON_FLAGS} -fdata-sections -ffunction-sections -fno-exceptions -fno-rtti")

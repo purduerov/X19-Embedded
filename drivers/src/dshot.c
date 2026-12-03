@@ -151,6 +151,13 @@ bool dshot_cmd_request(dshot_cmd_queue_t *queue, uint8_t cmd_code) {
 
 uint16_t dshot_cmd_get_frame(dshot_cmd_queue_t *queue, uint16_t throttle, bool telemetry) {
     if (queue == (void *)0) {
+        /* Clamp to valid throttle range [48..2047] to prevent sending ESC
+           configuration commands (codes 0..47) when a controller sends a
+           low or zero throttle value.  DShot special commands 0-47 are for
+           beeps, direction, 3D mode, and save-settings — not normal thrust. */
+        if (throttle < DSHOT_MIN_THROTTLE) {
+            throttle = DSHOT_MIN_THROTTLE;
+        }
         return dshot_prepare_packet(throttle, telemetry, false);
     }
     if (queue->state == DSHOT_CMD_STATE_SENDING) {
@@ -162,6 +169,10 @@ uint16_t dshot_cmd_get_frame(dshot_cmd_queue_t *queue, uint16_t throttle, bool t
             queue->state = DSHOT_CMD_STATE_IDLE;
         }
         return frame;
+    }
+    /* Clamp to valid throttle range [48..2047] in the normal path too. */
+    if (throttle < DSHOT_MIN_THROTTLE) {
+        throttle = DSHOT_MIN_THROTTLE;
     }
     return dshot_prepare_packet(throttle, telemetry, queue->invert_crc);
 }
