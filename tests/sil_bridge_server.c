@@ -17,6 +17,11 @@
  *   --cycles <N>          Exit after N simulation cycles (0 = run indefinitely).
  *   --fast-forward <N>    Run N cycles as fast as possible (no real-time sleep).
  *                         Physics engine is enabled. Useful for CI burn-in.
+ *   --realtime            Pace the engine at true 100 Hz wall clock (default).
+ *   --logical             Run the engine as fast as the host allows (no sleep).
+ *                         Timing-sensitive checks (arming gate, slew ramps) are
+ *                         unobservable at speed; the 3000 ms gate closes in
+ *                         ~11 ms of wall time.
  */
 
 #include "mocks/mock_bme280.h"
@@ -50,6 +55,7 @@ typedef SOCKET socket_t;
 #define CLOSE_SOCKET(s)      closesocket(s)
 #else
 #include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <signal.h>
@@ -97,9 +103,26 @@ static void platform_sleep_ms(uint32_t ms) {
 #endif
 }
 
-static bool send_sil_frame(socket_t sock, uint32_t id, const uint8_t *data, uint8_t len) {
+/*
+ * Result of one non-blocking frame write.
+ *
+ * SIL_SEND_BACKPRESSURE exists because the client socket is non-blocking:
+ * when the peer stops reading (a dashboard re-render, a pause between test
+ * checks), send() legitimately returns EWOULDBLOCK. That is flow control,
+ * not a dead client. The old code collapsed "would block" and "error" into
+ * one false and callers closed the connection, which killed healthy
+ * sessions and made every check downstream of the drop fail. Now the frame
+ * is dropped and the connection lives.
+ */
+typedef enum {
+    SIL_SEND_OK = 0,
+    SIL_SEND_BACKPRESSURE,
+    SIL_SEND_ERROR
+} sil_send_result_t;
+
+static sil_send_result_t send_sil_frame(socket_t sock, uint32_t id, const uint8_t *data, uint8_t len) {
     if (len > 64U) {
-        return false;
+        return SIL_SEND_ERROR;
     }
 
     sil_can_packet_t packet;
@@ -110,7 +133,32 @@ static bool send_sil_frame(socket_t sock, uint32_t id, const uint8_t *data, uint
     if (len > 0U && data != NULL) {
         memcpy(packet.data, data, len);
     }
-    return send(sock, (const char *)&packet, (int)sizeof(packet), 0) == (int)sizeof(packet);
+
+#ifdef _WIN32
+    int sent = send(sock, (const char *)&packet, (int)sizeof(packet), 0);
+    if (sent == (int)sizeof(packet)) {
+        return SIL_SEND_OK;
+    }
+    if (sent == SOCKET_ERROR) {
+        int err = WSAGetLastError();
+        if (err == WSAEWOULDBLOCK || err == WSAEINTR) {
+            return SIL_SEND_BACKPRESSURE;
+        }
+    }
+#else
+    ssize_t sent = send(sock, (const char *)&packet, (int)sizeof(packet), 0);
+    if (sent == (ssize_t)sizeof(packet)) {
+        return SIL_SEND_OK;
+    }
+    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        return SIL_SEND_BACKPRESSURE;
+    }
+#endif
+    /* sent == 0 cannot happen at this size, and a partial write (0 < sent <
+     * sizeof(packet)) would split the frame and desynchronise the client's
+     * parser - poison its stream buffer. Treat both as a hard error so the
+     * peer reconnects onto a clean stream instead of reading garbage. */
+    return SIL_SEND_ERROR;
 }
 
 typedef enum { SIL_MODE_LOGICAL, SIL_MODE_REALTIME } sil_scheduler_mode_t;
@@ -119,7 +167,12 @@ int main(int argc, char **argv) {
     int port = SIL_BRIDGE_DEFAULT_PORT;
     int max_cycles = 0;   /* 0 = run indefinitely */
     int fast_forward = 0; /* 0 = disabled; > 0 = run N cycles headless and exit */
-    static sil_scheduler_mode_t s_mode = SIL_MODE_LOGICAL;
+    /* Default to REALTIME: every launcher (tests, dashboards, hand-runs) starts
+     * this binary without a mode flag and expects the 100 Hz wall-clock pace the
+     * checks are timed against. LOGICAL races at hundreds of x real time, which
+     * closes the 3000 ms arming gate (app.c:24) in ~11 ms of wall time - before
+     * a client can even connect - and starves every sim-time-budgeted check. */
+    static sil_scheduler_mode_t s_mode = SIL_MODE_REALTIME;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
@@ -413,7 +466,10 @@ int main(int argc, char **argv) {
             status[20] = (uint8_t)((sim_time_ms >> 8U) & 0xFFU);
             status[21] = (uint8_t)((sim_time_ms >> 16U) & 0xFFU);
             status[22] = (uint8_t)(sim_time_ms >> 24U);
-            if (!send_sil_frame(client_fd, SIL_CAN_ID_OUTPUT_STATUS, status, sizeof(status))) {
+            /* SIL_SEND_BACKPRESSURE drops this snapshot but keeps the session
+             * alive; only a real error closes the connection. */
+            if (send_sil_frame(client_fd, SIL_CAN_ID_OUTPUT_STATUS, status, sizeof(status))
+                == SIL_SEND_ERROR) {
                 CLOSE_SOCKET(client_fd);
                 client_fd = INVALID_SOCKET;
             }
@@ -455,17 +511,13 @@ int main(int argc, char **argv) {
                 }
 
                 if (should_send) {
-                    sil_can_packet_t tx_pkt;
-                    memset(&tx_pkt, 0, sizeof(tx_pkt));
-                    tx_pkt.magic = SIL_MAGIC_HEADER;
-                    tx_pkt.id = rx_id;
-                    uint8_t copy_len = (rx_len > sizeof(tx_pkt.data)) ? (uint8_t)sizeof(tx_pkt.data) : rx_len;
-                    tx_pkt.len = copy_len;
-                    if (copy_len > 0) {
-                        memcpy(tx_pkt.data, rx_data, copy_len);
-                    }
-                    int sent = send(client_fd, (const char *)&tx_pkt, sizeof(sil_can_packet_t), 0);
-                    if (sent <= 0) {
+                    /* CAN payloads are capped at 64 B; the clamp matches
+                     * sil_can_packet_t.data. Route through send_sil_frame so
+                     * backpressure drops the frame instead of killing the
+                     * connection, and a partial write can never reach the
+                     * wire half-written. */
+                    uint8_t copy_len = (rx_len > (uint8_t)64U) ? (uint8_t)64U : rx_len;
+                    if (send_sil_frame(client_fd, rx_id, rx_data, copy_len) == SIL_SEND_ERROR) {
                         CLOSE_SOCKET(client_fd);
                         client_fd = INVALID_SOCKET;
                     }
