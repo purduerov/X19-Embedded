@@ -53,7 +53,7 @@ typedef SOCKET socket_handle_t;
 typedef int socket_handle_t;
 #define INVALID_SOCKET       (-1)
 #define IS_INVALID_SOCKET(s) ((s) < 0)
-#define CLOSE_SOCKET(s)      close(s)
+#define CLOSE_SOCKET(s)      ::close(s)
 #endif
 
 #ifdef __linux__

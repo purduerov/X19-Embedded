@@ -371,11 +371,15 @@ add_test(
 add_target_startup_contract(3 node3_power_slab)
 
 # Test-time drift guard: the CMake test registry must agree with rov.toml.
+find_program(PYTHON3_EXECUTABLE NAMES python3 python)
+if(NOT PYTHON3_EXECUTABLE)
+    message(FATAL_ERROR "python3/python not found; cannot run Python tests")
+endif()
 add_test(NAME test_registry_consistency
-    COMMAND python ${CMAKE_CURRENT_SOURCE_DIR}/test_registry_consistency.py)
+    COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_registry_consistency.py)
 set_tests_properties(test_registry_consistency PROPERTIES LABELS "suite:shared")
 add_test(NAME test_suite_manifest
-    COMMAND python ${CMAKE_CURRENT_SOURCE_DIR}/test_suite_manifest.py --build-dir ${CMAKE_BINARY_DIR})
+    COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_suite_manifest.py --build-dir ${CMAKE_BINARY_DIR})
 set_tests_properties(test_suite_manifest PROPERTIES LABELS "suite:shared")
 
 # Software-in-the-Loop (SIL) Bridge Server (Host Native Only)

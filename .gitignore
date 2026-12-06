@@ -49,3 +49,6 @@ nodes/*/.vscode/
 !.agents/hooks/
 !.agents/skills/
 .freebuff/
+
+# Audit tool session metadata (never commit)
+.pi-glla/
