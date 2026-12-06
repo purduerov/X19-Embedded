@@ -65,7 +65,13 @@ def make_scratch(tmp: Path) -> ScratchEnv:
     seed_dir = repo / "drivers" / "src"
     seed_dir.mkdir(parents=True)
     (seed_dir / "seed.c").write_text("int seed(void){return 0;}\n")
-    _run(repo, "add", "drivers/src/seed.c")
+    # Realistic repo config: clang-tidy 21 refuses to run with no checks
+    # enabled ("Error: no checks enabled."), so the scratch repo needs one
+    # or every analysis silently finds nothing.
+    (repo / ".clang-tidy").write_text(
+        "Checks: >-\n  -*,\n  bugprone-*,\n  cert-*,\n"
+        "  clang-analyzer-*,\n  -bugprone-easily-swappable-parameters\n")
+    _run(repo, "add", "drivers/src/seed.c", ".clang-tidy")
     _run(repo, "commit", "-qm", "seed")
     _run(repo, "push", "-q", "origin", "master")
 
