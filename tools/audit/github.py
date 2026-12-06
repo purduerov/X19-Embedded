@@ -1,10 +1,25 @@
-"""GitHub PR operations for the audit system."""
+"""GitHub PR operations for the audit system.
 
-import subprocess
+Hardened wrapper: gh() never raises and returns (rc, stdout, stderr); every
+invocation takes cwd (so gh resolves the repo from the worktree) and env (so
+tests can inject the stub PATH). PR body construction lives in cycle.py —
+this module only talks to gh.
+"""
+from __future__ import annotations
+
 import json
-from datetime import datetime
-from dataclasses import dataclass, field
-from typing import Optional
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+CI_RED_CONCLUSIONS = {"FAILURE", "CANCELLED", "TIMED_OUT", "STALE",
+                      "ACTION_REQUIRED"}
+CI_PENDING_STATUSES = {"queued", "in_progress", "waiting", "requested"}
+
+ACTIONABLE_WORDS = {
+    "fix", "change", "please", "could you", "rename", "remove",
+    "add", "update", "improve", "format", "style", "typo", "warning",
+}
 
 
 @dataclass
@@ -14,149 +29,148 @@ class PRComment:
     created_at: str
 
 
-def gh(*args: str) -> str:
-    """Run a gh CLI command and return stdout."""
-    result = subprocess.run(
-        ["gh"] + list(args),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return result.stdout.strip()
+def gh(args: list[str], cwd: Path | None = None,
+       env: dict | None = None) -> tuple[int, str, str]:
+    """Run the gh CLI; return (returncode, stdout, stderr). Never raises.
 
-
-def create_pr(
-    branch: str,
-    warnings_count: int,
-    test_passed: bool,
-    warnings_list: list[str],
-    files_changed: list[str],
-    label: str = "automated-audit",
-) -> Optional[str]:
-    """Create a GitHub PR. Returns PR URL or None."""
-    pr_body = _build_pr_body(
-        warnings_count, test_passed, warnings_list, files_changed
-    )
-
-    # First try to get existing PR
-    existing = _get_existing_pr_url(branch)
-    if existing:
-        return existing
-
-    # Create new PR
+    Missing binary -> (127, "", "gh not found: <name>").
+    """
+    name = "gh"
     try:
-        result = gh(
-            "pr", "create",
-            "--base", "master",
-            "--head", branch,
-            "--title", "audit: automated clang-tidy fixes",
-            "--body", pr_body,
-            "--label", label,
-            "--fill",  # Don't open editor
+        result = subprocess.run(
+            [name, *args],
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
         )
-    except Exception:
+    except FileNotFoundError:
+        return 127, "", f"gh not found: {name}"
+    except OSError as exc:
+        return 1, "", f"gh failed: {exc}"
+    return result.returncode, result.stdout, result.stderr
+
+
+def gh_auth_ok(env: dict | None = None) -> bool:
+    """True when `gh auth status` succeeds."""
+    rc, _, _ = gh(["auth", "status"], env=env)
+    return rc == 0
+
+
+def pr_open_for(branch: str, cwd: Path | None = None,
+                env: dict | None = None) -> dict | None:
+    """First open PR for `branch` as a dict; None on rc!=0 or bad JSON."""
+    rc, out, _ = gh(["pr", "list", "--head", branch, "--state", "open",
+                     "--json", "number,url,headRefOid"], cwd=cwd, env=env)
+    if rc != 0:
         return None
-
-    if not result or "already exists" in result.lower():
-        return _get_existing_pr_url(branch)
-
-    # Get PR URL
-    pr_url = gh("pr", "view", "--json", "url", "-q", ".url")
-    return pr_url or None
-
-
-def _build_pr_body(
-    warnings_count: int,
-    test_passed: bool,
-    warnings_list: list[str],
-    files_changed: list[str],
-) -> str:
-    """Build PR body markdown."""
-    test_status = "✅ Passed" if test_passed else "❌ Failed"
-    file_list = "\n".join(f"- {f}" for f in files_changed)
-
-    body = f"""## Automated Code Quality Audit
-
-**Date:** {datetime.now():%Y-%m-%d %H:%M:%S}
-**Tool:** clang-tidy + clang-format
-**Warnings found:** {warnings_count}
-**Tests:** {test_status}
-
-### Files Changed
-```
-{file_list}
-```
-"""
-
-    if warnings_list:
-        body += f"### Warnings (sample)\n```\n"
-        body += "\n".join(warnings_list[:20])
-        body += "\n```\n"
-
-    return body
-
-
-def _get_existing_pr_url(branch: str) -> Optional[str]:
-    """Get URL of existing PR for a branch."""
-    result = gh("pr", "list", "--head", branch, "--json", "url", "-q", ".")
-    if result:
-        try:
-            prs = json.loads(result)
-            if prs:
-                return prs[0].get("url") if isinstance(prs[0], dict) else prs[0]
-        except json.JSONDecodeError:
-            pass
+    try:
+        prs = json.loads(out)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(prs, dict):
+        return prs
+    if isinstance(prs, list) and prs and isinstance(prs[0], dict):
+        return prs[0]
     return None
 
 
-def get_pr_number(url: str) -> Optional[str]:
-    """Extract PR number from URL."""
-    # URL format: https://github.com/org/repo/pull/123
+def pr_create(branch: str, title: str, body: str, cwd: Path | None = None,
+              env: dict | None = None) -> str | None:
+    """Create a PR; return its URL when gh succeeds, else None.
+
+    No --label (the label may not exist on the repo) and no --fill (it can
+    open an editor and hang the job).
+    """
+    rc, out, _ = gh(["pr", "create", "--base", "master", "--head", branch,
+                     "--title", title, "--body", body], cwd=cwd, env=env)
+    if rc != 0:
+        return None
+    url = out.strip()
+    return url if url.startswith("http") else None
+
+
+def pr_edit_body(number: int, body: str, cwd: Path | None = None,
+                 env: dict | None = None) -> bool:
+    """Replace a PR's body; True on success."""
+    rc, _, _ = gh(["pr", "edit", str(number), "--body", body],
+                  cwd=cwd, env=env)
+    return rc == 0
+
+
+def pr_ci_status(head_sha: str, cwd: Path | None = None,
+                 env: dict | None = None) -> str:
+    """CI verdict for a commit: "red" / "pending" / "green" / "none".
+
+    Red wins across all runs (a failed run behind a queued one is still
+    red); empty list or rc!=0 -> "none" (no runs yet, not a verdict).
+    """
+    rc, out, _ = gh(["run", "list", "--commit", head_sha,
+                     "--json", "status,conclusion", "--limit", "10"],
+                    cwd=cwd, env=env)
+    if rc != 0:
+        return "none"
+    try:
+        runs = json.loads(out)
+    except json.JSONDecodeError:
+        return "none"
+    if not isinstance(runs, list) or not runs:
+        return "none"
+    for run in runs:
+        if str(run.get("conclusion", "")).upper() in CI_RED_CONCLUSIONS:
+            return "red"
+    for run in runs:
+        if str(run.get("status", "")).lower() in CI_PENDING_STATUSES:
+            return "pending"
+    return "green"
+
+
+def get_pr_number(url: str) -> str | None:
+    """Extract PR number from URL (https://github.com/org/repo/pull/123).
+
+    None for anything else — including inputs too short to index (the old
+    implementation raised IndexError on "garbage").
+    """
     parts = url.rstrip("/").split("/")
-    if parts[-2] == "pull" and parts[-1].isdigit():
+    if len(parts) >= 2 and parts[-2] == "pull" and parts[-1].isdigit():
         return parts[-1]
     return None
 
 
-def check_pr_comments(pr_number: str) -> list[PRComment]:
-    """Check PR for review comments. Returns list of actionable comments."""
-    result = gh("pr", "view", pr_number,
-                "--comments", "--json", "comments")
+def check_pr_comments(number: str, cwd: Path | None = None,
+                      env: dict | None = None) -> list[PRComment]:
+    """Check PR for review comments; return the actionable ones.
 
-    if not result:
+    Same actionable-word filter as before, reimplemented on the gh() tuple
+    API.
+    """
+    rc, out, _ = gh(["pr", "view", number, "--comments", "--json", "comments"],
+                    cwd=cwd, env=env)
+    if rc != 0 or not out.strip():
         return []
-
     try:
-        data = json.loads(result)
+        data = json.loads(out)
     except json.JSONDecodeError:
         return []
-
-    actionable_words = {
-        "fix", "change", "please", "could you", "rename", "remove",
-        "add", "update", "improve", "format", "style", "typo", "warning",
-    }
+    if not isinstance(data, dict):
+        return []
 
     comments = []
     for comment in data.get("comments", []):
         body = (comment.get("body") or "").lower()
-        author = (
-            comment.get("author", {})
-            .get("login", "unknown")
-        )
+        author = comment.get("author", {}).get("login", "unknown")
         created = comment.get("createdAt", "")
-
-        # Check if comment is actionable
-        if any(word in body for word in actionable_words):
+        if any(word in body for word in ACTIONABLE_WORDS):
             comments.append(PRComment(
                 author=author,
                 body=comment.get("body", ""),
                 created_at=created,
             ))
-
     return comments
 
 
 if __name__ == "__main__":
-    # Test PR creation with dry run
-    print("PR module loaded successfully")
-    print(f"  Functions: create_pr, check_pr_comments, get_pr_number")
+    print("github module loaded:",
+          "gh, gh_auth_ok, pr_open_for, pr_create, pr_edit_body, "
+          "pr_ci_status, get_pr_number, check_pr_comments")
