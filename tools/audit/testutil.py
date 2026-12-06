@@ -62,6 +62,15 @@ def make_scratch(tmp: Path) -> ScratchEnv:
     _run(tmp, "clone", "-q", str(bare), str(repo))  # warns: empty repo, rc 0
     _run(repo, "config", "user.name", "seed")
     _run(repo, "config", "user.email", "seed@x19.local")
+    # Replicate the real repo's #315 state: .worktrees/ is gitignored, so the
+    # cycle's worktree root + audit.lock never surface in `git status
+    # --porcelain`. The A1 "main tree untouched" guarantee depends on this, so
+    # the scratch fixture must match production or the harness would see a
+    # false positive (.worktrees/ appearing as untracked after a cycle).
+    info_exclude = repo / ".git" / "info" / "exclude"
+    info_exclude.parent.mkdir(parents=True, exist_ok=True)
+    _prev = info_exclude.read_text() if info_exclude.exists() else ""
+    info_exclude.write_text(_prev + ".worktrees/\n")
     seed_dir = repo / "drivers" / "src"
     seed_dir.mkdir(parents=True)
     # clang-format-clean under the LLVM default (the scratch has no
