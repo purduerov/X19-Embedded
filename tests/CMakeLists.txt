@@ -371,9 +371,9 @@ add_test(
 add_target_startup_contract(3 node3_power_slab)
 
 # Test-time drift guard: the CMake test registry must agree with rov.toml.
-find_program(PYTHON3_EXECUTABLE python3)
+find_program(PYTHON3_EXECUTABLE NAMES python3 python)
 if(NOT PYTHON3_EXECUTABLE)
-    message(FATAL_ERROR "python3 not found; cannot run Python tests")
+    message(FATAL_ERROR "python3/python not found; cannot run Python tests")
 endif()
 add_test(NAME test_registry_consistency
     COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_registry_consistency.py)
