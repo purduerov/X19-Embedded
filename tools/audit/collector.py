@@ -18,9 +18,15 @@ def is_excluded(filepath: str) -> bool:
     return False
 
 
-def collect_files(directory: str, extensions: Iterable[str] = ("*.c", "*.cpp", "*.h")) -> list[str]:
-    """Collect files in a directory matching extensions."""
-    repo_dir = config.REPO_DIR
+def collect_files(directory: str, repo: Path,
+                  extensions: Iterable[str] = ("*.c", "*.cpp", "*.h")
+                  ) -> list[str]:
+    """Collect files under repo/directory matching extensions.
+
+    The path source is a parameter (was config.REPO_DIR) so the cycle can
+    collect inside the throwaway worktree; filtering is unchanged.
+    """
+    repo_dir = Path(repo)
     dir_path = repo_dir / directory
 
     if not dir_path.is_dir():
@@ -35,11 +41,11 @@ def collect_files(directory: str, extensions: Iterable[str] = ("*.c", "*.cpp", "
     return files
 
 
-def collect_all() -> list[str]:
-    """Collect all source files to audit."""
+def collect_all(repo: Path = config.REPO_DIR) -> list[str]:
+    """Collect all source files to audit under `repo` (default: real repo)."""
     all_files = []
     for dir_path in config.AUDIT_DIRS:
-        all_files.extend(collect_files(dir_path))
+        all_files.extend(collect_files(dir_path, repo))
     return sorted(set(all_files))  # Deduplicate
 
 
