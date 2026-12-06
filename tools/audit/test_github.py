@@ -1,0 +1,69 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from audit.github import (
+    check_pr_comments,
+    gh,
+    gh_auth_ok,
+    get_pr_number,
+    pr_ci_status,
+    pr_create,
+    pr_edit_body,
+    pr_open_for,
+)
+from audit.testutil import make_scratch, stub_env
+
+
+def marker(env, name: str) -> Path:
+    """Stub marker file beside gh_log (the stub derives $GH_LOG.pr_open etc.)."""
+    return Path(str(env.gh_log) + name)
+
+
+class TestGhHardened(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.scratch = make_scratch(self.tmp)
+        self.env = stub_env(self.scratch)
+
+    def test_missing_binary_returns_127(self):
+        # os.environ first so the bad PATH wins (Task 4 stub_env ruling)
+        rc, out, err = gh(["auth", "status"],
+                          env={**os.environ, "PATH": "/nonexistent"})
+        self.assertEqual(rc, 127)
+        self.assertIn("not found", err)
+
+    def test_gh_auth_ok(self):
+        self.assertTrue(gh_auth_ok(env=self.env))
+
+    def test_pr_open_for(self):
+        self.assertIsNone(pr_open_for("audit/auto", env=self.env))
+        marker(self.scratch, ".pr_open").touch()
+        pr = pr_open_for("audit/auto", env=self.env)
+        self.assertEqual(pr["number"], 1)
+
+    def test_pr_create_returns_url(self):
+        url = pr_create("audit/auto", "t", "b", env=self.env)
+        self.assertEqual(url, "https://github.com/x/y/pull/1")
+        self.assertIn("pr create", self.scratch.gh_log.read_text())
+
+    def test_pr_edit_body(self):
+        self.assertTrue(pr_edit_body(1, "body", env=self.env))
+        self.assertIn("pr edit 1 --body body", self.scratch.gh_log.read_text())
+
+    def test_ci_status_mapping(self):
+        self.assertEqual(pr_ci_status("abc", env=self.env), "none")
+        marker(self.scratch, ".ci_red").touch()
+        self.assertEqual(pr_ci_status("abc", env=self.env), "red")
+        os.remove(marker(self.scratch, ".ci_red"))
+        marker(self.scratch, ".ci_green").touch()
+        self.assertEqual(pr_ci_status("abc", env=self.env), "green")
+
+
+class TestKept(unittest.TestCase):
+    def test_get_pr_number(self):
+        self.assertEqual(get_pr_number("https://github.com/o/r/pull/314"), "314")
+        self.assertIsNone(get_pr_number("garbage"))
