@@ -12,6 +12,10 @@ AUDIT_DIRS = ["drivers/inc", "drivers/src", "nodes/*/Core/Src", "nodes/*/Core/In
 EXCLUDE_PATTERNS = ["*.pb-c.c", "*.pb.c", "*.pb-g.c", "*.pb-h.c", "main.c", "FreeRTOS*", "cmsis*", "system_*", "stm32xx_hal_*", "lvgl*", "build*", "*.log", "*.d", ".cache/**", "tests/sil_stimulus/**", "tests/sil_das/**"]
 INCLUDE_FLAGS = ["-warnings-as-errors=*", "--warnings-as-errors=*", "--checks=-*,clang-diagnostic-*"]
 
+# Unit/SIL test binaries the cycle runs to verify fixes (spec G4). The build
+# tree is outside the audit scope — the bot reads but never edits it.
+TEST_DIR = REPO_DIR / "build-native" / "tests"
+
 # Worktree isolation: every cycle runs in a throwaway worktree under here
 # (spec G1/G7); the lock serializes concurrent runs.
 WORKTREE_ROOT = REPO_DIR / ".worktrees"
