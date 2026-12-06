@@ -64,7 +64,11 @@ def make_scratch(tmp: Path) -> ScratchEnv:
     _run(repo, "config", "user.email", "seed@x19.local")
     seed_dir = repo / "drivers" / "src"
     seed_dir.mkdir(parents=True)
-    (seed_dir / "seed.c").write_text("int seed(void){return 0;}\n")
+    # clang-format-clean under the LLVM default (the scratch has no
+    # .clang-format, and clang-format -i collapses short functions to one
+    # line): the cycle formats every collected file, so the fixture seed
+    # must not itself count as a formatting change.
+    (seed_dir / "seed.c").write_text("int seed(void) { return 0; }\n")
     # Realistic repo config: clang-tidy 21 refuses to run with no checks
     # enabled ("Error: no checks enabled."), so the scratch repo needs one
     # or every analysis silently finds nothing.
