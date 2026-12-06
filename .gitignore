@@ -52,3 +52,6 @@ nodes/*/.vscode/
 
 # Audit tool session metadata (never commit)
 .pi-glla/
+
+# Git worktrees
+.worktrees/
