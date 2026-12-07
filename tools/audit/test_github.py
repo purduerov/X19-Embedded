@@ -39,6 +39,15 @@ class TestGhHardened(unittest.TestCase):
     def test_gh_auth_ok(self):
         self.assertTrue(gh_auth_ok(env=self.env))
 
+    def test_gh_auth_ok_targets_github_host(self):
+        # Ruling (Option A): gh_auth_ok must target the repo's host
+        # (github.com) rather than every configured gh host, so a broken or
+        # unrelated host (e.g. a stale GitHub Enterprise token) cannot block
+        # the X19 audit. The stub logs "$@", so assert the -h flag is passed.
+        self.assertTrue(gh_auth_ok(env=self.env))
+        self.assertIn("auth status -h github.com",
+                      self.scratch.gh_log.read_text())
+
     def test_pr_open_for(self):
         self.assertIsNone(pr_open_for("audit/auto", env=self.env))
         marker(self.scratch, ".pr_open").touch()

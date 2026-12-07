@@ -53,8 +53,14 @@ def gh(args: list[str], cwd: Path | None = None,
 
 
 def gh_auth_ok(env: dict | None = None) -> bool:
-    """True when `gh auth status` succeeds."""
-    rc, _, _ = gh(["auth", "status"], env=env)
+    """True when gh is installed and authenticated to the repo's host.
+
+    Checks github.com specifically (``gh auth status -h github.com``) rather
+    than every configured gh host. This repo lives on github.com and that is
+    the only host the audit needs, so a broken or unrelated host (e.g. a stale
+    GitHub Enterprise token on another host) must not block the audit.
+    """
+    rc, _, _ = gh(["auth", "status", "-h", "github.com"], env=env)
     return rc == 0
 
 
