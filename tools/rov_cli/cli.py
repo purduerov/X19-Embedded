@@ -15,7 +15,7 @@ from .discovery import (
     serial,
 )
 from .flash import flash_binary
-from .monitor import open_monitor
+from .monitor import open_monitor, open_rtt_monitor
 
 
 def main() -> None:
@@ -75,10 +75,13 @@ Examples:
     flash_p.add_argument("-p", "--profile", default="debug", choices=["debug", "release"])
 
     # 4. Monitor
-    mon_p = subparsers.add_parser("monitor", help="Open serial monitor")
+    mon_p = subparsers.add_parser("monitor", help="Open serial or RTT-over-SWD monitor")
     mon_p.add_argument("--port", help="Serial port device path (auto-detected if omitted)")
     mon_p.add_argument("--baud", type=int, default=default_baud, help=f"Serial baud rate (default: {default_baud})")
     mon_p.add_argument("-t", "--timeout", type=float, default=None, help="Monitor timeout in seconds (auto-exits after duration)")
+    mon_p.add_argument("--rtt", action="store_true", help="Stream SEGGER RTT output over ST-Link SWD (no UART/VCP needed)")
+    mon_p.add_argument("--elf", default=None, help="Optional ELF path for resolving _SEGGER_RTT symbol address")
+    mon_p.add_argument("-s", "--serial-number", default=None, help="Target ST-Link serial number (for --rtt)")
 
     # 5. Devices
     subparsers.add_parser("devices", help="List connected ST-Link probes and serial COM ports")
@@ -219,6 +222,10 @@ Examples:
         open_monitor(port, args.baud, getattr(args, "timeout", None))
 
     elif args.command == "monitor":
+        if getattr(args, "rtt", False):
+            open_rtt_monitor(args.elf, args.serial_number, getattr(args, "timeout", None))
+            return
+
         port = args.port
         if not port:
             probes = get_stlink_probes()

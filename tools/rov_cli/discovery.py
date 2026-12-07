@@ -90,6 +90,42 @@ def find_cubemx(required: bool = True) -> str | None:
     return None
 
 
+def find_cubemx2_cli(required: bool = False) -> str | None:
+    """Find STM32CubeMX2 'cube' CLI executable across PATH and ST install directories."""
+    import glob
+
+    found = shutil.which("cube") or shutil.which("cube.exe")
+    if found:
+        return found
+
+    candidates: list[str] = []
+    localappdata = os.environ.get("LOCALAPPDATA", "")
+    if localappdata:
+        candidates.extend(
+            sorted(
+                glob.glob(os.path.join(localappdata, "STMicroelectronics", "STM32CubeMX2_*", ".bin", "cube.exe")),
+                reverse=True,
+            )
+        )
+
+    for pattern in (
+        "/Applications/STMicroelectronics/STM32CubeMX2*/.bin/cube",
+        "/opt/STMicroelectronics/STM32CubeMX2*/.bin/cube",
+    ):
+        candidates.extend(sorted(glob.glob(pattern), reverse=True))
+
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
+
+    if required:
+        sys.exit(
+            "Error: STM32CubeMX2 'cube' CLI could not be found.\n"
+            "Please ensure STM32CubeMX2 is installed."
+        )
+    return None
+
+
 def get_stlink_probes() -> list[dict]:
     """Scan and enumerate all ST-Link probes connected via USB."""
     cli_path = find_stm32programmer_cli(required=False)

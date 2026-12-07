@@ -14,8 +14,8 @@ extern "C" {
 #include "stm32c5xx_hal.h"
 
 /* Pin definitions for vehicle nodes on STM32C542 */
-#define LED_HEARTBEAT_Pin       GPIO_PIN_5
-#define LED_HEARTBEAT_GPIO_Port GPIOA
+#define LED_HEARTBEAT_Pin       GPIO_PIN_9
+#define LED_HEARTBEAT_GPIO_Port GPIOB
 
 #define LEAK_PROBE0_Pin       GPIO_PIN_4
 #define LEAK_PROBE0_GPIO_Port GPIOA
@@ -26,8 +26,8 @@ extern "C" {
 #define EMERGENCY_CUTOFF_Pin       GPIO_PIN_8
 #define EMERGENCY_CUTOFF_GPIO_Port GPIOA
 
-#define LED_STATUS_Pin       GPIO_PIN_5
-#define LED_STATUS_GPIO_Port GPIOA
+#define LED_STATUS_Pin       GPIO_PIN_9
+#define LED_STATUS_GPIO_Port GPIOB
 
 #define SOL_0_Pin       GPIO_PIN_0
 #define SOL_0_GPIO_Port GPIOB

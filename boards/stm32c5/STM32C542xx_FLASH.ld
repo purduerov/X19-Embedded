@@ -1,13 +1,13 @@
 /*
  * Linker script for STM32C542CCT6 (Arm Cortex-M33)
- * 1024K Flash, 256K SRAM
+ * 256K Flash, 64K SRAM (per DS15135 Rev 2 & STM32CubeCLT stm32targets.xml)
  * Purdue ROV Embedded Systems
  */
 
 ENTRY(Reset_Handler)
 
 /* Highest address of the user mode stack */
-_estack = ORIGIN(RAM) + LENGTH(RAM);    /* end of RAM: 0x20040000 */
+_estack = ORIGIN(RAM) + LENGTH(RAM);    /* end of RAM: 0x20010000 */
 
 _Min_Heap_Size = 0x200;      /* required amount of heap  */
 _Min_Stack_Size = 0x400;     /* required amount of stack */
@@ -16,8 +16,8 @@ _sstack = _estack - _Min_Stack_Size;
 /* Specify the memory areas */
 MEMORY
 {
-  RAM   (xrw) : ORIGIN = 0x20000000, LENGTH = 256K
-  FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 1024K
+  RAM   (xrw) : ORIGIN = 0x20000000, LENGTH = 64K
+  FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 256K
 }
 
 /* Define output sections */

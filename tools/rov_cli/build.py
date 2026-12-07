@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 from .config import REPO_ROOT, clean_stray_parent_cache, load_config, parse_ioc_info, run_cmd
-from .discovery import find_cubemx
+from .discovery import find_cubemx, find_cubemx2_cli
 
 
 def discover_ioc_targets() -> tuple[dict[str, Path], list[Path]]:
@@ -30,9 +33,10 @@ def discover_ioc_targets() -> tuple[dict[str, Path], list[Path]]:
     for root in search_roots:
         if not root.is_dir():
             continue
-        for ioc in sorted(root.glob("**/*.ioc")):
-            if ioc.name.endswith(".bak") or ioc.name.startswith("."):
-                continue
+        for pattern in ("**/*.ioc", "**/*.ioc2"):
+            for ioc in sorted(root.glob(pattern)):
+                if ioc.name.endswith(".bak") or ioc.name.startswith(".") or "build" in ioc.parts:
+                    continue
             resolved = ioc.resolve()
             if resolved in seen_paths:
                 continue
@@ -289,14 +293,19 @@ def generate_cubemx(target: str = "all", config: dict | None = None) -> bool:
         if not candidate_path.is_absolute():
             candidate_path = (REPO_ROOT / candidate_path).resolve()
 
-        if candidate_path.is_file() and candidate_path.suffix == ".ioc":
+        if candidate_path.is_file() and candidate_path.suffix in (".ioc", ".ioc2"):
             targets_to_run = [candidate_path]
         elif candidate_path.is_dir():
-            found_in_dir = [p for p in candidate_path.glob("*.ioc") if not p.name.endswith(".bak")]
+            found_in_dir = [
+                p
+                for pat in ("*.ioc2", "*.ioc")
+                for p in candidate_path.glob(pat)
+                if not p.name.endswith(".bak")
+            ]
             if found_in_dir:
                 targets_to_run = [found_in_dir[0].resolve()]
             else:
-                sys.exit(f"\033[1;31mError: No .ioc file found in directory: {target}\033[0m")
+                sys.exit(f"\033[1;31mError: No .ioc or .ioc2 file found in directory: {target}\033[0m")
         else:
             matched = lookup.get(target.strip().lower())
             if matched:
@@ -327,12 +336,103 @@ def generate_cubemx(target: str = "all", config: dict | None = None) -> bool:
         target_name = ioc_path.parent.name
         board_dir = ioc_path.parent.resolve()
 
+        if ioc_path.suffix == ".ioc2":
+            cubemx2 = find_cubemx2_cli(required=False)
+            if not cubemx2:
+                print(
+                    f"\033[1;33mNotice: {target_name} ({ioc_path.name}) requires STM32CubeMX2 1.2.0.\033[0m\n"
+                    f"Install STM32CubeMX2 1.2.0 and re-run `python rov.py generate {target_name}`."
+                )
+                continue
+
+            print(f"\033[1;36m=== Regenerating CubeMX2 HAL2 Project for {target_name} ({ioc_path.name}) ===\033[0m")
+            mx2_env = os.environ.copy()
+            mx2_bin_dir = str(Path(cubemx2).parent)
+            mx2_env["PATH"] = f"{mx2_bin_dir}{os.pathsep}{mx2_env.get('PATH', '')}"
+            ioc2_posix = ioc_path.resolve().as_posix()
+            dest_posix = board_dir.as_posix()
+
+            build_target = ".debug_GCC+STM32C542CCT6"
+            chk = subprocess.run(
+                [cubemx2, "cube-agentic-ai-mx2-skill", "--check-generate", "-p", ioc2_posix],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                env=mx2_env,
+            )
+            if chk.returncode == 0 and chk.stdout.strip():
+                try:
+                    payload = json.loads(chk.stdout.strip().splitlines()[-1])
+                    targets = payload.get("data", {}).get("buildTargets", [])
+                    gcc_debug = [t for t in targets if t.startswith(".debug_GCC+")]
+                    if gcc_debug:
+                        build_target = gcc_debug[0]
+                except json.JSONDecodeError:
+                    pass
+
+            orig_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = f"{mx2_bin_dir}{os.pathsep}{orig_path}"
+            try:
+                run_cmd(
+                    [
+                        cubemx2,
+                        "--with",
+                        "1.2.0",
+                        "mx",
+                        "ide-project",
+                        "generate",
+                        "-p",
+                        ioc2_posix,
+                        "--format",
+                        "CMake",
+                        "--destination",
+                        dest_posix,
+                        "--force",
+                        "--diff",
+                        "overwrite_with_backup",
+                        "--source",
+                        "include-packs-from-local",
+                        "--build-target",
+                        build_target,
+                    ],
+                    cwd=REPO_ROOT,
+                )
+                run_cmd(
+                    [cubemx2, "--with", "1.2.0", "mx", "project", "save", "-p", ioc2_posix],
+                    cwd=REPO_ROOT,
+                )
+            finally:
+                os.environ["PATH"] = orig_path
+            print(f"\033[1;32m[SUCCESS] Regenerated CubeMX2 HAL2 project for {target_name}\033[0m\n")
+            continue
+
         # Auto-scaffold board CMakeLists.txt if missing
         if boards_root in board_dir.parents or board_dir.parent == boards_root:
             cmakelists_path = board_dir / "CMakeLists.txt"
             if not cmakelists_path.exists():
                 scaffold_board_cmakelists(board_dir, ioc_path)
                 print(f"\033[1;32m[SUCCESS] Scaffolded {board_dir.name}/CMakeLists.txt for {target_name}_sandbox.elf\033[0m\n")
+
+        # STM32C5 targets require STM32CubeMX2 (HAL2), not legacy CubeMX 6.x
+        try:
+            ioc_text = ioc_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            ioc_text = ""
+
+        if "Mcu.Family=STM32C5" in ioc_text:
+            cubemx2 = find_cubemx2_cli(required=False)
+            if cubemx2:
+                print(
+                    f"\033[1;36m=== {target_name} ({ioc_path.name}) targets STM32C5 (CubeMX2 + HAL2) ===\033[0m\n"
+                    f"  Detected CubeMX2 CLI: {cubemx2} (use `cube mx` for STM32C52/C542 projects).\n"
+                    f"  Skipping legacy CubeMX 6.x .ioc generation.\n"
+                )
+            else:
+                print(
+                    f"\033[1;33mNotice: {target_name} targets STM32C5 (requires STM32CubeMX2). "
+                    f"Skipping legacy CubeMX 6.x generation.\033[0m"
+                )
+            continue
 
         if cubemx:
             print(f"\033[1;36m=== Regenerating CubeMX Project for {target_name} ({ioc_path.name}) ===\033[0m")

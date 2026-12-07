@@ -55,3 +55,11 @@ nodes/*/.vscode/
 
 # Git worktrees
 .worktrees/
+
+# STM32CubeMX2 vendor packs & generated backups
+boards/**/stm32c5xx_dfp/
+boards/**/stm32c5xx_drivers/
+boards/**/arch/
+boards/**/utilities/
+**/.settings/
+*_bckp

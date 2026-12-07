@@ -6,7 +6,7 @@
 
 #include "stm32c5xx.h"
 
-uint32_t SystemCoreClock = 144000000U;
+uint32_t SystemCoreClock = 48000000U;
 
 void SystemCoreClockUpdate(void);
 
@@ -20,5 +20,5 @@ void SystemInit(void) {
 }
 
 void SystemCoreClockUpdate(void) {
-    SystemCoreClock = 144000000U;
+    SystemCoreClock = 48000000U;
 }

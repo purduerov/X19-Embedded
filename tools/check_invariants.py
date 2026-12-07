@@ -53,6 +53,14 @@ SKIP_DIRS = {
     ".freebuff",
     ".vibe-wise",
     ".superpowers",
+    "stm32c5xx_dfp",
+    "stm32c5xx_drivers",
+    "arch",
+    "utilities",
+    "generated",
+    "user_modifiable",
+    ".settings",
+    ".cube-ai",
 }
 
 GEMINI_MAX_LINES = 150

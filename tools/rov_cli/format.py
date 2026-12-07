@@ -42,6 +42,13 @@ EXCLUDE_SEGMENTS = {
     ".venv",
     "venv",
     "unity",
+    "stm32c5xx_dfp",
+    "stm32c5xx_drivers",
+    "arch",
+    "utilities",
+    "generated",
+    "user_modifiable",
+    ".settings",
 }
 
 VALID_EXTENSIONS = {".c", ".h", ".cpp", ".hpp"}

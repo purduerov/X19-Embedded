@@ -155,9 +155,11 @@ typedef struct {
 #define GPIOC_BASE (AHB2PERIPH_BASE + 0x0800UL)
 #define GPIOD_BASE (AHB2PERIPH_BASE + 0x0C00UL)
 
-#define I2C1_BASE   (APB1PERIPH_BASE + 0x5400UL)
-#define FDCAN1_BASE (APB1PERIPH_BASE + 0xA400UL)
-#define RCC_BASE    (AHB1PERIPH_BASE + 0x1000UL)
+#define I2C1_BASE           (APB1PERIPH_BASE + 0x5400UL)
+#define FDCAN1_BASE         (APB1PERIPH_BASE + 0xA400UL)
+#define RCC_BASE            (0x44020C00UL)
+#define RCC_AHB2ENR_REG     (*(volatile uint32_t *)(RCC_BASE + 0x08CUL))
+#define RCC_AHB2ENR_GPIOBEN (1UL << 1U)
 
 #define GPIOA  ((GPIO_TypeDef *)GPIOA_BASE)
 #define GPIOB  ((GPIO_TypeDef *)GPIOB_BASE)

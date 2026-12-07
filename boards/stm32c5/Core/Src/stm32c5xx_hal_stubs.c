@@ -13,12 +13,18 @@ volatile uint32_t uwTick = 0;
 I2C_HandleTypeDef hi2c1;
 FDCAN_HandleTypeDef hfdcan1;
 
-static uint16_t s_gpio_port_state[4] = {0};
-
 /* --- Core Time and HAL Control --- */
 
 HAL_StatusTypeDef HAL_Init(void) {
     uwTick = 0;
+#if defined(SysTick)
+    SysTick->LOAD = (SystemCoreClock / 1000U) - 1U;
+    SysTick->VAL = 0U;
+    SysTick->CTRL = 0x7U; /* CLKSOURCE=HCLK, TICKINT=1, ENABLE=1 */
+#endif
+#if defined(__arm__) || defined(__thumb__)
+    __asm volatile("cpsie i" : : : "memory");
+#endif
     return HAL_OK;
 }
 
@@ -35,6 +41,10 @@ void HAL_IncTick(void) {
     uwTick++;
 }
 
+void SysTick_Handler(void) {
+    HAL_IncTick();
+}
+
 uint32_t HAL_GetTick(void) {
     return uwTick;
 }
@@ -48,8 +58,9 @@ void HAL_Delay(uint32_t Delay) {
     }
 
     while ((HAL_GetTick() - tickstart) < wait) {
-        /* On bare metal without hardware timer interrupt running, increment tick counter */
-        uwTick++;
+#if defined(__arm__) || defined(__thumb__)
+        __asm volatile("wfi");
+#endif
     }
 }
 
@@ -60,12 +71,19 @@ void HAL_ResumeTick(void) {}
 /* --- CubeMX Peripheral Initializations --- */
 
 void SystemClock_Config(void) {
-    /* 144 MHz System Core Clock for STM32C542 */
-    SystemCoreClock = 144000000U;
+    /* Default reset SYSCLK on STM32C542 is HSIDIV3 = 48 MHz (RCC_CR1 reset = 0x22) */
+    SystemCoreClock = 48000000U;
 }
 
 void MX_GPIO_Init(void) {
-    /* Clocks and pin initializations for vehicle board */
+    /* Enable GPIOB clock and configure PB9 (D2 Orange Debug LED, active-HIGH) */
+    RCC_AHB2ENR_REG |= RCC_AHB2ENR_GPIOBEN;
+    (void)RCC_AHB2ENR_REG;
+
+    GPIOB->MODER = (GPIOB->MODER & ~(3UL << (9U * 2U))) | (1UL << (9U * 2U));
+    GPIOB->OTYPER &= ~(1UL << 9U);
+    GPIOB->PUPDR &= ~(3UL << (9U * 2U));
+    GPIOB->BSRR = (1UL << (9U + 16U));
 }
 
 void MX_FDCAN1_Init(void) {
@@ -91,16 +109,6 @@ void Error_Handler(void) {
 
 /* --- GPIO Implementation --- */
 
-static uint8_t get_gpio_index(const GPIO_TypeDef *GPIOx) {
-    if (GPIOx == GPIOA)
-        return 0;
-    if (GPIOx == GPIOB)
-        return 1;
-    if (GPIOx == GPIOC)
-        return 2;
-    return 3;
-}
-
 void HAL_GPIO_Init(GPIO_TypeDef *GPIOx, const GPIO_InitTypeDef *GPIO_Init) {
     (void)GPIOx;
     (void)GPIO_Init;
@@ -112,22 +120,29 @@ void HAL_GPIO_DeInit(GPIO_TypeDef *GPIOx, uint32_t GPIO_Pin) {
 }
 
 GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *GPIOx, uint16_t GPIO_Pin) {
-    uint8_t idx = get_gpio_index(GPIOx);
-    return (s_gpio_port_state[idx] & GPIO_Pin) ? GPIO_PIN_SET : GPIO_PIN_RESET;
+    if (!GPIOx) {
+        return GPIO_PIN_RESET;
+    }
+    return (GPIOx->IDR & GPIO_Pin) ? GPIO_PIN_SET : GPIO_PIN_RESET;
 }
 
 void HAL_GPIO_WritePin(GPIO_TypeDef *GPIOx, uint16_t GPIO_Pin, GPIO_PinState PinState) {
-    uint8_t idx = get_gpio_index(GPIOx);
+    if (!GPIOx) {
+        return;
+    }
     if (PinState == GPIO_PIN_SET) {
-        s_gpio_port_state[idx] |= GPIO_Pin;
+        GPIOx->BSRR = (uint32_t)GPIO_Pin;
     } else {
-        s_gpio_port_state[idx] &= ~GPIO_Pin;
+        GPIOx->BSRR = ((uint32_t)GPIO_Pin << 16U);
     }
 }
 
 void HAL_GPIO_TogglePin(GPIO_TypeDef *GPIOx, uint16_t GPIO_Pin) {
-    uint8_t idx = get_gpio_index(GPIOx);
-    s_gpio_port_state[idx] ^= GPIO_Pin;
+    if (!GPIOx) {
+        return;
+    }
+    uint32_t odr = GPIOx->ODR;
+    GPIOx->BSRR = ((odr & GPIO_Pin) << 16U) | (~odr & GPIO_Pin);
 }
 
 HAL_StatusTypeDef HAL_GPIO_LockPin(GPIO_TypeDef *GPIOx, uint16_t GPIO_Pin) {

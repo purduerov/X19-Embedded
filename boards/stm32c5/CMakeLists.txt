@@ -44,6 +44,7 @@ function(add_stm32c5_node_executable TARGET_NAME)
         ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/main.c
         ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/syscalls.c
         ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/sysmem.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/platform/platform_rtt.c
         ${ARGN}
     )
     target_include_directories(${TARGET_NAME} BEFORE PRIVATE

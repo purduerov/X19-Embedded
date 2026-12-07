@@ -1,0 +1,150 @@
+{
+  "schemaVersion": "1.1.0",
+  "generatedBy": "cube-ai-installer",
+  "bundles": {
+    "cube-agentic-ai-installer": {
+      "bundleName": "cube-agentic-ai-installer",
+      "bundleVersion": "1.1.1",
+      "deployedAt": "2026-12-07T21:34:19.128Z",
+      "deploymentTarget": {
+        "ide": "vscode",
+        "agenticSystem": "github-copilot",
+        "fileFamily": "github"
+      },
+      "selectedServiceProvenance": [
+        "S1@1.1.1|required",
+        "S2@1.1.1|required"
+      ],
+      "managedArtifacts": {
+        "S2": [
+          {
+            "artifactId": "cube-agentic-ai-cli-doctor",
+            "kind": "resource",
+            "bundleVersion": "1.1.1",
+            "sourcePath": ".cube-ai/skills/LICENSE.md",
+            "destinationPath": ".github/skills/cube-agentic-ai-cli-doctor/LICENSE.md",
+            "contentHash": "sha256:9a748b99722fcc3953460bf89b7494d631b7074190bb5f407c73adef3bd18a90"
+          },
+          {
+            "artifactId": "cube-agentic-ai-cli-doctor",
+            "kind": "skill",
+            "bundleVersion": "1.1.1",
+            "sourcePath": ".cube-ai/skills/doctor.skill.md",
+            "destinationPath": ".github/skills/cube-agentic-ai-cli-doctor/SKILL.md",
+            "contentHash": "sha256:705797b233dedb5818c45d38291bdc73ddff5e0ccc070e3a3088be52bddc2388"
+          }
+        ],
+        "S1": [
+          {
+            "artifactId": "cube-agentic-ai-cli-project-housekeeping",
+            "kind": "resource",
+            "bundleVersion": "1.1.1",
+            "sourcePath": ".cube-ai/skills/LICENSE.md",
+            "destinationPath": ".github/skills/cube-agentic-ai-cli-project-housekeeping/LICENSE.md",
+            "contentHash": "sha256:9a748b99722fcc3953460bf89b7494d631b7074190bb5f407c73adef3bd18a90"
+          },
+          {
+            "artifactId": "cube-agentic-ai-cli-project-housekeeping",
+            "kind": "skill",
+            "bundleVersion": "1.1.1",
+            "sourcePath": ".cube-ai/skills/project-housekeeping.skill.md",
+            "destinationPath": ".github/skills/cube-agentic-ai-cli-project-housekeeping/SKILL.md",
+            "contentHash": "sha256:8ecd3dc20bd8c0e582b36734c67d591ab7ccd394511cbb98741e12053ecdda18"
+          }
+        ]
+      },
+      "managedMcpServers": {
+        "S1": [],
+        "S2": []
+      }
+    },
+    "cube-agentic-ai-mx2-skill": {
+      "bundleName": "cube-agentic-ai-mx2-skill",
+      "bundleVersion": "1.1.1",
+      "deployedAt": "2026-12-07T21:34:20.368Z",
+      "deploymentTarget": {
+        "ide": "vscode",
+        "agenticSystem": "github-copilot",
+        "fileFamily": "github"
+      },
+      "selectedServiceProvenance": [
+        "S11@1.1.1|required",
+        "S9@1.1.1|optional"
+      ],
+      "managedArtifacts": {
+        "S11": [
+          {
+            "artifactId": "cube-agentic-ai-mx2-ioc2-guard",
+            "kind": "instruction",
+            "bundleVersion": "1.1.1",
+            "sourcePath": ".cube-ai/instructions/cube-agentic-ai-mx2-ioc2-guard.instructions.md",
+            "destinationPath": ".github/instructions/cube-agentic-ai-mx2-ioc2-guard.instructions.md",
+            "contentHash": "sha256:4a77e6fad72caeddeb363cb2e27ab490974813e44b0f96d1513264898032fb55"
+          },
+          {
+            "artifactId": "cube-agentic-ai-mx2-create-or-configure-project",
+            "kind": "resource",
+            "bundleVersion": "1.1.1",
+            "sourcePath": ".cube-ai/skills/cube-agentic-ai-mx2-create-or-configure-project/LICENSE.md",
+            "destinationPath": ".github/skills/cube-agentic-ai-mx2-create-or-configure-project/LICENSE.md",
+            "contentHash": "sha256:09df9ae1c9b8fec5ee05bfde39db265c69c2687af13b939c0cd4281fc87cad91"
+          },
+          {
+            "artifactId": "cube-agentic-ai-mx2-create-or-configure-project",
+            "kind": "resource",
+            "bundleVersion": "1.1.1",
+            "sourcePath": ".cube-ai/skills/cube-agentic-ai-mx2-create-or-configure-project/resources/reference/cli-syntax.md",
+            "destinationPath": ".github/skills/cube-agentic-ai-mx2-create-or-configure-project/resources/reference/cli-syntax.md",
+            "contentHash": "sha256:7676f5e3a448400a5c17088c3ccd867f76ac55247fdb70dfd5b57b20992360d6"
+          },
+          {
+            "artifactId": "cube-agentic-ai-mx2-create-or-configure-project",
+            "kind": "resource",
+            "bundleVersion": "1.1.1",
+            "sourcePath": ".cube-ai/skills/cube-agentic-ai-mx2-create-or-configure-project/resources/reference/identifiers.md",
+            "destinationPath": ".github/skills/cube-agentic-ai-mx2-create-or-configure-project/resources/reference/identifiers.md",
+            "contentHash": "sha256:e3474a806aa03ccf710cb097fd801cdd1d0e418ba52053173d83bf08b5ff92e6"
+          },
+          {
+            "artifactId": "cube-agentic-ai-mx2-create-or-configure-project",
+            "kind": "resource",
+            "bundleVersion": "1.1.1",
+            "sourcePath": ".cube-ai/skills/cube-agentic-ai-mx2-create-or-configure-project/resources/reference/middleware-utilities-parts.md",
+            "destinationPath": ".github/skills/cube-agentic-ai-mx2-create-or-configure-project/resources/reference/middleware-utilities-parts.md",
+            "contentHash": "sha256:00a7a7f9329319de15a8cf447cc5266fdf432f772b426b7627c85b929359a458"
+          },
+          {
+            "artifactId": "cube-agentic-ai-mx2-create-or-configure-project",
+            "kind": "skill",
+            "bundleVersion": "1.1.1",
+            "sourcePath": ".cube-ai/skills/cube-agentic-ai-mx2-create-or-configure-project/SKILL.md",
+            "destinationPath": ".github/skills/cube-agentic-ai-mx2-create-or-configure-project/SKILL.md",
+            "contentHash": "sha256:ef3f70b6f6864180ed816f1f5de082a37558bae4bc1030253dc9f9aefe6aa4f2"
+          }
+        ],
+        "S9": [
+          {
+            "artifactId": "cube-agentic-ai-mx2-generate-export",
+            "kind": "resource",
+            "bundleVersion": "1.1.1",
+            "sourcePath": ".cube-ai/skills/cube-agentic-ai-mx2-generate-export/LICENSE.md",
+            "destinationPath": ".github/skills/cube-agentic-ai-mx2-generate-export/LICENSE.md",
+            "contentHash": "sha256:09df9ae1c9b8fec5ee05bfde39db265c69c2687af13b939c0cd4281fc87cad91"
+          },
+          {
+            "artifactId": "cube-agentic-ai-mx2-generate-export",
+            "kind": "skill",
+            "bundleVersion": "1.1.1",
+            "sourcePath": ".cube-ai/skills/cube-agentic-ai-mx2-generate-export/SKILL.md",
+            "destinationPath": ".github/skills/cube-agentic-ai-mx2-generate-export/SKILL.md",
+            "contentHash": "sha256:19d0856ba9046103778c8f7c336e6e960b2dba13704c4a1036647d1bb664ec86"
+          }
+        ]
+      },
+      "managedMcpServers": {
+        "S11": [],
+        "S9": []
+      }
+    }
+  }
+}

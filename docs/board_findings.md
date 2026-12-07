@@ -24,7 +24,7 @@ present.
 
 ## The MCU
 
-All three boards use an **STM32C542CCT6** (Cortex-M33, 144 MHz, LQFP-48).
+All three boards use an **STM32C542CCT6** (Cortex-M33, 144 MHz, LQFP-48, dual FDCAN, **256 KB dual-bank Flash with ECC**, **64 KB user data flash**, **64 KB SRAM (32 KB with ECC)** — per [DS_stm32c542cc.pdf](datasheets/DS_stm32c542cc.pdf) `DS15135 - Rev 2`; verified on Node 2 Control Board silicon via STM32CubeProgrammer v2.23.0: Device ID `0x44F`, Rev Z, Bootloader `0x100`).
 
 Relevant to the fake header: this part has **no PC0–PC12 pins** and **no
 PF0/PF1**. `PC13` is its only PC pin. Therefore `GPIOC PIN_10`, which the
@@ -50,6 +50,8 @@ silicon.
   MCU placed.
 
 ### X19-Control-Board (Node 2)
+
+> **Updated (KiCad commit `22fabc2`):** The Control Board was revised and fabricated; see [node2_control_board_pinout.md](node2_control_board_pinout.md) for the current 48-pin `STM32C542CCT6` (`U2`) pin map, peripheral summary, and hardware verification checklist (superseding the 2026-09-28 schematic-only notes below).
 
 - MCU `U1`, STM32C542CCT6, `board_control_manual_lib:STM32C542CCT6`.
 - **No `SOL_0..SOL_9` nets.** The ten solenoid low-side N-MOSFETs `Q1..Q10` have

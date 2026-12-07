@@ -1,0 +1,46 @@
+# Identifiers
+Rules verified on MX2 1.2.0 for every supported series. Tokens, modes, parameter paths, enum values and clock labels can differ by series, and pins by package: read them from the project (`--list-parameters`, `cli-syntax.md`). A name below shows a shape, not a value to reuse.
+
+## GPIO
+GPIO is always present: never enable it.
+1. `pinout assign-signal -p <ioc2> --pin <PIN> --signal GPIO`, even if `--check-pins` already shows it as `GPIO` (board LED or button).
+2. `sw-config set-parameter-value -p <ioc2> -r default_gpio_group_id --parameter-path pins/<PIN>/basic/mode -v OUTPUT` (`INPUT`, `EVENTOUT`, `ANALOG`). Also `pins/<PIN>/basic/pull`, and the label `pins/<PIN>/label_name` (not under `basic/`), a list written as a string: `-v '["LD2"]'`, or `"value":"[\"LD2\"]"` in `set-multiple-parameters`.
+3. Output settings: `pins/<PIN>/basic/speed`, `.../basic/output_type` and `.../basic/output_init_state` (initial level) are listed once the mode is `OUTPUT`, not in `INPUT`, where MX2 answers `Parameter not found` for them. Write the mode and save, then list again and set them.
+4. EXTI: set `pins/<PIN>/basic/enable_exti` = `true` in its own call after step 2 (batched with the mode: `Parameter not found`), then `pins/<PIN>/basic/exti_config@/Exti line/basic/mode` = `INTERRUPT` and `.../basic/trigger_detection` = `RISING`, `FALLING` or `RISING_FALLING`.
+5. Removal: `pinout remove-from-group -p <ioc2> --pin <PIN>` takes the pin and its settings out of `default_gpio_group_id`; its payload lists the pins left. The pin keeps its `GPIO` signal, as board pins do in a new project, but MX2 generates code only for the pins of the group: the next generation removes its setup and aliases from `mx_gpio_default.c` and `.h`, so first change the application code that uses them.
+In paths, a pin that `--check-pins` labels other than its name is `<PIN> (<label>)`: `pins/PA11 (USB_FS_N)/basic/mode`. Never use another suffix or `GPIOA.GPIO`. Without step 1, step 2 fails: `No configuration found for default_gpio_group_id`.
+A board LED or button is a GPIO: use a part driver only on request (`middleware-utilities-parts.md`).
+
+## Peripheral tokens
+`peripherals enable -p <ioc2> --peripheral <token> [--mode <mode>]`; the `sw-config` resource is the same token. Read the tokens with `peripherals list` (`--search UART` does not match `USARTx`). Run no `peripherals view` before an enable, and pass `--mode` only when the request or this reference names the mode. Without it, a token without modes, such as an ADC or a USB device, is enabled, and a token with several modes fails, lists them and changes nothing: resume the phase at that enable with one of them.
+- Values written with `sw-config` are strings. `info/layer` (`HAL` by default) = `LL` selects the LL layer of that resource only; each resource of `sw-config list-configurations` has its own, including GPIO (`default_gpio_group_id`) and `NVIC`. `HALCore`, `SystemInit`, middleware, utilities and board part drivers have none. `allowed` holds `LL` even where MX2 shows it as `ARM CMSIS`, as on `NVIC` and `MPU`. `NVIC (full view)`, `DMA` and `EXTI` are not `sw-config` resources: DMA requests are set under their peripheral, EXTI lines under GPIO. `No configuration found for <token>` means the peripheral is not enabled: before the first `sw-config` read or write of a peripheral, check it once with `peripherals list -p <ioc2> --enabled` and enable it first if absent.
+- Pins: `peripherals enable` assigns each signal to a pin of its choice. The pin parameter `system/gpio/<name>@/<TOKEN>_<SIGNAL>` (for example `system/gpio/gpio_tx@/USART2_TX`) holds it, and its `allowed` lists the allowed pins: set it to move the signal.
+
+## Standard peripherals
+### UART, USART, LPUART
+Each has mode `Async`. Example, 115200 baud and even parity:
+`cube --with 1.2.0 mx peripherals enable -p "<ioc2>" --peripheral <UART> --mode Async && cube --with 1.2.0 mx sw-config set-multiple-parameters -p "<ioc2>" -r <UART> --parameters '[{"path":"basic/baud_rate","value":"115200"},{"path":"basic/parity","value":"EVEN"}]' && cube --with 1.2.0 mx project save -p "<ioc2>"`
+Paths: `basic/baud_rate`, `basic/parity` (`NONE`, `EVEN`, `ODD`), `basic/word_length`, `basic/stop_bit`, `basic/direction`, `basic/hw_flow_ctl`.
+printf to the UART, utility `Basic_stdio`, in the chain of the UART: enable the utility, bind it to the UART, run MX2's dependency resolver, then save:
+`cube --with 1.2.0 mx utilities enable-utility -p "<ioc2>" -n Basic_stdio && cube --with 1.2.0 mx sw-config set-parameter-value -p "<ioc2>" -r Basic_stdio --parameter-path resourcesAllocation/uart_instance -v <UART> && cube --with 1.2.0 mx composer resolve-dependencies -p "<ioc2>" && cube --with 1.2.0 mx project save -p "<ioc2>"`
+After resolution, `composer list-project-fixes` must list no `Utility:Basic stdio` fix. MX2's default `optimistic` strategy matches the GUI and records `Core` and the UART interface as dependencies with `userAdded: false`. `utilities disable-utility` then removes those dependencies; never add them with `composer add-component`, which marks them `userAdded: true` and retains them after disabling. Without the UART binding, generation can succeed while stdio is not attached to the UART. Add none of the `Device:` drivers that `composer list-project-fixes` reports (HAL UART, LL USART, DMA): the packs declare them as dependencies, and MX2 resolves them when it generates.
+### I2C
+Mode `I2C`. Path `basic/speed_frequency_hz`: one of its `allowed` speeds, such as `100000` or `400000`.
+### SPI
+Mode `SPI`. Paths: `basic/mode` (`MASTER`), `basic/direction`, `basic/data_size/data_width`, `basic/timing/baud_rate_prescaler`, `basic/timing/clock_polarity`, `basic/timing/clock_phase`, `basic/first_bit`, `basic/nss_pin_management`.
+Pin conflicts: if no allowed pin of a signal is free and unlabelled, choose another instance before enabling it (loop step 5); if the enable puts a signal on a taken or board pin, set its pin parameter to a free allowed pin without a board label, in the same phase.
+### ADC
+`--list-parameters -r <ADC> --match '^basic/channels(/[^/]+/use_channel)?$'` returns the channels (`itemTitles`) and the `use_channel` path of each; a title without a path (it holds a `/`) cannot be set: report it. A pin channel is also a possible signal of its pin (`pinout pin`); an internal channel (temperature sensor, internal reference) has no pin.
+`use_channel` = `true` converts nothing without a rank: the generated code comments the channel setup out. Set `basic/group_panel/reg_config_t/reg_sequencer` once to one `{}` per rank, such as `[{},{}]` for two ranks, and save, then set each `basic/group_panel/reg_config_t/reg_sequencer/<i>/channel` (rank i+1) to one of its `allowed` values, which can spell the channel differently from its path. Never seed it again, even with the same count: that empties the ranks it had, and every listing of the ADC then fails with `Cannot read properties of undefined (reading 'id')` until each of them is set again. To change the count, run `sw-config add-array-element` on the sequencer with `-e '{}'` to add a last rank, then set its channel, or `remove-array-element` with `-i <i>` to remove rank i+1: both keep the other ranks, in order. `basic/group_panel/reg_config_t/continuous` = `CONTINUOUS` converts continuously.
+Paths: `basic/resolution`, `basic/sampling_mode`, `basic/channels/<channel>/use_channel`, `sampling_time` and `single_diff` (`SINGLE_ENDED` or `DIFFERENTIAL`; it can be read-only).
+### USB device
+Enable the device token of `peripherals list` (`<USB>.DEVICE`), then the `USBX` middleware and its core component (`middleware-utilities-parts.md`).
+
+## DMA (one channel per request)
+- UART/SPI/I2C: `system/dma/enable_dma_rx`/`enable_dma_tx` = `"true"`; choose from `allowed` and quote its full path, e.g. `--parameter-path "system/dma/dma_config_tx@/Request: TX"` (RX likewise).
+- ADC: `system/dma/dma_enable` = `"true"`, then `system/dma/dma_config@/Request: GLOBAL` = one of its `allowed` channels. A request left without a channel takes the first free one.
+- Under a request path: `basic/dma_mode` = `2` for a circular transfer when its `allowed` offers it (`0`, direct, is the default), `basic/priority`, `basic/src_data_width`, `basic/dest_data_width`, and the IRQ priority `system/nvic/nvic_config@/<CHANNEL>/priority`. Set them after the request's channel, in the same `set-multiple-parameters` call: a `dma_mode` write on a request without a channel broke the MX2 session.
+- Memory to memory: `dma bind-resource -p <ioc2> -c <channel>` creates the resource `<channel>`. Its addresses default to `FIXED`: for a buffer copy, set its `basic/src_inc` and `basic/dest_inc` to `INCREMENTED`. Its interrupt is off.
+
+## Clocks
+A multiplexer takes only the labels of `clock list-possible-values`, never the `*_inputid` values of `get-clocks`; ids and labels differ by series. Before selecting a source, read its state in `RCC` if it has one (e.g. `basic/lse/state`): if `OFF`, ask the user to enable it or stop; otherwise apply. If a dependent setting (a baud rate) becomes unreachable, apply and report it. After the save, read the mux with `clock get-clock --id <id>`: another value is a failure.

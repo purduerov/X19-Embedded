@@ -2,15 +2,15 @@
 
 The `Embedded/X19-Embedded/` repository contains the C11 firmware, shared protocols, safety monitors, drivers, and host Software-in-the-Loop (SIL) suite for the X19-ROV vehicle network.
 
-## Hardware & Layer Architecture
+## Architecture & Documentation Index
 
-- **Vehicle Target MCU**: `STM32C542CCT6` (LQFP-48, Cortex-M33 @ 144 MHz, dual FDCAN, 1 MB Flash / 256 KB SRAM).
-  - Node 1 (`nodes/node1_pi_shield`): RPi 5 HAT, leak detection, chamber environment.
-  - Node 2 (`nodes/node2_control_board`): Thruster PWM, SMC pneumatics, BMI270 IMU, MS5837 depth.
-  - Node 3 (`nodes/node3_power_slab`): 48V->12V/5V distribution, INA237, PMBus, TPS25990 eFuses.
-- **Bench Targets**: `NUCLEO-F446RE` (`nodes/testing_and_rnd/`), `NUCLEO-G474RE` (`nodes/node2_control_board/`), `NUCLEO-F411RE`.
-- **Bus**: CAN FD (1.0 Mbps nominal / 5.0 Mbps data, BRS enabled) via TI TCAN1044.
 - **One-Way Dependency Graph**: `app (nodes/*/Core/Src/app.c)` -> `services` -> `drivers` -> `shared`. Platform code (`boards/*/platform`, `bsp.c`, `can_f4.c`) may include `shared` and vendor HAL, never `drivers`/`services`/`app`.
+- **Hardware, MCU & Node Specs**:
+  - [README.md](README.md) — Node overview, MCU standardization, and bus architecture.
+  - [docs/board_findings.md](docs/board_findings.md) — Ground-truth STM32C542CCT6 silicon specs and schematic pinout audit.
+  - [docs/INDEX.md](docs/INDEX.md) — Full documentation index (hardware errata, SIL guide, VS Code workflow, design specs/plans).
+  - [docs/REPO_MAP.md](docs/REPO_MAP.md) — Auto-generated public header symbol map (`python rov.py map`).
+  - [docs/lessons.md](docs/lessons.md) — Institutional memory and decision log (`python rov.py memory search <topic>`).
 
 ## Core Developer Commands (`python rov.py ...`)
 
@@ -31,13 +31,9 @@ The `Embedded/X19-Embedded/` repository contains the C11 firmware, shared protoc
 - **No Dynamic Allocation or Blocking Delays**: Never use `malloc`/`calloc`/`realloc`/`free` or `HAL_Delay()` in non-platform firmware.
 - **Formatting & Hygiene**: Format C/C++ with `.clang-format`; never use emojis in code, comments, or docs; never leave root `.ioc` or `*(1)*` duplicate files.
 
-## Knowledge & On-Demand Skills (Progressive Disclosure)
+## On-Demand Repo Skills (`.agents/skills/`)
 
-- **Documentation Index**: [docs/INDEX.md](docs/INDEX.md) (source-of-truth map, hardware errata, specs, and plans).
-- **Public Header Symbol Map**: [docs/REPO_MAP.md](docs/REPO_MAP.md) (auto-generated via `python rov.py map`; check before opening multiple headers).
-- **Lessons & Decision Log**: [docs/lessons.md](docs/lessons.md) (check with `python rov.py memory search <topic>`).
-- **Repo Skills** (`.agents/skills/`):
-  - `x19-firmware-workflow`: CMake presets, flashing (ST-Link / DFU / CAN bootloader), and VS Code debugging.
-  - `x19-cubemx-and-layers`: Safe `.ioc` regeneration (`rov.py generate`), trampoline, and layer boundaries.
-  - `x19-sil-and-i2c-drivers`: Injected `rov_i2c_bus_t` drivers, SIL bridge stimulus, and CTest filtering.
-  - `x19-knowledge-capture`: End-of-task reflection, `rov.py memory add/distill/prune`, and invariant promotion.
+- `x19-firmware-workflow`: CMake presets, flashing (ST-Link / DFU / CAN bootloader), and VS Code debugging.
+- `x19-cubemx-and-layers`: Safe `.ioc` regeneration (`rov.py generate`), trampoline, and layer boundaries.
+- `x19-sil-and-i2c-drivers`: Injected `rov_i2c_bus_t` drivers, SIL bridge stimulus, and CTest filtering.
+- `x19-knowledge-capture`: End-of-task reflection, `rov.py memory add/distill/prune`, and invariant promotion.
