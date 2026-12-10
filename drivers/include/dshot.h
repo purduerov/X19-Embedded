@@ -65,6 +65,13 @@ typedef struct {
 } dshot_telemetry_t;
 
 /**
+ * @brief Map signed throttle (-1000..+1000, 0 = stop) to 11-bit 3D DShot value.
+ * @param throttle Signed throttle command (-1000..+1000). Out-of-range values are clamped.
+ * @return 0 for stop, 48..1047 for positive throttle, 1048..2047 for negative throttle.
+ */
+uint16_t dshot_from_signed_throttle(int16_t throttle);
+
+/**
  * @brief Prepare 16-bit DShot packet from 11-bit throttle value, telemetry request, and CRC.
  * @param value Throttle (48..2047) or special command (1..47); masked to 11 bits.
  * @param telemetry Telemetry request bit.

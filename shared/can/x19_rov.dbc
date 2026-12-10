@@ -71,14 +71,14 @@ BO_ 18 TIME_SYNC_RESP: 32 CONTROL_BOARD
  SG_ t3_us : 192|64@1+ (1,0) [0|18446744073709551615] "us" PI_CORE
 
 BO_ 256 THRUSTER_CMD: 16 PI_CORE
- SG_ thruster_1_pwm_us : 0|16@1+ (1,0) [1000|2000] "us" CONTROL_BOARD
- SG_ thruster_2_pwm_us : 16|16@1+ (1,0) [1000|2000] "us" CONTROL_BOARD
- SG_ thruster_3_pwm_us : 32|16@1+ (1,0) [1000|2000] "us" CONTROL_BOARD
- SG_ thruster_4_pwm_us : 48|16@1+ (1,0) [1000|2000] "us" CONTROL_BOARD
- SG_ thruster_5_pwm_us : 64|16@1+ (1,0) [1000|2000] "us" CONTROL_BOARD
- SG_ thruster_6_pwm_us : 80|16@1+ (1,0) [1000|2000] "us" CONTROL_BOARD
- SG_ thruster_7_pwm_us : 96|16@1+ (1,0) [1000|2000] "us" CONTROL_BOARD
- SG_ thruster_8_pwm_us : 112|16@1+ (1,0) [1000|2000] "us" CONTROL_BOARD
+ SG_ thruster_1_throttle : 0|16@1- (1,0) [-1000|1000] "" CONTROL_BOARD
+ SG_ thruster_2_throttle : 16|16@1- (1,0) [-1000|1000] "" CONTROL_BOARD
+ SG_ thruster_3_throttle : 32|16@1- (1,0) [-1000|1000] "" CONTROL_BOARD
+ SG_ thruster_4_throttle : 48|16@1- (1,0) [-1000|1000] "" CONTROL_BOARD
+ SG_ thruster_5_throttle : 64|16@1- (1,0) [-1000|1000] "" CONTROL_BOARD
+ SG_ thruster_6_throttle : 80|16@1- (1,0) [-1000|1000] "" CONTROL_BOARD
+ SG_ thruster_7_throttle : 96|16@1- (1,0) [-1000|1000] "" CONTROL_BOARD
+ SG_ thruster_8_throttle : 112|16@1- (1,0) [-1000|1000] "" CONTROL_BOARD
 
 BO_ 272 SOLENOID_CMD: 2 PI_CORE
  SG_ valve_1_extend : 0|1@1+ (1,0) [0|1] "" CONTROL_BOARD

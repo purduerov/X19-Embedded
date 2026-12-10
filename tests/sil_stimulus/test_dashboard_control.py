@@ -62,13 +62,19 @@ if str(DASHBOARD_DIR) not in sys.path:
 import sil_dashboard_client  # noqa: E402  (path setup must precede the import)
 from sil_dashboard_client import ControlState, SilDashboardClient  # noqa: E402
 
-# Mirrors the firmware's ROV_PWM_STOP_US / ROV_PWM_MIN_US / ROV_PWM_MAX_US and
-# ROV_HEARTBEAT_TIMEOUT_MS in shared/include/rov_parameters.h.
-NEUTRAL_US = 1500
-PWM_MIN_US = 1000
-PWM_MAX_US = 2000
-NEUTRAL_PWMS = [NEUTRAL_US] * 8
-HEARTBEAT_TIMEOUT_S = 0.100
+from tools.rov_params import (  # noqa: E402
+    HEARTBEAT_TIMEOUT_S,
+    ROV_NUM_THRUSTERS,
+    ROV_PWM_MAX_US,
+    ROV_PWM_MIN_US,
+    ROV_PWM_STOP_US,
+)
+
+# Derived from shared/include/rov_parameters.h via tools/rov_params.py.
+NEUTRAL_US = ROV_PWM_STOP_US
+PWM_MIN_US = ROV_PWM_MIN_US
+PWM_MAX_US = ROV_PWM_MAX_US
+NEUTRAL_PWMS = [NEUTRAL_US] * ROV_NUM_THRUSTERS
 CONTROL_PERIOD_S = 0.050
 # Semantic upper bound on the mean control period, expressed against the firmware
 # watchdog budget rather than against CONTROL_PERIOD_S.  Node 2 forces neutral

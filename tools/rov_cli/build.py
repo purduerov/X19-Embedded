@@ -556,18 +556,26 @@ def build_target(node: str, board: str, profile: str = "debug", custom_file: str
                 except OSError:
                     time.sleep(0.05)
 
-    # If building sandbox target, re-configure CMake with the active SANDBOX_FILE definition
-    if node == "sandbox" and file_path:
+    # CubeMX2-managed boards (e.g. stm32c5_mx2) build inside their own project directory via `cube cmake`
+    cube_project_rel = board_cfg.get("cube_project_dir")
+    if cube_project_rel:
+        cube_dir = REPO_ROOT / cube_project_rel
+        cubemx2 = find_cubemx2_cli()
+        if not (build_dir / "CMakeCache.txt").exists():
+            run_cmd([cubemx2, "--cwd", str(cube_dir), "cmake", "--preset", preset_name], cwd=REPO_ROOT)
+        run_cmd([cubemx2, "--cwd", str(cube_dir), "cmake", "--build", "--preset", preset_name], cwd=REPO_ROOT)
+    elif node == "sandbox" and file_path:
         cmake_cfg = ["cmake", "--preset", preset_name, f"-DSANDBOX_FILE={file_path}"]
         run_cmd(cmake_cfg, cwd=REPO_ROOT)
     elif not (build_dir / "CMakeCache.txt").exists():
         run_cmd(["cmake", "--preset", preset_name], cwd=REPO_ROOT)
 
-    # Build target
-    cmd = ["cmake", "--build", str(build_dir)]
-    if target_name:
-        cmd.extend(["--target", target_name])
-    run_cmd(cmd, cwd=REPO_ROOT)
+    # Build target (non-CubeMX2 boards)
+    if not cube_project_rel:
+        cmd = ["cmake", "--build", str(build_dir)]
+        if target_name:
+            cmd.extend(["--target", target_name])
+        run_cmd(cmd, cwd=REPO_ROOT)
 
     if binary_rel:
         elf_path = REPO_ROOT / binary_rel

@@ -326,6 +326,7 @@
     <condition id="HAL CORE Init GPIO and RCC">
       <description>STMicroelectronics HAL Common Init</description>
       <require condition="HAL Generated code"/>
+      <require condition="HAL GPIO Init"/>
       <require Cclass="Device" Cgroup="STM32 HAL" Csub="PWR"/>
       <require Cclass="Device" Cgroup="STM32 HAL" Csub="FLASH_ITF"/>
     </condition>
@@ -344,10 +345,12 @@
       <description>STMicroelectronics HAL CORE, GPIO and DMA Init dependencies</description>
       <require condition="CMSIS Core"/>
       <require Cclass="Device" Cgroup="STM32 HAL" Csub="GPIO"/>
+      <require Cclass="Device" Cgroup="STM32 HAL" Csub="DMA"/>
     </condition>
     <condition id="HAL CORE DMA Init">
       <description>STMicroelectronics HAL CORE and DMA Init dependencies</description>
       <require condition="CMSIS Core"/>
+      <require Cclass="Device" Cgroup="STM32 HAL" Csub="DMA"/>
     </condition>
     <condition id="HAL CORE Init and CRC">
       <description>STMicroelectronics HAL CRC Init dependencies</description>
@@ -583,6 +586,13 @@
         <file category="header" name="mx_cortex_nvic.h" />
       </files>
     </component>
+    <component generator="stm32c5xx_hal_mx2codegen" Cclass="Device" Cgroup="STM32CubeMX2 Config" Csub="FDCAN"   Cversion="2.2.0" condition="HAL CORE GPIO Init and FDCAN">
+      <description>TO BE DEFINED</description>
+      <files>
+        <file category="source" name="mx_fdcan1.c" />
+        <file category="header" name="mx_fdcan1.h" />
+      </files>
+    </component>
     <component generator="stm32c5xx_hal_mx2codegen" Cclass="Device" Cgroup="STM32CubeMX2 Config" Csub="GPIO"   Cversion="2.2.0" condition="HAL GPIO Init">
       <description>TO BE DEFINED</description>
       <files>
@@ -599,6 +609,9 @@
     </component>
     <component generator="stm32c5xx_hal_mx2codegen" Cclass="Device" Cgroup="STM32CubeMX2 Config" Csub="RCC"   Cversion="2.2.0" condition="HAL CORE Init GPIO and RCC">
       <description>TO BE DEFINED</description>
+        <Pre_Include_Global_h>
+          #define USE_EXTERNAL_ENV
+        </Pre_Include_Global_h>
       <files>
         <file category="source" name="mx_rcc.c" />
         <file category="header" name="mx_rcc.h" />
@@ -610,6 +623,7 @@
         <file category="source" name="mx_system.c" />
         <file category="header" name="mx_system.h" />
         <file category="header" name="mx_def.h" />
+        <file category="header" name="stm32_external_env.h" />
         <file category="other" name="mx_stm32c5xx_hal_drivers_license.md" />
       </files>
     </component>
@@ -618,6 +632,8 @@
       <files>
         <file category="source" name="mx_tim2.c" />
         <file category="header" name="mx_tim2.h" />
+        <file category="source" name="mx_tim1.c" />
+        <file category="header" name="mx_tim1.h" />
       </files>
     </component>
   </components>

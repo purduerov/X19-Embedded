@@ -21,18 +21,18 @@ def test_dbc_loads():
 def test_thruster_cmd_fidelity():
     db = cantools.database.load_file(str(DBC_PATH))
     msg = db.get_message_by_name("THRUSTER_CMD")
-    pwms = [1500, 1600, 1400, 1550, 1450, 1900, 1100, 1500]
+    throttles = [0, 200, -200, 100, -100, 800, -800, 1000]
 
-    # C struct layout: 8x uint16_t (<8H)
-    c_raw = struct.pack("<8H", *pwms)
+    # C struct layout: 8x int16_t (<8h)
+    c_raw = struct.pack("<8h", *throttles)
 
-    signals = {f"thruster_{i+1}_pwm_us": pwms[i] for i in range(8)}
+    signals = {f"thruster_{i+1}_throttle": throttles[i] for i in range(8)}
     dbc_encoded = msg.encode(signals)
     assert dbc_encoded == c_raw
 
     dbc_decoded = msg.decode(c_raw)
     for i in range(8):
-        assert dbc_decoded[f"thruster_{i+1}_pwm_us"] == pwms[i]
+        assert dbc_decoded[f"thruster_{i+1}_throttle"] == throttles[i]
 
 
 def test_emergency_break_fidelity():

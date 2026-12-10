@@ -24,6 +24,8 @@ static bool g_mock_i2c_present[MOCK_I2C_NUM_ADDRS];
 static bool g_mock_led_state = false;
 static uint32_t g_mock_led_toggle_count = 0;
 static uint16_t g_mock_pwm_us[ROV_NUM_THRUSTERS];
+static uint16_t g_mock_dshot_frames[ROV_NUM_THRUSTERS];
+static bool g_mock_dshot_init_ok = true;
 static uint16_t g_mock_solenoid_mask = 0;
 static bool g_mock_leak_probes[2] = {false, false};
 static bool g_mock_emergency_brake_tripped = false;
@@ -49,11 +51,13 @@ void mock_bsp_reset(void) {
 
     for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
         g_mock_pwm_us[i] = ROV_PWM_STOP_US;
+        g_mock_dshot_frames[i] = 0U;
     }
     g_mock_solenoid_mask = 0;
     g_mock_leak_probes[0] = false;
     g_mock_leak_probes[1] = false;
     g_mock_emergency_brake_tripped = false;
+    g_mock_dshot_init_ok = true;
     g_auto_advance_delay = true;
     for (int i = 0; i < 4; i++) {
         g_mock_brick_enabled[i] = false;
@@ -101,6 +105,17 @@ uint16_t mock_bsp_get_pwm_us(uint8_t channel) {
         return g_mock_pwm_us[channel];
     }
     return ROV_PWM_STOP_US;
+}
+
+uint16_t mock_bsp_get_dshot_frame(uint8_t channel) {
+    if (channel < ROV_NUM_THRUSTERS) {
+        return g_mock_dshot_frames[channel];
+    }
+    return 0U;
+}
+
+void mock_bsp_set_dshot_init_ok(bool ok) {
+    g_mock_dshot_init_ok = ok;
 }
 
 uint16_t mock_bsp_get_solenoid_mask(void) {
@@ -182,6 +197,7 @@ void bsp_init(void) {
     actuator_service_init();
     for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
         g_mock_pwm_us[i] = ROV_PWM_STOP_US;
+        g_mock_dshot_frames[i] = 0U;
     }
     g_mock_solenoid_mask = 0;
     g_mock_emergency_brake_tripped = false;
@@ -225,6 +241,29 @@ void bsp_pwm_set_us(uint8_t channel, uint16_t pulse_us) {
     }
 }
 
+bool bsp_dshot_init(void) {
+    return g_mock_dshot_init_ok;
+}
+
+void bsp_dshot_set_frame(uint8_t channel, uint16_t frame_16) {
+    if (channel < ROV_NUM_THRUSTERS) {
+        if (g_mock_emergency_brake_tripped) {
+            g_mock_dshot_frames[channel] = 0U;
+            g_mock_pwm_us[channel] = ROV_PWM_STOP_US;
+        } else {
+            g_mock_dshot_frames[channel] = frame_16;
+            uint16_t val = (uint16_t)((frame_16 >> 5U) & 0x07FFU);
+            if (val == 0U) {
+                g_mock_pwm_us[channel] = ROV_PWM_STOP_US;
+            } else if (val >= 48U && val <= 1047U) {
+                g_mock_pwm_us[channel] = (uint16_t)(ROV_PWM_STOP_US + ((val - 47U) / 2U));
+            } else if (val >= 1048U && val <= 2047U) {
+                g_mock_pwm_us[channel] = (uint16_t)(ROV_PWM_STOP_US - ((val - 1047U) / 2U));
+            }
+        }
+    }
+}
+
 uint16_t bsp_pwm_get_us(uint8_t channel) {
     if (channel < ROV_NUM_THRUSTERS) {
         return g_mock_pwm_us[channel];
@@ -252,6 +291,7 @@ void bsp_emergency_brake_trip(void) {
     g_mock_solenoid_mask = 0;
     for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
         g_mock_pwm_us[i] = ROV_PWM_STOP_US;
+        g_mock_dshot_frames[i] = 0U;
     }
 }
 

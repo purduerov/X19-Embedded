@@ -17,11 +17,30 @@ include(cmake/components.cmake)
 
 # Stubs to be able to add compiler flag overrides, e.g. -Os
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
-  # Add additional source files here
+  ${CMAKE_CURRENT_SOURCE_DIR}/platform/platform_bsp.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/platform/platform_can.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/platform/platform_dshot.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../stm32c5/platform/platform_rtt.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_bsp_stub.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_can_protocol.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_i2c_recovery.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_pwm_ramp.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_safety.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_timesync.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/src/bmi270.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/src/dshot.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/src/ms5837.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../services/src/actuator_service.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../services/src/safety_service.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../nodes/node2_control_board/Core/Src/app.c
 )
 
 target_include_directories(${CMAKE_PROJECT_NAME} PUBLIC
-  # Add additional include directories here
+  ${CMAKE_CURRENT_SOURCE_DIR}/platform
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../services/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../nodes/node2_control_board/Core/Inc
 )
 
 target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC
@@ -40,6 +59,6 @@ target_link_directories(${CMAKE_PROJECT_NAME} PUBLIC
   # Add additional linker search directories here
 )
 
-target_link_libraries(${CMAKE_PROJECT_NAME} PUBLIC
-  # Add additional linker libraries here
+target_link_libraries(${CMAKE_PROJECT_NAME}
+  m
 )

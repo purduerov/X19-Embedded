@@ -51,15 +51,15 @@ void test_efuse_overcurrent_trip(void) {
 
     rov_thruster_cmd_t cmd;
     for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
-        cmd.pwm_us[i] = 1900;
+        cmd.throttle[i] = 800;
     }
     uint8_t tx_buf[64];
     size_t tx_len = 0;
     assert(rov_can_pack_thruster_cmd(&cmd, tx_buf, sizeof(tx_buf), &tx_len) == ROV_OK);
 
-    /* 60 cycles x 10 ms = 600 ms virtual time */
+    /* 150 cycles x 10 ms = 1500 ms virtual time (allows 600 units/s ramp to reach +800) */
     int any_brick_loaded_observed = 0;
-    for (int cycle = 0; cycle < 60; cycle++) {
+    for (int cycle = 0; cycle < 150; cycle++) {
         mock_bsp_advance_time_ms(10);
         const mock_physics_state_t *phys = mock_physics_get_state();
         for (int b = 0; b < ROV_NUM_12V_BRICKS; b++) {

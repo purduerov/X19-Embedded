@@ -32,25 +32,33 @@ static uint32_t g_esc_arming_start_ms = 0U;
 
 static rov_safety_state_t g_safety_state;
 static rov_timesync_state_t g_timesync;
-static rov_thruster_cmd_t g_target_pwms;
-static rov_thruster_cmd_t g_active_pwms;
+static rov_thruster_cmd_t g_target_throttles;
+static rov_thruster_cmd_t g_active_throttles;
+static uint32_t g_slew_remainder_ms = 0U;
 static bmi270_dev_t g_imu_dev;
 static ms5837_dev_t g_depth_dev;
 static uint32_t g_last_nav_time = 0;
 static uint32_t g_last_ramp_time = 0;
 static bool g_can_ready = false;
+static bool g_dshot_ready = false;
 
-static void node2_force_pwm_neutral(void) {
+static void node2_force_thrusters_stop(void) {
     for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
-        g_target_pwms.pwm_us[i] = ROV_PWM_STOP_US;
-        g_active_pwms.pwm_us[i] = ROV_PWM_STOP_US;
-        pwm_set_pulse_us((uint8_t)i, ROV_PWM_STOP_US);
+        g_target_throttles.throttle[i] = ROV_THROTTLE_STOP;
+        g_active_throttles.throttle[i] = ROV_THROTTLE_STOP;
+        thruster_set_throttle((uint8_t)i, ROV_THROTTLE_STOP);
     }
+    g_slew_remainder_ms = 0U;
 }
 
 static void node2_force_neutral(void) {
-    node2_force_pwm_neutral();
+    node2_force_thrusters_stop();
     solenoid_set_mask(0);
+}
+
+static void node2_on_heartbeat_timeout(void) {
+    /* Isolated timeout handler: cuts outputs immediately without latching disarmed */
+    node2_force_neutral();
 }
 
 void node2_app_init(void) {
@@ -59,21 +67,18 @@ void node2_app_init(void) {
     rov_timesync_init(&g_timesync);
 
     g_can_ready = can_init();
+    g_dshot_ready = bsp_dshot_init();
 
     g_esc_state = ESC_STATE_BOOT;
 
-    for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
-        g_target_pwms.pwm_us[i] = ROV_PWM_STOP_US;
-        g_active_pwms.pwm_us[i] = ROV_PWM_STOP_US;
-        pwm_set_pulse_us((uint8_t)i, ROV_PWM_STOP_US);
-    }
+    node2_force_thrusters_stop();
 
     g_esc_arming_start_ms = time_get_ms();
     g_esc_state = ESC_STATE_ARMING;
 
     solenoid_set_mask(0);
 
-    if (!g_can_ready) {
+    if (!g_can_ready || !g_dshot_ready) {
         g_esc_state = ESC_STATE_DISARMED;
         g_safety_state.emergency_break_active = true;
         node2_force_neutral();
@@ -92,7 +97,7 @@ void node2_app_step(void) {
     bsp_watchdog_kick();
     uint32_t current_time = time_get_ms();
 
-    if (!g_can_ready) {
+    if (!g_can_ready || !g_dshot_ready) {
         node2_force_neutral();
         safety_emergency_trip();
         return;
@@ -135,15 +140,15 @@ void node2_app_step(void) {
                     rov_safety_feed_heartbeat(&g_safety_state, current_time);
 
                     for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
-                        uint16_t target_us = cmd.pwm_us[i];
+                        int16_t target_throttle = cmd.throttle[i];
 
-                        if (target_us < 1000U) {
-                            target_us = 1000U;
-                        } else if (target_us > 2000U) {
-                            target_us = 2000U;
+                        if (target_throttle < ROV_THROTTLE_MIN) {
+                            target_throttle = ROV_THROTTLE_MIN;
+                        } else if (target_throttle > ROV_THROTTLE_MAX) {
+                            target_throttle = ROV_THROTTLE_MAX;
                         }
 
-                        g_target_pwms.pwm_us[i] = target_us;
+                        g_target_throttles.throttle[i] = target_throttle;
                     }
                 }
             }
@@ -181,18 +186,18 @@ void node2_app_step(void) {
         }
     }
 
-    /* Check heartbeat timeout: if no thruster command in 100 ms, drop to neutral */
+    /* Check heartbeat timeout: if no thruster command in 250 ms, cut to stop (auto-recovers) */
     bool heartbeat_lost = rov_safety_is_heartbeat_lost(&g_safety_state, current_time);
     if (g_esc_state == ESC_STATE_ACTIVE && heartbeat_lost) {
         g_safety_state.watchdog_expired = true;
-    }
-    if ((g_esc_state == ESC_STATE_ACTIVE && heartbeat_lost) || g_safety_state.emergency_break_active) {
+        node2_on_heartbeat_timeout();
+    } else if (g_safety_state.emergency_break_active) {
         node2_force_neutral();
     }
 
-    /* Hold all ESCs at neutral throughout the mandatory arming period */
+    /* Hold all ESCs at stop (0) throughout the mandatory arming period */
     if (g_esc_state == ESC_STATE_ARMING) {
-        node2_force_pwm_neutral();
+        node2_force_thrusters_stop();
         g_last_ramp_time = current_time;
     } else if (g_esc_state == ESC_STATE_DISARMED) {
         node2_force_neutral();
@@ -203,15 +208,18 @@ void node2_app_step(void) {
         uint32_t dt_ms = current_time - g_last_ramp_time;
         g_last_ramp_time = current_time;
 
-        /* Hoist loop invariant: calculate max_step and branch on safety state once outside the loop */
+        /* Hoist loop invariant: branch on safety state once outside the loop */
         if (g_safety_state.emergency_break_active) {
             node2_force_neutral();
-        } else {
-            uint64_t max_step_u64 = (uint64_t)ROV_PWM_MAX_SLEW_RATE_US_PER_MS * dt_ms;
-            uint16_t max_step = max_step_u64 > UINT16_MAX ? UINT16_MAX : (uint16_t)max_step_u64;
+        } else if (!heartbeat_lost) {
+            uint64_t scaled = (uint64_t)dt_ms * (uint64_t)ROV_THRUSTER_SLEW_UNITS_PER_SEC + g_slew_remainder_ms;
+            uint64_t max_step_u64 = scaled / 1000ULL;
+            g_slew_remainder_ms = (uint32_t)(scaled % 1000ULL);
+            int16_t max_step = max_step_u64 > (uint64_t)INT16_MAX ? INT16_MAX : (int16_t)max_step_u64;
             for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
-                g_active_pwms.pwm_us[i] = rov_pwm_step_ramp(g_active_pwms.pwm_us[i], g_target_pwms.pwm_us[i], max_step);
-                pwm_set_pulse_us((uint8_t)i, g_active_pwms.pwm_us[i]);
+                g_active_throttles.throttle[i] =
+                    rov_throttle_step_ramp(g_active_throttles.throttle[i], g_target_throttles.throttle[i], max_step);
+                thruster_set_throttle((uint8_t)i, g_active_throttles.throttle[i]);
             }
         }
     }

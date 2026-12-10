@@ -4,8 +4,20 @@ Matches the C framing used in rov_can_protocol.h and sil_bridge_server.c.
 """
 
 import struct
+import sys
 from dataclasses import dataclass
-from typing import List, Tuple
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from tools.rov_params import (  # noqa: E402
+    ROV_NUM_THRUSTERS,
+    ROV_PWM_STOP_US,
+    ROV_THROTTLE_MAX,
+    ROV_THROTTLE_MIN,
+)
 
 # Arbitration CAN IDs
 CAN_ID_EMERGENCY_BREAK   = 0x001
@@ -35,6 +47,7 @@ _STRUCT_TIME_SYNC_MASTER = struct.Struct("<QIB3x")
 _STRUCT_TIME_SYNC_REQ = struct.Struct("<BBHIQ")
 _STRUCT_TIME_SYNC_RESP = struct.Struct("<BBHIQQQ")
 _STRUCT_8H = struct.Struct("<8H")
+_STRUCT_8h = struct.Struct("<8h")
 _STRUCT_H = struct.Struct("<H")
 _STRUCT_NAV_TS = struct.Struct("<Q8fB")
 _STRUCT_NAV_LEGACY = struct.Struct("<8fB")
@@ -106,19 +119,30 @@ class TimeSyncResp:
 
 @dataclass
 class ThrusterCommand:
-    pwm_us: List[int]  # 8 channels (1000 - 2000 us)
+    pwm_us: Optional[List[int]] = None  # Legacy 1000 - 2000 us view (mapped to -1000..+1000)
+    throttle: Optional[List[int]] = None  # Wire format: 8 channels signed (-1000..+1000, 0 = stop)
+
+    def __post_init__(self) -> None:
+        if self.throttle is None and self.pwm_us is not None:
+            self.throttle = [
+                max(ROV_THROTTLE_MIN, min(ROV_THROTTLE_MAX, (int(us) - ROV_PWM_STOP_US) * 2))
+                for us in self.pwm_us
+            ]
+        elif self.pwm_us is None and self.throttle is not None:
+            self.pwm_us = [ROV_PWM_STOP_US + (int(t) // 2) for t in self.throttle]
 
     def pack(self) -> bytes:
-        if len(self.pwm_us) != 8:
-            raise ValueError("ThrusterCommand requires exactly 8 PWM values")
-        return _STRUCT_8H.pack(*self.pwm_us)
+        values = self.throttle
+        if values is None or len(values) != ROV_NUM_THRUSTERS:
+            raise ValueError(f"ThrusterCommand requires exactly {ROV_NUM_THRUSTERS} throttle values")
+        return _STRUCT_8h.pack(*values)
 
     @classmethod
     def unpack(cls, data: bytes) -> "ThrusterCommand":
         if len(data) < 16:
             raise ValueError(f"ThrusterCommand requires at least 16 bytes, got {len(data)}")
-        pwms = _STRUCT_8H.unpack(data[:16])
-        return cls(pwm_us=list(pwms))
+        throttles = list(_STRUCT_8h.unpack(data[:16]))
+        return cls(throttle=throttles)
 
 @dataclass
 class SolenoidCommand:

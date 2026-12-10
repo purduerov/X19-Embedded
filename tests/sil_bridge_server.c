@@ -114,11 +114,7 @@ static void platform_sleep_ms(uint32_t ms) {
  * sessions and made every check downstream of the drop fail. Now the frame
  * is dropped and the connection lives.
  */
-typedef enum {
-    SIL_SEND_OK = 0,
-    SIL_SEND_BACKPRESSURE,
-    SIL_SEND_ERROR
-} sil_send_result_t;
+typedef enum { SIL_SEND_OK = 0, SIL_SEND_BACKPRESSURE, SIL_SEND_ERROR } sil_send_result_t;
 
 static sil_send_result_t send_sil_frame(socket_t sock, uint32_t id, const uint8_t *data, uint8_t len) {
     if (len > 64U) {
@@ -468,8 +464,7 @@ int main(int argc, char **argv) {
             status[22] = (uint8_t)(sim_time_ms >> 24U);
             /* SIL_SEND_BACKPRESSURE drops this snapshot but keeps the session
              * alive; only a real error closes the connection. */
-            if (send_sil_frame(client_fd, SIL_CAN_ID_OUTPUT_STATUS, status, sizeof(status))
-                == SIL_SEND_ERROR) {
+            if (send_sil_frame(client_fd, SIL_CAN_ID_OUTPUT_STATUS, status, sizeof(status)) == SIL_SEND_ERROR) {
                 CLOSE_SOCKET(client_fd);
                 client_fd = INVALID_SOCKET;
             }

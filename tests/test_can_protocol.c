@@ -11,7 +11,7 @@
 void test_thruster_cmd_pack_unpack(void) {
     rov_thruster_cmd_t original;
     for (int i = 0; i < 8; i++) {
-        original.pwm_us[i] = 1000 + (i * 125);
+        original.throttle[i] = (int16_t)(-1000 + (i * 250));
     }
 
     uint8_t buffer[64];
@@ -25,7 +25,7 @@ void test_thruster_cmd_pack_unpack(void) {
     assert(status == ROV_OK);
 
     for (int i = 0; i < 8; i++) {
-        assert(decoded.pwm_us[i] == original.pwm_us[i]);
+        assert(decoded.throttle[i] == original.throttle[i]);
     }
     (void)status;
     (void)len;
@@ -223,10 +223,10 @@ void test_invalid_arguments(void) {
 void test_security_pwm_bounds(void) {
     rov_thruster_cmd_t original;
     for (int i = 0; i < 8; i++) {
-        original.pwm_us[i] = 1500;
+        original.throttle[i] = 0;
     }
 
-    original.pwm_us[3] = 2001;
+    original.throttle[3] = 1001;
 
     uint8_t buffer[64];
     size_t len = 0;
@@ -237,11 +237,11 @@ void test_security_pwm_bounds(void) {
     status = rov_can_unpack_thruster_cmd(buffer, len, &decoded);
     assert(status == ROV_ERR_INVALID_ARG);
     for (int i = 0; i < 8; i++) {
-        assert(decoded.pwm_us[i] == 0);
+        assert(decoded.throttle[i] == 0);
     }
 
-    original.pwm_us[3] = 1500;
-    original.pwm_us[5] = 999;
+    original.throttle[3] = 0;
+    original.throttle[5] = -1001;
     status = rov_can_pack_thruster_cmd(&original, buffer, sizeof(buffer), &len);
     assert(status == ROV_OK);
 

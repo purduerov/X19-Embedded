@@ -52,10 +52,10 @@ void test_full_system_simulation(void) {
     while (can_receive(&dummy_id, dummy_data, &dummy_len)) {
     }
 
-    /* 2. Pilot / Pi Core sends Thruster Command (0x100) commanding 1700 us and Time Sync Master (0x010) */
+    /* 2. Pilot / Pi Core sends Thruster Command (0x100) commanding +400 throttle and Time Sync Master (0x010) */
     rov_thruster_cmd_t cmd;
     for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
-        cmd.pwm_us[i] = 1700;
+        cmd.throttle[i] = 400;
     }
     uint8_t tx_buf[64];
     size_t tx_len = 0;
@@ -91,9 +91,9 @@ void test_full_system_simulation(void) {
         node3_app_step();
     }
 
-    /* Verify Node 2 ramped: 1500 + 50 * 2 = 1600 us */
-    assert(mock_bsp_get_pwm_us(0) == 1600);
-    assert(mock_bsp_get_pwm_us(7) == 1600);
+    /* Verify Node 2 ramped: 50 ms * 600 units/s = +30 throttle -> equiv 1500 + 15 = 1515 us */
+    assert(mock_bsp_get_pwm_us(0) == 1515);
+    assert(mock_bsp_get_pwm_us(7) == 1515);
 
     /* Verify Pi Core received 0x200 Navigation Telemetry from Node 2 with synchronized timestamp */
     mock_can_set_current_node(ROV_NODE_PI_CORE);

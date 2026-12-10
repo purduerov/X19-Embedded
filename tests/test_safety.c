@@ -23,11 +23,11 @@ void test_heartbeat_watchdog(void) {
     uint32_t current_time_ms = 1000;
     rov_safety_feed_heartbeat(&state, current_time_ms);
 
-    // 50ms later -> heartbeat valid
-    assert(rov_safety_is_heartbeat_lost(&state, 1050) == false);
+    // 200ms later -> heartbeat valid (< 250ms)
+    assert(rov_safety_is_heartbeat_lost(&state, 1200) == false);
 
-    // 150ms later -> heartbeat expired (> 100ms)
-    assert(rov_safety_is_heartbeat_lost(&state, 1150) == true);
+    // 260ms later -> heartbeat expired (> 250ms)
+    assert(rov_safety_is_heartbeat_lost(&state, 1260) == true);
     printf("[PASS] test_heartbeat_watchdog\n");
 }
 

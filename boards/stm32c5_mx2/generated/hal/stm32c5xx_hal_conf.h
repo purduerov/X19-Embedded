@@ -328,7 +328,7 @@ extern "C" {
   * @{
   */
 /* ########################## HAL_FDCAN Config ################################## */
-#define USE_HAL_FDCAN_MODULE                    0U
+#define USE_HAL_FDCAN_MODULE                    1U
 /* Enable the gating of the peripheral clock in the HAL_FDCAN_Init. */
 #define USE_HAL_FDCAN_CLK_ENABLE_MODEL          HAL_CLK_ENABLE_NO
 /* Enable register callback in the HAL FDCAN. */
@@ -765,7 +765,7 @@ extern "C" {
 /* Enable the get last errors in the HAL TIM. */
 #define USE_HAL_TIM_GET_LAST_ERRORS             0U
 /* Enable/Disable DMA code in HAL TIM (USE_HAL_TIM_DMA). */
-#define USE_HAL_TIM_DMA                         0U
+#define USE_HAL_TIM_DMA                         1U
 /**
   * @}
   */

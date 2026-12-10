@@ -11,9 +11,17 @@ REPO_ROOT = TOOLS_DIR.parent
 SIL_BRIDGE_DIR = REPO_ROOT / "tests" / "sil_companion_bridge"
 SIL_STIMULUS_DIR = REPO_ROOT / "tests" / "sil_stimulus"
 SIL_DASHBOARD_DIR = REPO_ROOT / "tests" / "sil_dashboard"
-for _path in (SIL_STIMULUS_DIR, SIL_BRIDGE_DIR, SIL_DASHBOARD_DIR):
+for _path in (REPO_ROOT, SIL_STIMULUS_DIR, SIL_BRIDGE_DIR, SIL_DASHBOARD_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
+
+from tools.rov_params import (  # noqa: E402
+    HEARTBEAT_TIMEOUT_S,
+    ROV_NUM_THRUSTERS,
+    ROV_PWM_MAX_US,
+    ROV_PWM_MIN_US,
+    ROV_PWM_STOP_US,
+)
 
 from sil_protocol import (
     CAN_ID_EFUSE_FAULT_ALERT,
@@ -30,13 +38,12 @@ from sil_protocol import (
     CAN_ID_USB_HUB_TELEMETRY,
 )
 
-NUM_THRUSTERS = 8
-NEUTRAL_US = 1500
-PWM_MIN_US = 1000
-PWM_MAX_US = 2000
+NUM_THRUSTERS = ROV_NUM_THRUSTERS
+NEUTRAL_US = ROV_PWM_STOP_US
+PWM_MIN_US = ROV_PWM_MIN_US
+PWM_MAX_US = ROV_PWM_MAX_US
 NEUTRAL_PWMS: Tuple[int, ...] = (NEUTRAL_US,) * NUM_THRUSTERS
-HEARTBEAT_TIMEOUT_S = 0.100
-COMMAND_PERIOD_S = HEARTBEAT_TIMEOUT_S / 2.0
+COMMAND_PERIOD_S = 0.050
 ESC_ARMING_SIM_MS = 3000
 MIN_ARMING_SAMPLES = 3
 SIM_MS_PER_WALL_S = 0.8

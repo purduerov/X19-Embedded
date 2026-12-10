@@ -116,7 +116,7 @@ class ThrusterKinematics {
     static rov_thruster_cmd_t mix(const JoystickInput &input) {
         rov_thruster_cmd_t cmd;
         for (int i = 0; i < 8; ++i) {
-            cmd.pwm_us[i] = ROV_PWM_STOP_US;
+            cmd.throttle[i] = ROV_THROTTLE_STOP;
         }
 
         const float fwd = clamp_axis(input.forward);
@@ -152,15 +152,15 @@ class ThrusterKinematics {
             }
         }
 
-        // Map [-1.0, 1.0] to [1100, 1900] us around neutral 1500 us (delta +/- 400 us)
-        constexpr float PWM_DELTA = 400.0f;
+        // Map [-1.0, 1.0] to signed throttle [-1000, 1000] around 0 (stop)
+        constexpr float THROTTLE_SCALE = static_cast<float>(ROV_THROTTLE_MAX);
         for (int i = 0; i < 4; ++i) {
-            const int pwm = static_cast<int>(static_cast<float>(ROV_PWM_STOP_US) + (horiz[i] * PWM_DELTA));
-            cmd.pwm_us[i] = static_cast<uint16_t>(std::max(1000, std::min(2000, pwm)));
+            const int thr = static_cast<int>(horiz[i] * THROTTLE_SCALE);
+            cmd.throttle[i] = static_cast<int16_t>(std::max(ROV_THROTTLE_MIN, std::min(ROV_THROTTLE_MAX, thr)));
         }
         for (int i = 0; i < 4; ++i) {
-            const int pwm = static_cast<int>(static_cast<float>(ROV_PWM_STOP_US) + (vertical_vals[i] * PWM_DELTA));
-            cmd.pwm_us[4 + i] = static_cast<uint16_t>(std::max(1000, std::min(2000, pwm)));
+            const int thr = static_cast<int>(vertical_vals[i] * THROTTLE_SCALE);
+            cmd.throttle[4 + i] = static_cast<int16_t>(std::max(ROV_THROTTLE_MIN, std::min(ROV_THROTTLE_MAX, thr)));
         }
 
         return cmd;
@@ -513,10 +513,10 @@ class PiGateway {
                                               std::chrono::steady_clock::now() - last_joystick_time)
                                               .count();
 
-            // If emergency stop is active or joystick timed out (>250ms), send neutral PWM
-            if (emergency_stop || elapsed_since_js > 250) {
+            // If emergency stop is active or joystick timed out (>ROV_HEARTBEAT_TIMEOUT_MS), send stop throttle
+            if (emergency_stop || elapsed_since_js > ROV_HEARTBEAT_TIMEOUT_MS) {
                 for (int i = 0; i < 8; ++i) {
-                    thruster_cmd.pwm_us[i] = ROV_PWM_STOP_US;
+                    thruster_cmd.throttle[i] = ROV_THROTTLE_STOP;
                 }
             } else {
                 thruster_cmd = ThrusterKinematics::mix(latest_joystick);
@@ -539,7 +539,7 @@ class PiGateway {
         // Clean disarm upon exit
         rov_thruster_cmd_t neutral_cmd;
         for (int i = 0; i < 8; ++i) {
-            neutral_cmd.pwm_us[i] = ROV_PWM_STOP_US;
+            neutral_cmd.throttle[i] = ROV_THROTTLE_STOP;
         }
         uint8_t tx_buf[64];
         size_t packed_len = 0;
@@ -582,8 +582,8 @@ static int run_mix_self_test() {
     rov::JoystickInput js_zero{};
     auto pwms_zero = rov::ThrusterKinematics::mix(js_zero);
     for (int i = 0; i < 8; ++i) {
-        if (pwms_zero.pwm_us[i] != 1500) {
-            std::cerr << "FAIL: Zero input did not produce neutral 1500 us on channel " << i + 1 << "\n";
+        if (pwms_zero.throttle[i] != 0) {
+            std::cerr << "FAIL: Zero input did not produce 0 throttle on channel " << i + 1 << "\n";
             return 1;
         }
     }
@@ -593,28 +593,28 @@ static int run_mix_self_test() {
     js_fwd.forward = 1.0f;
     auto pwms_fwd = rov::ThrusterKinematics::mix(js_fwd);
     for (int i = 0; i < 4; ++i) {
-        if (pwms_fwd.pwm_us[i] != 1900) {
-            std::cerr << "FAIL: Full forward did not produce 1900 us on horizontal thruster " << i + 1 << "\n";
+        if (pwms_fwd.throttle[i] != 1000) {
+            std::cerr << "FAIL: Full forward did not produce 1000 throttle on horizontal thruster " << i + 1 << "\n";
             return 1;
         }
     }
     for (int i = 4; i < 8; ++i) {
-        if (pwms_fwd.pwm_us[i] != 1500) {
+        if (pwms_fwd.throttle[i] != 0) {
             std::cerr << "FAIL: Horizontal thrust leaked into vertical thruster " << i + 1 << "\n";
             return 1;
         }
     }
 
     // Saturation test (forward = 1.0, strafe = 1.0, yaw = 1.0)
-    // Raw sum would be 3.0, but vector scaling must clamp cleanly to [1100, 1900] us
+    // Raw sum would be 3.0, but vector scaling must clamp cleanly to [-1000, 1000]
     rov::JoystickInput js_sat{};
     js_sat.forward = 1.0f;
     js_sat.strafe = 1.0f;
     js_sat.yaw = 1.0f;
     auto pwms_sat = rov::ThrusterKinematics::mix(js_sat);
     for (int i = 0; i < 8; ++i) {
-        if (pwms_sat.pwm_us[i] < 1000 || pwms_sat.pwm_us[i] > 2000) {
-            std::cerr << "FAIL: PWM out of bounds on saturated input: " << pwms_sat.pwm_us[i] << " us\n";
+        if (pwms_sat.throttle[i] < -1000 || pwms_sat.throttle[i] > 1000) {
+            std::cerr << "FAIL: Throttle out of bounds on saturated input: " << pwms_sat.throttle[i] << "\n";
             return 1;
         }
     }

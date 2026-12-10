@@ -15,7 +15,7 @@ from tests.e2e.e2e_context import MockSilTcpServer
 
 REPO = Path(__file__).resolve().parents[3]
 ESTOP = b"\xAA\x55\x01"
-NEUTRAL = struct.pack("<8H", *([1500] * 8))
+NEUTRAL = struct.pack("<8h", *([0] * 8))
 
 
 def rov_can(port: int, *args: str) -> subprocess.CompletedProcess:
@@ -37,7 +37,7 @@ class TestPwmTimingValidation(unittest.TestCase):
                 # Bound the original buggy loop too, including an infinite duration.
                 with patch("tools.rov_can.cli.time.monotonic", side_effect=[0.0, float("inf")]):
                     with patch("sys.stderr") as stderr:
-                        self.assertEqual(cmd_pwm(transport, [1500], hz, seconds), 2)
+                        self.assertEqual(cmd_pwm(transport, [0], hz, seconds), 2)
                 transport.send_message.assert_not_called()
                 self.assertTrue(stderr.write.called)
 
@@ -45,7 +45,7 @@ class TestPwmTimingValidation(unittest.TestCase):
         from tools.rov_can.cli import cmd_pwm
 
         transport = Mock()
-        self.assertEqual(cmd_pwm(transport, [1550], 50.0, 0.0), 0)
+        self.assertEqual(cmd_pwm(transport, [100], 50.0, 0.0), 0)
         transport.send_message.assert_called_once_with(0x100, NEUTRAL)
 
 
@@ -69,25 +69,25 @@ class TestRovCan(unittest.TestCase):
         self.assertEqual(self._wait_frames(1), [(0x001, ESTOP)])
 
     def test_pwm_out_of_range_is_refused_and_sends_nothing(self):
-        r = rov_can(self.port, "pwm", "2500")
+        r = rov_can(self.port, "pwm", "1500")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         time.sleep(0.2)
         self.assertEqual(self.server.received_frames, [])
 
     def test_zero_pwm_rate_is_a_usage_error_and_sends_nothing(self):
-        r = rov_can(self.port, "pwm", "1500", "--hz", "0")
+        r = rov_can(self.port, "pwm", "0", "--hz", "0")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("--hz", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
         self.assertEqual(self.server.received_frames, [])
 
     def test_pwm_ends_on_neutral(self):
-        r = rov_can(self.port, "pwm", "1550", "--hz", "50", "-t", "0.2")
+        r = rov_can(self.port, "pwm", "100", "--hz", "50", "-t", "0.2")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         frames = self._wait_frames(2)
         self.assertGreaterEqual(len(frames), 2)
         self.assertTrue(all(i == 0x100 for i, _ in frames))
-        self.assertEqual(frames[0][1], struct.pack("<8H", *([1550] * 8)))
+        self.assertEqual(frames[0][1], struct.pack("<8h", *([100] * 8)))
         self.assertEqual(frames[-1][1], NEUTRAL, "must always return thrusters to neutral")
 
     def test_raw_send(self):

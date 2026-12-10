@@ -99,6 +99,7 @@ HAL_HEADER_RE = re.compile(
     r"^(?:stm32[a-z0-9]*xx_(?:hal|ll)(?:_[a-z0-9_]+)?|stm32[a-z0-9]*xx|core_cm[a-z0-9]*|cmsis[a-z0-9_]*)\.h$",
     re.IGNORECASE,
 )
+MX2_HEADER_RE = re.compile(r"^mx_[a-z0-9_]+\.h$", re.IGNORECASE)
 HAL_CALL_RE = re.compile(r"\b(?:HAL|__HAL|LL)_[A-Za-z0-9_]+\b")
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s+([<"])([^>"]+)[>"]')
 
@@ -215,7 +216,7 @@ def resolve_include(include: str, source: Path, root: Path, headers: list[Path])
     name = Path(include).name
     if HAL_HEADER_RE.match(name):
         return "hal"
-    if name in BOARD_HEADERS:
+    if name in BOARD_HEADERS or MX2_HEADER_RE.match(name):
         return "platform"
     return "external"
 
@@ -279,6 +280,7 @@ def self_test() -> int:
         "nodes/n/Core/Src/app.c": (
             '#include "app.h"\n'
             '#include "main.h"\n'
+            '#include "mx_tim2.h"\n'
             "int g(void) { return HAL_GPIO_ReadPin(0, 0); }\n"
         ),
     }
@@ -294,9 +296,10 @@ def self_test() -> int:
         messages = [message for _, _, message in errors]
 
         expected = (
-            len(errors) == 3
+            len(errors) == 4
             and any("up.c" in path.name and "services" in msg for path, _, msg in errors)
             and any("main.h" in msg and "platform" in msg for _, _, msg in errors)
+            and any("mx_tim2.h" in msg and "platform" in msg for _, _, msg in errors)
             and any("HAL_GPIO_ReadPin" in msg for _, _, msg in errors)
         )
         if not expected:
@@ -305,7 +308,7 @@ def self_test() -> int:
                 print(f"  {path}:{line}: {message}")
             return 1
 
-    print("[OK] layer checker self-test: 3 expected violations detected")
+    print("[OK] layer checker self-test: 4 expected violations detected")
     return 0
 
 

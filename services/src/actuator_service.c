@@ -4,7 +4,9 @@
  */
 
 #include "actuator_service.h"
-#include "bsp.h"
+#include "bsp_actuator.h"
+#include "dshot.h"
+#include "rov_parameters.h"
 #include "safety_service.h"
 
 #define ESC_PULSE_MIN_US     1000U
@@ -14,6 +16,7 @@
 static uint16_t g_pwm_pulses[8] = {ESC_PULSE_NEUTRAL_US, ESC_PULSE_NEUTRAL_US, ESC_PULSE_NEUTRAL_US,
                                    ESC_PULSE_NEUTRAL_US, ESC_PULSE_NEUTRAL_US, ESC_PULSE_NEUTRAL_US,
                                    ESC_PULSE_NEUTRAL_US, ESC_PULSE_NEUTRAL_US};
+static int16_t g_thruster_throttle[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 static uint16_t g_solenoid_mask = 0;
 
 void actuator_service_init(void) {
@@ -52,6 +55,33 @@ uint16_t pwm_get_pulse_us(uint8_t channel) {
     return g_pwm_pulses[channel];
 }
 
+void thruster_set_throttle(uint8_t channel, int16_t throttle) {
+    if (channel >= 8U) {
+        return;
+    }
+
+    if (safety_is_tripped()) {
+        throttle = ROV_THROTTLE_STOP;
+    } else if (throttle < ROV_THROTTLE_MIN) {
+        throttle = ROV_THROTTLE_MIN;
+    } else if (throttle > ROV_THROTTLE_MAX) {
+        throttle = ROV_THROTTLE_MAX;
+    }
+
+    g_thruster_throttle[channel] = throttle;
+
+    uint16_t dshot_val = dshot_from_signed_throttle(throttle);
+    uint16_t frame_16 = dshot_prepare_packet(dshot_val, false, false);
+    bsp_dshot_set_frame(channel, frame_16);
+}
+
+int16_t thruster_get_throttle(uint8_t channel) {
+    if (channel >= 8U || safety_is_tripped()) {
+        return ROV_THROTTLE_STOP;
+    }
+    return g_thruster_throttle[channel];
+}
+
 void solenoid_set_mask(uint16_t mask) {
     if (safety_is_tripped()) {
         g_solenoid_mask = 0;
@@ -70,8 +100,11 @@ uint16_t solenoid_get_mask(void) {
 }
 
 void actuators_stop_all(void) {
+    uint16_t stop_frame = dshot_prepare_packet(DSHOT_CMD_MOTOR_STOP, false, false);
     for (uint8_t ch = 0; ch < 8U; ch++) {
+        g_thruster_throttle[ch] = ROV_THROTTLE_STOP;
         g_pwm_pulses[ch] = ESC_PULSE_NEUTRAL_US;
+        bsp_dshot_set_frame(ch, stop_frame);
         bsp_pwm_set_us(ch, ESC_PULSE_NEUTRAL_US);
     }
     g_solenoid_mask = 0;

@@ -86,9 +86,9 @@ rov_status_t rov_can_unpack_thruster_cmd(const uint8_t *buffer, size_t len, rov_
         return ROV_ERR_INVALID_ARG;
     memcpy(cmd, buffer, sizeof(rov_thruster_cmd_t));
 
-    /* Security enhancement: Validate PWM bounds (Sentinel) */
+    /* Security enhancement: Validate signed throttle bounds (Sentinel) */
     for (int i = 0; i < 8; i++) {
-        if (cmd->pwm_us[i] < ROV_PWM_MIN_US || cmd->pwm_us[i] > ROV_PWM_MAX_US) {
+        if (cmd->throttle[i] < ROV_THROTTLE_MIN || cmd->throttle[i] > ROV_THROTTLE_MAX) {
             memset(cmd, 0, sizeof(rov_thruster_cmd_t));
             return ROV_ERR_INVALID_ARG;
         }

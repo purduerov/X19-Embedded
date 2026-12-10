@@ -15,6 +15,7 @@ extern "C" {
 
 float rov_pwm_apply_expo(float raw_norm);
 uint16_t rov_pwm_step_ramp(uint16_t current_us, uint16_t target_us, uint16_t max_step_us);
+int16_t rov_throttle_step_ramp(int16_t current, int16_t target, int16_t max_step);
 
 /* ========================================================================== */
 /* BACKWARD COMPATIBILITY ALIASES (X19 Vehicle Profile)                       */

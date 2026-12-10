@@ -165,6 +165,21 @@ static void test_erpm_period_to_rpm(void) {
     printf("[PASS] test_erpm_period_to_rpm\n");
 }
 
+static void test_from_signed_throttle(void) {
+    assert(dshot_from_signed_throttle(0) == 0U);
+    assert(dshot_from_signed_throttle(1) == 48U);
+    assert(dshot_from_signed_throttle(500) == 547U);
+    assert(dshot_from_signed_throttle(1000) == 1047U);
+    assert(dshot_from_signed_throttle(-1) == 1048U);
+    assert(dshot_from_signed_throttle(-500) == 1547U);
+    assert(dshot_from_signed_throttle(-1000) == 2047U);
+    assert(dshot_from_signed_throttle(1500) == 1047U);
+    assert(dshot_from_signed_throttle(-1500) == 2047U);
+    assert(dshot_from_signed_throttle(INT16_MAX) == 1047U);
+    assert(dshot_from_signed_throttle(INT16_MIN) == 2047U);
+    printf("[PASS] test_from_signed_throttle\n");
+}
+
 int main(void) {
     printf("Running DShot Driver Unit Tests...\n");
     test_prepare_packet();
@@ -173,6 +188,7 @@ int main(void) {
     test_parse_edt();
     test_cmd_queue();
     test_erpm_period_to_rpm();
+    test_from_signed_throttle();
     printf("All DShot Driver Tests Passed Successfully!\n");
     return 0;
 }

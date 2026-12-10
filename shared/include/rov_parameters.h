@@ -41,6 +41,11 @@ extern "C" {
 #define ROV_PWM_DEADBAND_US  (25)
 #define ROV_PWM_FREQUENCY_HZ (400)
 
+#define ROV_THROTTLE_STOP               (0)
+#define ROV_THROTTLE_MIN                (-1000)
+#define ROV_THROTTLE_MAX                (1000)
+#define ROV_THRUSTER_SLEW_UNITS_PER_SEC (600)
+
 /* 1 kHz Slew-Rate Ramping Rate (us per millisecond) */
 #define ROV_PWM_MAX_SLEW_RATE_US_PER_MS (2)
 
@@ -57,7 +62,7 @@ extern "C" {
 /* CAN FD BUS TIMING & BITRATES                                               */
 /* ========================================================================== */
 #define ROV_CAN_ARBITRATION_BITRATE_BPS (1000000) /* 1 Mbps */
-#define ROV_CAN_DATA_BITRATE_BPS        (5000000) /* 5 Mbps */
+#define ROV_CAN_DATA_BITRATE_BPS        (4000000) /* 4 Mbps (exact 144 MHz / 36 TQ on STM32C542) */
 #define ROV_CAN_MAX_PAYLOAD_BYTES       (64)
 
 /* ========================================================================== */
@@ -68,7 +73,7 @@ extern "C" {
 #define ROV_POWER_TELEMETRY_FREQ_HZ   (20)
 #define ROV_USB_HUB_TELEMETRY_FREQ_HZ (5)
 
-#define ROV_HEARTBEAT_TIMEOUT_MS    (100)
+#define ROV_HEARTBEAT_TIMEOUT_MS    (250)
 #define ROV_WATCHDOG_TIMEOUT_MS     (150)
 #define ROV_I2C_RECOVERY_TIMEOUT_MS (10)
 

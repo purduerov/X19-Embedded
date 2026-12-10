@@ -14,9 +14,19 @@ from typing import List, Optional, Dict, Any
 
 # Path configuration strictly within X19-Embedded
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
 BRIDGE_DIR = os.path.join(REPO_ROOT, "tests", "sil_companion_bridge")
 if BRIDGE_DIR not in sys.path:
     sys.path.insert(0, BRIDGE_DIR)
+
+from tools.rov_params import (  # noqa: E402
+    HEARTBEAT_TIMEOUT_S,
+    ROV_NUM_THRUSTERS,
+    ROV_PWM_MAX_US,
+    ROV_PWM_MIN_US,
+    ROV_PWM_STOP_US,
+)
 
 # Optional read-only import of compiled Protobuf definitions if present
 PROTO_DIR = os.path.abspath(os.path.join(REPO_ROOT, "..", "X19-Core", "src", "protocols", "python"))
@@ -70,15 +80,14 @@ SERVER_EXE_PATH = os.environ.get("X19_SIL_SERVER") or next(
 # These mirror the firmware in shared/include/rov_parameters.h.  They are the
 # only place the host is allowed to encode the PWM envelope or the watchdog
 # window; nothing here may widen them.
-PWM_MIN_US = 1000          # ROV_PWM_MIN_US
-PWM_MAX_US = 2000          # ROV_PWM_MAX_US
-NEUTRAL_PWM_US = 1500      # ROV_PWM_STOP_US
-NEUTRAL_PWMS = [NEUTRAL_PWM_US] * 8
+PWM_MIN_US = ROV_PWM_MIN_US
+PWM_MAX_US = ROV_PWM_MAX_US
+NEUTRAL_PWM_US = ROV_PWM_STOP_US
+NEUTRAL_PWMS = [NEUTRAL_PWM_US] * ROV_NUM_THRUSTERS
 
 # The control worker resends the last accepted command every 50 ms so Node 2's
-# 100 ms heartbeat watchdog never expires while the operator holds a command.
+# heartbeat watchdog never expires while the operator holds a command.
 CONTROL_PERIOD_S = 0.050
-HEARTBEAT_TIMEOUT_S = 0.100
 CONTROL_JOIN_TIMEOUT_S = 1.0
 # The 20 Hz worker's thread name. Exposed as a constant because it is the only
 # handle on a worker whose ``_control_thread`` reference has been dropped: a

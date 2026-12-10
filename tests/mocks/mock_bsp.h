@@ -56,6 +56,16 @@ uint32_t mock_bsp_get_led_toggle_count(void);
 uint16_t mock_bsp_get_pwm_us(uint8_t channel);
 
 /**
+ * @brief Query last 16-bit DShot frame sent to ESC channel (0 to 7).
+ */
+uint16_t mock_bsp_get_dshot_frame(uint8_t channel);
+
+/**
+ * @brief Configure whether bsp_dshot_init() succeeds or fails closed.
+ */
+void mock_bsp_set_dshot_init_ok(bool ok);
+
+/**
  * @brief Query active pneumatic solenoid output bitmask.
  */
 uint16_t mock_bsp_get_solenoid_mask(void);

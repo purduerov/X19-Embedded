@@ -50,7 +50,7 @@ void test_tether_watchdog_sla(void) {
 
     rov_thruster_cmd_t cmd;
     for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
-        cmd.pwm_us[i] = 1700;
+        cmd.throttle[i] = 400;
     }
     uint8_t tx_buf[64];
     size_t tx_len = 0;
@@ -76,14 +76,7 @@ void test_tether_watchdog_sla(void) {
         node2_app_step();
     }
 
-    /* Allow slew-rate ramp-down to complete */
-    uint32_t ramp_down_ticks = ((mid_pwm - ROV_PWM_STOP_US) / ROV_PWM_MAX_SLEW_RATE_US_PER_MS / 10) + 2;
-    for (uint32_t t = 0; t < ramp_down_ticks; t++) {
-        mock_bsp_advance_time_ms(10);
-        mock_can_set_current_node(ROV_NODE_CONTROL_BOARD);
-        node2_app_step();
-    }
-
+    /* Immediate stop on heartbeat timeout; no extra ramp-down wait needed */
     for (int ch = 0; ch < ROV_NUM_THRUSTERS; ch++) {
         assert(mock_bsp_get_pwm_us((uint8_t)ch) == ROV_PWM_STOP_US);
     }

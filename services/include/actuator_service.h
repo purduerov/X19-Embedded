@@ -38,6 +38,21 @@ void pwm_set_pulse_us(uint8_t channel, uint16_t pulse_us);
 uint16_t pwm_get_pulse_us(uint8_t channel);
 
 /**
+ * @brief Set signed thruster throttle (-1000..+1000, 0 = stop) with safety interlocks.
+ * Encodes to 3D DShot (0, 48..1047, 1048..2047) and outputs via bsp_dshot_set_frame().
+ * @param channel ESC index (0 to 7).
+ * @param throttle Signed throttle command (-1000..+1000, 0 = stop).
+ */
+void thruster_set_throttle(uint8_t channel, int16_t throttle);
+
+/**
+ * @brief Get the active signed thruster throttle on an ESC channel.
+ * @param channel ESC index (0 to 7).
+ * @return Signed throttle (-1000..+1000, or 0 if safety is tripped).
+ */
+int16_t thruster_get_throttle(uint8_t channel);
+
+/**
  * @brief Set pneumatic solenoid output mask.
  * @param mask 10-bit solenoid bitmask.
  */

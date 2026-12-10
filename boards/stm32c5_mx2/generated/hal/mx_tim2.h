@@ -54,6 +54,11 @@ void mx_tim2_deinit(void);
   */
 hal_tim_handle_t *mx_tim2_gethandle(void);
 
+/******************************************************************************/
+/*                      LPDMA1 channel1 global interrupt                      */
+/******************************************************************************/
+void LPDMA1_CH1_IRQHandler(void);
+
 #ifdef __cplusplus
 }
 #endif /* __cplusplus */

@@ -44,10 +44,10 @@ typedef enum {
 } rov_node_id_t;
 
 /**
- * @brief 8-Channel Thruster PWM Command Payload (Packed, 16 bytes).
+ * @brief 8-Channel Thruster Throttle Command Payload (Packed, 16 bytes).
  */
 typedef struct __attribute__((packed)) {
-    uint16_t pwm_us[8]; /**< Pulse width in microseconds (1000 to 2000 us, 1500 = Stop) */
+    int16_t throttle[8]; /**< Signed throttle command (-1000 to +1000, 0 = Stop) */
 } rov_thruster_cmd_t;
 
 /**

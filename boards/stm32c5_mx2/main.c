@@ -16,7 +16,7 @@
  */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include "mx_tim2.h"
+#include "app.h"
 
 /* Private typedef -----------------------------------------------------------*/
 /* Private define ------------------------------------------------------------*/
@@ -40,17 +40,8 @@ int main(void) {
         /*
          * You can start your application code here
          */
-        hal_tim_handle_t *htim2 = mx_tim2_gethandle();
-
-        if (htim2 != NULL) {
-            (void)HAL_TIM_OC_SetCompareUnitPulse(htim2, HAL_TIM_OC_COMPARE_UNIT_1, 1500U);
-            (void)HAL_TIM_OC_StartChannel(htim2, HAL_TIM_CHANNEL_1);
-            (void)HAL_TIM_Start(htim2);
-        }
-
+        app_main();
         while (1) {
-            HAL_GPIO_TogglePin(HAL_GPIOB, HAL_GPIO_PIN_9);
-            HAL_Delay(500U);
         }
     }
 } /* end main */

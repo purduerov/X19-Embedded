@@ -96,6 +96,15 @@ __attribute__((weak)) void bsp_pwm_set_us(uint8_t channel, uint16_t pulse_us) {
     (void)pulse_us;
 }
 
+__attribute__((weak)) bool bsp_dshot_init(void) {
+    return false;
+}
+
+__attribute__((weak)) void bsp_dshot_set_frame(uint8_t channel, uint16_t frame_16) {
+    (void)channel;
+    (void)frame_16;
+}
+
 __attribute__((weak)) uint16_t bsp_pwm_get_us(uint8_t channel) {
     (void)channel;
 

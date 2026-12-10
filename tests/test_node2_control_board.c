@@ -5,6 +5,7 @@
  */
 
 #include "app.h"
+#include "dshot.h"
 #include "mocks/mock_bsp.h"
 #include "mocks/mock_can.h"
 #include "mocks/mock_sensors.h"
@@ -49,7 +50,7 @@ void test_node2_esc_arming(void) {
 
     rov_thruster_cmd_t cmd;
     for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
-        cmd.pwm_us[i] = 1800U;
+        cmd.throttle[i] = 600;
     }
 
     uint8_t buffer[64];
@@ -86,10 +87,10 @@ void test_node2_thruster_ramping(void) {
     node2_app_init();
     complete_esc_arming();  // simulate ESC arming completion
 
-    /* Command Thruster 0 to 1800 us */
+    /* Command Thruster 0 to +600 */
     rov_thruster_cmd_t cmd;
     for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
-        cmd.pwm_us[i] = (i == 0) ? 1800 : ROV_PWM_STOP_US;
+        cmd.throttle[i] = (i == 0) ? 600 : 0;
     }
 
     uint8_t buffer[64];
@@ -97,22 +98,59 @@ void test_node2_thruster_ramping(void) {
     assert(rov_can_pack_thruster_cmd(&cmd, buffer, sizeof(buffer), &packed_len) == ROV_OK);
     mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, buffer, (uint8_t)packed_len);
 
-    /* Step 1: Receives command, time delta = 10 ms => ramps by 20 us to 1520 us */
+    /* Step 1: Receives command, time delta = 10 ms => ramps by 6 units -> equiv 1503 us */
     mock_bsp_advance_time_ms(10);
     node2_app_step();
-    assert(mock_bsp_get_pwm_us(0) == 1520);
+    assert(mock_bsp_get_pwm_us(0) == 1503);
+    assert(mock_bsp_get_dshot_frame(0) == dshot_prepare_packet(dshot_from_signed_throttle(6), false, false));
 
-    /* Step across 140 ms more with continuous heartbeat (14 x 10 ms steps) */
-    for (int step = 0; step < 14; step++) {
+    /* Step across 990 ms more with continuous heartbeat (99 x 10 ms steps) */
+    for (int step = 0; step < 99; step++) {
         mock_bsp_advance_time_ms(10);
         mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, buffer, (uint8_t)packed_len);
         node2_app_step();
     }
 
-    /* Total ramp: 1500 + 150 * 2 = 1800 us target reached */
+    /* Total ramp: 1000 ms * 600 units/s = +600 target reached -> equiv 1800 us */
     assert(mock_bsp_get_pwm_us(0) == 1800);
+    assert(mock_bsp_get_dshot_frame(0) == dshot_prepare_packet(dshot_from_signed_throttle(600), false, false));
 
     printf("[PASS] test_node2_thruster_ramping\n");
+}
+
+void test_node2_1ms_slew_accumulator_and_reverse(void) {
+    setup();
+    node2_app_init();
+    complete_esc_arming();
+
+    /* Step at 1 ms resolution toward +60: 100 steps of 1 ms @ 600 units/s must reach +60 (no integer truncation stall)
+     */
+    rov_thruster_cmd_t cmd;
+    for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
+        cmd.throttle[i] = (i == 0) ? 60 : 0;
+    }
+    uint8_t buffer[64];
+    size_t packed_len = 0;
+    assert(rov_can_pack_thruster_cmd(&cmd, buffer, sizeof(buffer), &packed_len) == ROV_OK);
+
+    for (int ms = 0; ms < 100; ms++) {
+        mock_bsp_advance_time_ms(1);
+        mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, buffer, (uint8_t)packed_len);
+        node2_app_step();
+    }
+    assert(mock_bsp_get_dshot_frame(0) == dshot_prepare_packet(dshot_from_signed_throttle(60), false, false));
+
+    /* Reverse through 0 to -60 over 200 ms at 1 ms steps */
+    cmd.throttle[0] = -60;
+    assert(rov_can_pack_thruster_cmd(&cmd, buffer, sizeof(buffer), &packed_len) == ROV_OK);
+    for (int ms = 0; ms < 200; ms++) {
+        mock_bsp_advance_time_ms(1);
+        mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, buffer, (uint8_t)packed_len);
+        node2_app_step();
+    }
+    assert(mock_bsp_get_dshot_frame(0) == dshot_prepare_packet(dshot_from_signed_throttle(-60), false, false));
+
+    printf("[PASS] test_node2_1ms_slew_accumulator_and_reverse\n");
 }
 
 void test_node2_heartbeat_timeout_failsafe(void) {
@@ -120,46 +158,10 @@ void test_node2_heartbeat_timeout_failsafe(void) {
     node2_app_init();
     complete_esc_arming();  // simulate ESC arming completion
 
-    /* Ramp thruster 0 up to 1600 us */
+    /* Ramp thruster 0 up to +60 */
     rov_thruster_cmd_t cmd;
     for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
-        cmd.pwm_us[i] = (i == 0) ? 1600 : ROV_PWM_STOP_US;
-    }
-    uint8_t buffer[64];
-    size_t packed_len = 0;
-    assert(rov_can_pack_thruster_cmd(&cmd, buffer, sizeof(buffer), &packed_len) == ROV_OK);
-
-    for (int step = 0; step < 5; step++) {
-        mock_bsp_advance_time_ms(10);
-        mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, buffer, (uint8_t)packed_len);
-        node2_app_step();
-    }
-    assert(mock_bsp_get_pwm_us(0) == 1600);
-
-    /* Cease transmitting thruster commands. Advance past 100 ms timeout */
-    mock_bsp_advance_time_ms(110);
-    node2_app_step();
-
-    /* Heartbeat loss is an immediate fail-safe, not a ramp-down request. */
-    assert(mock_bsp_get_pwm_us(0) == ROV_PWM_STOP_US);
-
-    /* The neutral state remains latched until a new valid control cycle. */
-    mock_bsp_advance_time_ms(50);
-    node2_app_step();
-    assert(mock_bsp_get_pwm_us(0) == ROV_PWM_STOP_US);
-
-    printf("[PASS] test_node2_heartbeat_timeout_failsafe\n");
-}
-
-void test_node2_emergency_break_cutoff(void) {
-    setup();
-    node2_app_init();
-    complete_esc_arming();
-
-    /* Command all thrusters to 1700 us */
-    rov_thruster_cmd_t cmd;
-    for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
-        cmd.pwm_us[i] = 1700;
+        cmd.throttle[i] = (i == 0) ? 60 : 0;
     }
     uint8_t buffer[64];
     size_t packed_len = 0;
@@ -170,7 +172,48 @@ void test_node2_emergency_break_cutoff(void) {
         mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, buffer, (uint8_t)packed_len);
         node2_app_step();
     }
-    assert(mock_bsp_get_pwm_us(0) == 1700);
+    assert(mock_bsp_get_dshot_frame(0) == dshot_prepare_packet(dshot_from_signed_throttle(60), false, false));
+
+    /* Cease transmitting thruster commands. Advance 200 ms (< 250 ms): must stay active */
+    mock_bsp_advance_time_ms(200);
+    node2_app_step();
+    assert(mock_bsp_get_dshot_frame(0) == dshot_prepare_packet(dshot_from_signed_throttle(60), false, false));
+
+    /* Advance another 60 ms (260 ms total > 250 ms timeout): immediate cut to 0 */
+    mock_bsp_advance_time_ms(60);
+    node2_app_step();
+    assert(mock_bsp_get_pwm_us(0) == ROV_PWM_STOP_US);
+    assert(mock_bsp_get_dshot_frame(0) == dshot_prepare_packet(DSHOT_CMD_MOTOR_STOP, false, false));
+
+    /* Auto-recovery: resume sending 0x100 and verify smooth ramp from 0 */
+    mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, buffer, (uint8_t)packed_len);
+    mock_bsp_advance_time_ms(10);
+    node2_app_step();
+    assert(mock_bsp_get_dshot_frame(0) == dshot_prepare_packet(dshot_from_signed_throttle(6), false, false));
+
+    printf("[PASS] test_node2_heartbeat_timeout_failsafe\n");
+}
+
+void test_node2_emergency_break_cutoff(void) {
+    setup();
+    node2_app_init();
+    complete_esc_arming();
+
+    /* Command all thrusters to +60 */
+    rov_thruster_cmd_t cmd;
+    for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
+        cmd.throttle[i] = 60;
+    }
+    uint8_t buffer[64];
+    size_t packed_len = 0;
+    assert(rov_can_pack_thruster_cmd(&cmd, buffer, sizeof(buffer), &packed_len) == ROV_OK);
+
+    for (int step = 0; step < 10; step++) {
+        mock_bsp_advance_time_ms(10);
+        mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, buffer, (uint8_t)packed_len);
+        node2_app_step();
+    }
+    assert(mock_bsp_get_pwm_us(0) == 1530);
 
     /* Inject spoofed/invalid Emergency Break (wrong magic bytes) */
     uint8_t spoofed_alert[8] = {0xDE, 0xAD, 0x01, 0, 0, 0, 0, 0};
@@ -179,7 +222,7 @@ void test_node2_emergency_break_cutoff(void) {
     node2_app_step();
 
     /* Thrusters should remain active, emergency break not tripped */
-    assert(mock_bsp_get_pwm_us(0) == 1700);
+    assert(mock_bsp_get_pwm_us(0) == 1530);
     assert(!mock_bsp_is_emergency_brake_tripped());
 
     /* Inject Valid Priority 0 Emergency Break (0x001) */
@@ -332,11 +375,42 @@ void test_node2_time_sync_and_latency_response(void) {
     printf("[PASS] test_node2_time_sync_and_latency_response\n");
 }
 
+void test_node2_dshot_init_fails_closed(void) {
+    setup();
+    mock_bsp_set_dshot_init_ok(false);
+    node2_app_init();
+
+    assert(mock_bsp_is_emergency_brake_tripped());
+    for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
+        assert(mock_bsp_get_pwm_us((uint8_t)i) == ROV_PWM_STOP_US);
+    }
+
+    rov_thruster_cmd_t cmd;
+    for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
+        cmd.throttle[i] = 500;
+    }
+    uint8_t buffer[64];
+    size_t packed_len = 0;
+    assert(rov_can_pack_thruster_cmd(&cmd, buffer, sizeof(buffer), &packed_len) == ROV_OK);
+
+    mock_bsp_set_time_ms(3500U);
+    mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, buffer, (uint8_t)packed_len);
+    node2_app_step();
+
+    for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
+        assert(mock_bsp_get_pwm_us((uint8_t)i) == ROV_PWM_STOP_US);
+    }
+
+    printf("[PASS] test_node2_dshot_init_fails_closed\n");
+}
+
 int main(void) {
     printf("Running Node 2 (Control Board) SIL Unit Tests...\n");
     test_node2_boot_state();
+    test_node2_dshot_init_fails_closed();
     test_node2_esc_arming();
     test_node2_thruster_ramping();
+    test_node2_1ms_slew_accumulator_and_reverse();
     test_node2_heartbeat_timeout_failsafe();
     test_node2_emergency_break_cutoff();
     test_node2_solenoid_command();

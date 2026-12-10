@@ -6,6 +6,7 @@ Use this index to locate authoritative documentation on demand instead of loadin
 
 - [board_findings.md](board_findings.md) — **Source of truth** for STM32C542CCT6 schematic audit (supersedes `pinout_mappings.md` on STM32C542 pins; explains missing `PC0-PC12` and PCB stub status).
 - [node2_control_board_pinout.md](node2_control_board_pinout.md) — **Source of truth** for Node 2 Control Board (STM32C542CCT6, KiCad commit `22fabc2`) full 48-pin map, peripheral summary, and hardware verification checklist.
+- [node2_thruster_bringup.md](node2_thruster_bringup.md) — **1-page bench bring-up runbook** for Node 2 STM32C542 DShot300 + FDCAN1 end-to-end thruster testing.
 - [datasheets/DS_stm32c542cc.pdf](datasheets/DS_stm32c542cc.pdf) — Official STMicroelectronics STM32C542xx datasheet (`DS15135 - Rev 2`: 256 KB Flash, 64 KB SRAM, LQFP-48 pinout and AF tables).
 - [target-integration-blockers.md](target-integration-blockers.md) — Current target-only gaps (missing Node 1/3 CubeMX startup files, weak CAN fallback, sensor integration status).
 - [dshot_hardware_architecture.md](dshot_hardware_architecture.md) — DShot thruster timer/DMA hardware architecture.

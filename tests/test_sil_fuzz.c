@@ -134,7 +134,7 @@ void test_bus_off_fault_injection(void) {
 
     rov_thruster_cmd_t cmd;
     for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
-        cmd.pwm_us[i] = 1700U;
+        cmd.throttle[i] = 400;
     }
     uint8_t tx_buf[64];
     size_t tx_len = 0;

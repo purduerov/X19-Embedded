@@ -166,6 +166,18 @@ uint16_t dshot_cmd_get_frame(dshot_cmd_queue_t *queue, uint16_t throttle, bool t
     return dshot_prepare_packet(throttle, telemetry, queue->invert_crc);
 }
 
+uint16_t dshot_from_signed_throttle(int16_t throttle) {
+    if (throttle == 0) {
+        return DSHOT_CMD_MOTOR_STOP;
+    }
+    if (throttle > 0) {
+        int32_t clamped = throttle > 1000 ? 1000 : (int32_t)throttle;
+        return (uint16_t)(47 + clamped);
+    }
+    int32_t mag = throttle < -1000 ? 1000 : -(int32_t)throttle;
+    return (uint16_t)(1047 + mag);
+}
+
 uint32_t dshot_erpm_period_to_rpm(uint32_t period_us, uint8_t pole_pairs) {
     if (period_us == 0 || pole_pairs == 0) {
         return 0;

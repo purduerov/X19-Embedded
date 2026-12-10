@@ -62,10 +62,20 @@ default_baud = 115200
 
 
 [boards.stm32c5]
-display_name = "STM32C542 Custom Vehicle PCB"
+display_name = "STM32C542 Custom Vehicle PCB (Legacy Stub)"
 architecture = "arm-cortex-m33"
 mcu = "STM32C542CCT6"
 preset = "arm-c542-debug"
+flash_driver = "stm32cubeprog"
+default_baud = 115200
+
+[boards.stm32c5_mx2]
+display_name = "Node 2 Control Board (STM32C542CCT6 / CubeMX2 HAL2)"
+architecture = "arm-cortex-m33"
+mcu = "STM32C542CCT6"
+preset = "debug_GCC_STM32C542CCT6"
+cube_project_dir = "boards/stm32c5_mx2"
+build_dir = "boards/stm32c5_mx2/build/debug_GCC_STM32C542CCT6"
 flash_driver = "stm32cubeprog"
 default_baud = 115200
 
@@ -78,7 +88,7 @@ default_baud = 0
 # Monorepo Subsea Nodes
 [nodes.pi_shield]
 display_name = "Node 1: Pi Shield (BME280 / Leak / INA237)"
-supported_boards = ["f411", "f446", "f401", "g474", "g431", "stm32c5", "host"]
+supported_boards = ["f411", "f446", "f401", "g474", "g431", "stm32c5", "stm32c5_mx2", "host"]
 can_id_base = "0x100"
 # Target binary mapping per board
 target_f411 = "f411_node1_pi_shield.elf"
@@ -98,7 +108,7 @@ binary_host = "build/sil-debug/tests/test_node1_pi_shield.exe"
 
 [nodes.control_board]
 display_name = "Node 2: Control Board (PWM / Solenoids / IMU / Depth)"
-supported_boards = ["f411", "f446", "f401", "g474", "g431", "stm32c5", "host"]
+supported_boards = ["f411", "f446", "f401", "g474", "g431", "stm32c5", "stm32c5_mx2", "host"]
 can_id_base = "0x200"
 target_f411 = "f411_node2_control_board.elf"
 binary_f411 = "build/arm-c542-debug/boards/f411_nucleo/f411_node2_control_board.elf"
@@ -112,12 +122,14 @@ target_g431 = "g474_node2_control_board.elf"
 binary_g431 = "build/arm-c542-debug/boards/g474_nucleo/g474_node2_control_board.elf"
 target_stm32c5 = "node2_control_board.elf"
 binary_stm32c5 = "build/arm-c542-debug/nodes/node2_control_board/node2_control_board.elf"
+target_stm32c5_mx2 = "stm32c5_mx2.elf"
+binary_stm32c5_mx2 = "boards/stm32c5_mx2/build/debug_GCC_STM32C542CCT6/stm32c5_mx2.elf"
 target_host = "test_node2_control_board"
 binary_host = "build/sil-debug/tests/test_node2_control_board.exe"
 
 [nodes.power_slab]
 display_name = "Node 3: Power Slab (PMBus / Power Telemetry)"
-supported_boards = ["f411", "f446", "f401", "g474", "g431", "stm32c5", "host"]
+supported_boards = ["f411", "f446", "f401", "g474", "g431", "stm32c5", "stm32c5_mx2", "host"]
 can_id_base = "0x300"
 target_f411 = "f411_node3_power_slab.elf"
 binary_f411 = "build/arm-c542-debug/boards/f411_nucleo/f411_node3_power_slab.elf"
@@ -152,7 +164,7 @@ binary_host = "build/sil-debug/tests/sil_sandbox.exe"
 
 [nodes.sandbox]
 display_name = "Developer Sandbox (Rapid Prototyping / Single-File Test)"
-supported_boards = ["f411", "f446", "f401", "g474", "g431", "stm32c5", "host"]
+supported_boards = ["f411", "f446", "f401", "g474", "g431", "stm32c5", "stm32c5_mx2", "host"]
 target_f411 = "f411_sandbox.elf"
 binary_f411 = "build/arm-c542-debug/boards/f411_nucleo/f411_sandbox.elf"
 target_f446 = "f446_sandbox.elf"

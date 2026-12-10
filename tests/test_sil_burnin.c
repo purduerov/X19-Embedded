@@ -85,8 +85,8 @@ void test_burnin_ramp_alternating(void) {
 
     rov_thruster_cmd_t cmd_fwd, cmd_stop;
     for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
-        cmd_fwd.pwm_us[i] = 1700;
-        cmd_stop.pwm_us[i] = 1500;
+        cmd_fwd.throttle[i] = 400;
+        cmd_stop.throttle[i] = 0;
     }
     uint8_t buf_fwd[64], buf_stop[64];
     size_t len_fwd = 0, len_stop = 0;

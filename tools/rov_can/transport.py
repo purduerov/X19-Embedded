@@ -69,13 +69,21 @@ class SocketCanTransport(CanTransport):
         except Exception as exc:
             raise RuntimeError(
                 f"could not open {interface}: {exc}. Bring it up with: "
-                f"sudo ip link set {interface} up type can bitrate 1000000 dbitrate 5000000 fd on"
+                f"sudo ip link set {interface} up type can bitrate 1000000 dbitrate 4000000 fd on"
             ) from exc
         self.interface = interface
 
     def send_message(self, can_id: int, payload: bytes) -> None:
         payload = _check(can_id, payload)
-        self._bus.send(self._can.Message(arbitration_id=can_id, data=payload, is_extended_id=False, is_fd=True))
+        self._bus.send(
+            self._can.Message(
+                arbitration_id=can_id,
+                data=payload,
+                is_extended_id=False,
+                is_fd=True,
+                bitrate_switch=True,
+            )
+        )
 
     def receive_message(self, timeout_s: float = 1.0) -> Optional[Frame]:
         msg = self._bus.recv(timeout=max(0.0, timeout_s))

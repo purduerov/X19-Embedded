@@ -29,10 +29,12 @@ extern "C" {
 #include "stm32_hal.h"
 #include "mx_cortex_mpu.h"
 #include "mx_cortex_nvic.h"
+#include "mx_fdcan1.h"
 #include "mx_gpio_default.h"
 #include "mx_icache.h"
 #include "mx_rcc.h"
 #include "mx_tim2.h"
+#include "mx_tim1.h"
 /* Exported types ------------------------------------------------------------*/
 /* Exported constants --------------------------------------------------------*/
 /* Exported macros -----------------------------------------------------------*/
@@ -49,6 +51,12 @@ extern "C" {
     Cortex_NVIC: No software label has been defined for this peripheral instance
       in the STM32CubeMX2 configuration panel.
       As a result, no aliases are generated for mx_cortex_nvic_init
+    ************************************************************* */
+
+  /* *************************************************************
+    FDCAN1: No software label has been defined for this peripheral instance
+      in the STM32CubeMX2 configuration panel.
+      As a result, no aliases are generated for mx_fdcan1_init
     ************************************************************* */
 
   /* *************************************************************
@@ -75,6 +83,12 @@ extern "C" {
       As a result, no aliases are generated for mx_tim2_init
     ************************************************************* */
 
+  /* *************************************************************
+    TIM1: No software label has been defined for this peripheral instance
+      in the STM32CubeMX2 configuration panel.
+      As a result, no aliases are generated for mx_tim1_init
+    ************************************************************* */
+
 /* ########################################################### */
 
 /* ########### Aliases to De-Initialization functions ########### */
@@ -89,6 +103,12 @@ extern "C" {
     Cortex_NVIC: No software label has been defined for this peripheral instance
       in the STM32CubeMX2 configuration panel.
       As a result, no aliases are generated for mx_cortex_nvic_deinit
+    ************************************************************* */
+
+  /* *************************************************************
+    FDCAN1: No software label has been defined for this peripheral instance
+      in the STM32CubeMX2 configuration panel.
+      As a result, no aliases are generated for mx_fdcan1_deinit
     ************************************************************* */
 
   /* *************************************************************
@@ -115,9 +135,21 @@ extern "C" {
       As a result, no aliases are generated for mx_tim2_deinit
     ************************************************************* */
 
+  /* *************************************************************
+    TIM1: No software label has been defined for this peripheral instance
+      in the STM32CubeMX2 configuration panel.
+      As a result, no aliases are generated for mx_tim1_deinit
+    ************************************************************* */
+
 /* ########################################################### */
 
 /* ########### Aliases to get HAL handle functions ########### */
+
+  /* *************************************************************
+    FDCAN1: No software label has been defined for this peripheral instance
+      in the STM32CubeMX2 configuration panel.
+      As a result, no aliases are generated for mx_fdcan1_gethandle
+    ************************************************************* */
 
   /* *************************************************************
     ICACHE: No software label has been defined for this peripheral instance
@@ -129,6 +161,12 @@ extern "C" {
     TIM2: No software label has been defined for this peripheral instance
       in the STM32CubeMX2 configuration panel.
       As a result, no aliases are generated for mx_tim2_gethandle
+    ************************************************************* */
+
+  /* *************************************************************
+    TIM1: No software label has been defined for this peripheral instance
+      in the STM32CubeMX2 configuration panel.
+      As a result, no aliases are generated for mx_tim1_gethandle
     ************************************************************* */
 
 /* ########################################################### */
