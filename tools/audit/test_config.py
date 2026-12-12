@@ -24,3 +24,19 @@ class TestConstants(unittest.TestCase):
         self.assertEqual(config.NOTIFY_COOLDOWN_S, 86400)
         self.assertEqual(config.STATE_PATH,
                          Path.home() / ".pi" / "agent" / "audit-state.json")
+
+
+class TestAuditScope(unittest.TestCase):
+    def test_every_audit_dir_resolves(self):
+        """Each AUDIT_DIRS entry must match something real under the repo.
+
+        A glob (nodes/*/Core/Src) must match >=1 dir; a literal path must
+        exist. Catches typos like 'drivers/inc' (the real dir is
+        'drivers/include') that would silently skip a whole subtree.
+        """
+        import glob
+        for entry in config.AUDIT_DIRS:
+            self.assertTrue(
+                glob.glob(str(config.REPO_DIR / entry)),
+                f"AUDIT_DIRS entry {entry!r} matches nothing "
+                f"under {config.REPO_DIR}")
