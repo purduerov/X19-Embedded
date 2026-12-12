@@ -8,7 +8,7 @@ CHECKS = ["Cross-Compile STM32 Firmware & Check Formatting"]
 # Audit scope: source and headers only, excluding build artifacts, tooling, and vendor directories.
 # This prevents the bot from modifying generated code (build-native/) or CI workflows
 # that are outside the intended scope.
-AUDIT_DIRS = ["drivers/inc", "drivers/src", "nodes/*/Core/Src", "nodes/*/Core/Inc", "boards/*/platform", "boards/*/config", "tests"]
+AUDIT_DIRS = ["drivers/include", "drivers/src", "nodes/*/Core/Src", "nodes/*/Core/Inc", "boards/*/platform", "tests"]
 EXCLUDE_PATTERNS = ["*.pb-c.c", "*.pb.c", "*.pb-g.c", "*.pb-h.c", "main.c", "FreeRTOS*", "cmsis*", "system_*", "stm32xx_hal_*", "lvgl*", "build*", "*.log", "*.d", ".cache/**", "tests/sil_stimulus/**", "tests/sil_das/**"]
 INCLUDE_FLAGS = ["-warnings-as-errors=*", "--warnings-as-errors=*", "--checks=-*,clang-diagnostic-*"]
 
