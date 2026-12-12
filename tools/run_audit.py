@@ -5,6 +5,7 @@ Entry point for running the audit system. Can run once or in a loop.
 """
 
 import argparse
+import logging
 import os
 import signal
 import sys
@@ -119,6 +120,16 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # Configure logging so cycle results are observable. Without this, every
+    # INFO-level result (files scanned, warnings found, test baseline, cycle
+    # outcome) is dropped by Python's default WARNING-only handler: the job
+    # runs but reports nothing. --verbose raises the level to DEBUG.
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
     # --doctor / --status are read-only reports: handle them before the
     # banner so they stay quiet and side-effect-free.
     if args.doctor:
@@ -138,7 +149,9 @@ def main() -> None:
     print()
 
     if args.once:
-        sys.exit(run_cycle(dry=dry).exit_code)
+        result = run_cycle(dry=dry)
+        print(f"  Cycle result: {result.result}")
+        sys.exit(result.exit_code)
 
     # Signal handler for graceful shutdown
     def signal_handler(signum, frame):
