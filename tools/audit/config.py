@@ -13,8 +13,11 @@ AUDIT_DIRS = ["drivers/include", "drivers/src", "nodes/*/Core/Src", "nodes/*/Cor
 # context that standalone clang-tidy cannot reproduce per-file: tests/sil_* needs
 # SIL bridge stimulus, and tests/hardware/ needs a fake-HAL header order that
 # shadows the real board headers (its fakes/main.h declares the fake_hal_* stubs
-# and test pin macros). A compile_commands.json is the real fix (follow-up).
-EXCLUDE_PATTERNS = ["*.pb-c.c", "*.pb.c", "*.pb-g.c", "*.pb-h.c", "main.c", "FreeRTOS*", "cmsis*", "system_*", "stm32xx_hal_*", "lvgl*", "build*", "*.log", "*.d", ".cache/**", "tests/sil_stimulus/**", "tests/sil_das/**", "tests/hardware/**"]
+# and test pin macros). tests/vendor/ holds upstream third-party code (the Unity
+# test framework) the project does not own -- its warnings are unfixable noise,
+# since a vendored dependency is never patched in place. A compile_commands.json
+# is the real fix (follow-up).
+EXCLUDE_PATTERNS = ["*.pb-c.c", "*.pb.c", "*.pb-g.c", "*.pb-h.c", "main.c", "FreeRTOS*", "cmsis*", "system_*", "stm32xx_hal_*", "lvgl*", "build*", "*.log", "*.d", ".cache/**", "tests/sil_stimulus/**", "tests/sil_das/**", "tests/hardware/**", "tests/vendor/**"]
 # Header roots clang-tidy needs on its include path to resolve #include "...".
 # Globs resolve against the repo root; ** is recursive (per-node/board vendor
 # trees live at varying depths). Vendor HAL/CMSIS trees are identical across

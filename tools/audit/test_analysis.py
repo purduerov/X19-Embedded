@@ -93,6 +93,20 @@ class TestCollector(_ScratchMixin, unittest.TestCase):
         self.assertTrue(files)
         self.assertFalse(any(f.endswith("main.c") for f in files))
 
+    def test_vendor_code_is_excluded(self):
+        """Vendored third-party code (tests/vendor/) must never be audited.
+
+        Unity (tests/vendor/unity) is upstream code the project does not
+        own; its signed-char/enum/style patterns are noise the audit cannot
+        act on -- you never patch a vendored dependency. Leaving it in scope
+        floods the warning report with unfixable findings.
+        """
+        files = collect_all()
+        leaked = [f for f in files if f.startswith("tests/vendor/")]
+        self.assertFalse(
+            leaked,
+            f"vendored files leaked into audit scope: {leaked[:3]}")
+
 
 class TestIncludeFlags(unittest.TestCase):
     """clang-tidy must be given -I paths for the repo's header roots.
