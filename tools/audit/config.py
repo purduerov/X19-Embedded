@@ -9,7 +9,31 @@ CHECKS = ["Cross-Compile STM32 Firmware & Check Formatting"]
 # This prevents the bot from modifying generated code (build-native/) or CI workflows
 # that are outside the intended scope.
 AUDIT_DIRS = ["drivers/include", "drivers/src", "nodes/*/Core/Src", "nodes/*/Core/Inc", "boards/*/platform", "tests"]
-EXCLUDE_PATTERNS = ["*.pb-c.c", "*.pb.c", "*.pb-g.c", "*.pb-h.c", "main.c", "FreeRTOS*", "cmsis*", "system_*", "stm32xx_hal_*", "lvgl*", "build*", "*.log", "*.d", ".cache/**", "tests/sil_stimulus/**", "tests/sil_das/**"]
+# Exclusions on top of AUDIT_DIRS. Some test trees are built with special include
+# context that standalone clang-tidy cannot reproduce per-file: tests/sil_* needs
+# SIL bridge stimulus, and tests/hardware/ needs a fake-HAL header order that
+# shadows the real board headers (its fakes/main.h declares the fake_hal_* stubs
+# and test pin macros). A compile_commands.json is the real fix (follow-up).
+EXCLUDE_PATTERNS = ["*.pb-c.c", "*.pb.c", "*.pb-g.c", "*.pb-h.c", "main.c", "FreeRTOS*", "cmsis*", "system_*", "stm32xx_hal_*", "lvgl*", "build*", "*.log", "*.d", ".cache/**", "tests/sil_stimulus/**", "tests/sil_das/**", "tests/hardware/**"]
+# Header roots clang-tidy needs on its include path to resolve #include "...".
+# Globs resolve against the repo root; ** is recursive (per-node/board vendor
+# trees live at varying depths). Vendor HAL/CMSIS trees are identical across
+# nodes/boards, so listing every match is safe. Per-node Core/Inc can be
+# ambiguous (same header name in several nodes) but resolves the common case
+# of a node source including its own headers; a compile_commands.json would be
+# the fully-correct per-file fix (tracked as a follow-up).
+INCLUDE_DIRS = [
+    "drivers/include",
+    "shared/include",
+    "services/include",
+    "tests",
+    "tests/mocks",
+    "tests/vendor/unity",
+    "nodes/**/Inc",
+    "nodes/**/Include",
+    "boards/**/Inc",
+    "boards/**/Include",
+]
 INCLUDE_FLAGS = ["-warnings-as-errors=*", "--warnings-as-errors=*", "--checks=-*,clang-diagnostic-*"]
 
 # Unit/SIL test binaries the cycle runs to verify fixes (spec G4). The build

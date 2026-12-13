@@ -3,16 +3,20 @@
 The check set comes from the repo's .clang-tidy config — there is no working
 --checks override here: config.CHECKS is the *CI check name* list (passing it
 to clang-tidy stringifies a list and silently matches nothing), and
-config.INCLUDE_FLAGS are clang-tidy options that, when placed after `--`,
-become unknown compiler arguments (3 errors per file). See the 2026-12-05
-design doc for the full rationale.
+config.INCLUDE_FLAGS are clang-tidy *options*, so they cannot go after `--`
+(they would be read as compiler arguments). Include *paths* are the opposite:
+_include_flags() turns config.INCLUDE_DIRS into `-I` compiler arguments passed
+after `--` so clang-tidy can resolve #include "...". See the 2026-12-05 design
+doc for the full rationale.
 
 Both operations take an explicit `root`: the cycle runs them inside the
 throwaway worktree, never the main working tree (spec G1, anti-goal A2).
 """
 from __future__ import annotations
 
+import glob
 import logging
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -59,6 +63,24 @@ def _relativize(path_str: str, root: Path) -> str:
         return path_str
 
 
+def _include_flags(root: Path) -> list[str]:
+    """`-I` flags for the repo's header roots, resolved against `root`.
+
+    clang-tidy runs without a compile database, so without these it hits a
+    fatal 'file not found' on the first project/vendor #include and stops
+    parsing the file. config.INCLUDE_DIRS globs are matched recursively;
+    roots that do not exist are skipped.
+    """
+    flags: list[str] = []
+    seen: set[str] = set()
+    for pattern in config.INCLUDE_DIRS:
+        for match in glob.glob(str(root / pattern), recursive=True):
+            if os.path.isdir(match) and match not in seen:
+                seen.add(match)
+                flags.append(f"-I{match}")
+    return flags
+
+
 def run_clang_tidy(files: list[str], root: Path,
                    tools: dict[str, str | None]) -> list[Warning]:
     """Run clang-tidy on repo-relative `files` with `root` as cwd.
@@ -71,7 +93,8 @@ def run_clang_tidy(files: list[str], root: Path,
     if not ct:
         log.warning("clang-tidy not available; skipping tidy analysis")
         return []
-    cmd = [ct, "--format-style=file", *files, "--", "-std=c11"]
+    cmd = [ct, "--format-style=file", *files, "--", "-std=c11",
+           *_include_flags(root)]
     try:
         result = subprocess.run(cmd, cwd=root, capture_output=True, text=True,
                                 check=False)
