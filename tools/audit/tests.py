@@ -1,36 +1,34 @@
 """Unit test runner for the audit system."""
 
+import os
 import subprocess
 from pathlib import Path
 
 import audit.config as config
 
 
-def run_tests() -> tuple[bool, list[str]]:
-    """Run all unit tests. Returns (all_passed, results)."""
+def run_tests() -> tuple[bool | None, list[str]]:
+    """Run all unit test binaries in config.TEST_DIR.
+
+    Returns (all_passed, results). `all_passed` is None when the baseline
+    itself is unavailable (test dir not built / no binaries) — an honest
+    "unknown" the cycle must not read as failure (spec G5). Executable
+    discovery uses os.access: macOS test binaries are Mach-O, and the old
+    `file`-output ELF check never matched here.
+    """
     test_dir = config.TEST_DIR
 
     if not test_dir.is_dir():
-        return False, ["Test directory not found"]
+        return None, ["not built"]
 
-    # Find test binaries
     tests = sorted([
         t for t in test_dir.iterdir()
         if t.name.startswith("test_") and t.is_file()
-        and subprocess.run(["file", str(t)], capture_output=True).stdout
-        .startswith(b"ELF")  # Check it's an executable
+        and os.access(t, os.X_OK)
     ])
 
     if not tests:
-        # Fallback: check for any test_ files that are executable
-        tests = sorted([
-            t for t in test_dir.iterdir()
-            if t.name.startswith("test_") and t.is_file()
-            and t.stat().st_mode & 0o111
-        ])
-
-    if not tests:
-        return False, ["No test binaries found"]
+        return None, ["no binaries"]
 
     results = []
     all_passed = True
@@ -64,6 +62,9 @@ def run_tests() -> tuple[bool, list[str]]:
 
 if __name__ == "__main__":
     passed, results = run_tests()
-    print(f"\nTests: {'All passed' if passed else 'Some failed'}")
+    label = ("All passed" if passed
+             else "baseline unavailable" if passed is None
+             else "Some failed")
+    print(f"\nTests: {label}")
     for r in results:
         print(f"  {r}")
