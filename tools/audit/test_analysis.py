@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from audit import config
+from audit import config, static_analysis
 from audit.collector import collect_all
 from audit.static_analysis import (
     Warning,
@@ -92,3 +92,40 @@ class TestCollector(_ScratchMixin, unittest.TestCase):
         files = collect_all()
         self.assertTrue(files)
         self.assertFalse(any(f.endswith("main.c") for f in files))
+
+
+class TestIncludeFlags(unittest.TestCase):
+    """clang-tidy must be given -I paths for the repo's header roots.
+
+    Regression: run_clang_tidy used to pass no -I flags, so clang-tidy hit
+    a fatal 'file not found' on the first project/vendor include and stopped
+    parsing -- silently analyzing almost nothing (the audit looked clean
+    while most files were never really parsed).
+    """
+
+    ROOTS = (
+        "drivers/include",
+        "shared/include",
+        "services/include",
+        "nodes/nodeA/Core/Inc",
+        "nodes/nodeA/Drivers/CMSIS/Include",
+        "tests/mocks",
+        "tests/vendor/unity",
+    )
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_include_flags_cover_every_header_root(self):
+        for rel in self.ROOTS:
+            (self.repo / rel).mkdir(parents=True, exist_ok=True)
+        flags = static_analysis._include_flags(self.repo)
+        self.assertTrue(all(f.startswith("-I") for f in flags))
+        resolved = {f[len("-I"):] for f in flags}
+        for rel in self.ROOTS:
+            self.assertIn(str(self.repo / rel), resolved,
+                          f"no -I flag for header root {rel!r}")
