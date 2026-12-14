@@ -48,6 +48,36 @@ class TestGhHardened(unittest.TestCase):
         self.assertIn("auth status -h github.com",
                       self.scratch.gh_log.read_text())
 
+    def test_gh_auth_ok_derives_host_from_origin(self):
+        # Follow-up to the Option A ruling: gh_auth_ok must target the repo's
+        # ACTUAL origin host, derived from the remote -- not a hardcoded
+        # github.com -- so a GitHub Enterprise repo checks its own host. Still
+        # exactly one host, so a broken unrelated token cannot block the audit.
+        import subprocess
+        ent = self.tmp / "ent"
+        ent.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=ent, check=True)
+        subprocess.run(
+            ["git", "remote", "add", "origin",
+             "https://git.example.com/rov/repo.git"],
+            cwd=ent, check=True)
+        self.assertTrue(gh_auth_ok(env=self.env, cwd=ent))
+        self.assertIn("auth status -h git.example.com",
+                      self.scratch.gh_log.read_text())
+
+    def test_host_from_url_forms(self):
+        from audit.github import _host_from_url
+        self.assertEqual(
+            _host_from_url("https://git.example.com/rov/repo.git"),
+            "git.example.com")
+        self.assertEqual(_host_from_url("git@github.com:rov/repo.git"),
+                         "github.com")
+        self.assertEqual(_host_from_url("ssh://git@github.com/rov/repo.git"),
+                         "github.com")
+        # Local-path origin (test mirror) and blank input have no host.
+        self.assertIsNone(_host_from_url("/tmp/xyz/bare.git"))
+        self.assertIsNone(_host_from_url("   "))
+
     def test_pr_open_for(self):
         self.assertIsNone(pr_open_for("audit/auto", env=self.env))
         marker(self.scratch, ".pr_open").touch()
