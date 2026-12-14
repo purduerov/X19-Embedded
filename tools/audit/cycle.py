@@ -182,7 +182,7 @@ def run_cycle(dry: bool = False, *, repo: Path | None = None,
         # -- step 6: CI gate on the tracked PR -----------------------------
         if state.last_pr:
             ci = pr_ci_status(state.last_pr.get("head_sha", ""),
-                              cwd=repo, env=env)
+                              cwd=repo, env=env, baseline_branch="master")
             state.last_pr["ci_seen"] = ci
             paused = state.last_pr.get("paused", False)
             if ci == "red":
