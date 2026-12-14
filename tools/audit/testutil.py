@@ -24,9 +24,18 @@ case "$1 $2" in
   "pr create") echo "https://github.com/x/y/pull/1" ;;
   "pr edit") exit 0 ;;
   "run list")
-    if [ -f "$GH_LOG.ci_red" ]; then echo '[{"status":"completed","conclusion":"FAILURE"}]'
-    elif [ -f "$GH_LOG.ci_green" ]; then echo '[{"status":"completed","conclusion":"SUCCESS"}]'
-    else echo '[]'; fi ;;
+    case "$*" in
+      *"--branch"*)
+        if [ -f "$GH_LOG.ci_base_red" ]; then
+          echo '[{"workflowName":"CI","status":"completed","conclusion":"FAILURE"}]'
+        else echo '[]'; fi ;;
+      *)
+        if [ -f "$GH_LOG.ci_red" ]; then
+          echo '[{"workflowName":"CI","status":"completed","conclusion":"FAILURE"}]'
+        elif [ -f "$GH_LOG.ci_green" ]; then
+          echo '[{"workflowName":"CI","status":"completed","conclusion":"SUCCESS"}]'
+        else echo '[]'; fi ;;
+    esac ;;
   *) exit 0 ;;
 esac
 """

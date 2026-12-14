@@ -101,6 +101,25 @@ class TestGhHardened(unittest.TestCase):
         marker(self.scratch, ".ci_green").touch()
         self.assertEqual(pr_ci_status("abc", env=self.env), "green")
 
+    def test_ci_status_ignores_preexisting_master_failure(self):
+        # A workflow failing on BOTH the PR and master is pre-existing, not a
+        # regression. Master has carried a red Cross-Compile check since before
+        # the audit work; if the CI gate paused on inherited red the cycle could
+        # never advance, so a baseline-aware verdict must not count it.
+        marker(self.scratch, ".ci_red").touch()
+        marker(self.scratch, ".ci_base_red").touch()
+        self.assertEqual(
+            pr_ci_status("abc", env=self.env, baseline_branch="master"),
+            "green")
+
+    def test_ci_status_flags_new_failure_against_master(self):
+        # A workflow failing on the PR but NOT on master is a real regression
+        # from the audit's own changes: that must still pause the cycle.
+        marker(self.scratch, ".ci_red").touch()
+        self.assertEqual(
+            pr_ci_status("abc", env=self.env, baseline_branch="master"),
+            "red")
+
 
 class TestKept(unittest.TestCase):
     def test_get_pr_number(self):

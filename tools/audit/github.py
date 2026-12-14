@@ -151,14 +151,22 @@ def pr_edit_body(number: int, body: str, cwd: Path | None = None,
 
 
 def pr_ci_status(head_sha: str, cwd: Path | None = None,
-                 env: dict | None = None) -> str:
+                 env: dict | None = None,
+                 baseline_branch: str | None = None) -> str:
     """CI verdict for a commit: "red" / "pending" / "green" / "none".
 
     Red wins across all runs (a failed run behind a queued one is still
     red); empty list or rc!=0 -> "none" (no runs yet, not a verdict).
+
+    When baseline_branch is given, a workflow that is ALSO failing on that
+    branch (typically master) counts as pre-existing and does NOT make the
+    verdict red -- only workflows newly failing relative to the baseline do.
+    This keeps a chronically-red base branch (e.g. a cross-compile check that
+    fails on master too) from permanently pausing the audit cycle, while still
+    catching regressions the audit's own changes introduce.
     """
     rc, out, _ = gh(["run", "list", "--commit", head_sha,
-                     "--json", "status,conclusion", "--limit", "10"],
+                     "--json", "workflowName,status,conclusion", "--limit", "10"],
                     cwd=cwd, env=env)
     if rc != 0:
         return "none"
@@ -168,9 +176,28 @@ def pr_ci_status(head_sha: str, cwd: Path | None = None,
         return "none"
     if not isinstance(runs, list) or not runs:
         return "none"
-    for run in runs:
-        if str(run.get("conclusion", "")).upper() in CI_RED_CONCLUSIONS:
-            return "red"
+
+    def failed_workflows(items: list) -> set:
+        return {str(r.get("workflowName", "")) for r in items
+                if str(r.get("conclusion", "")).upper() in CI_RED_CONCLUSIONS}
+
+    pr_failed = failed_workflows(runs)
+
+    baseline_failed: set = set()
+    if baseline_branch:
+        rc2, out2, _ = gh(["run", "list", "--branch", baseline_branch,
+                           "--json", "workflowName,conclusion", "--limit", "10"],
+                          cwd=cwd, env=env)
+        if rc2 == 0:
+            try:
+                base_runs = json.loads(out2)
+                if isinstance(base_runs, list):
+                    baseline_failed = failed_workflows(base_runs)
+            except json.JSONDecodeError:
+                pass
+
+    if pr_failed - baseline_failed:
+        return "red"
     for run in runs:
         if str(run.get("status", "")).lower() in CI_PENDING_STATUSES:
             return "pending"
