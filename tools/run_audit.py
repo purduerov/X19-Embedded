@@ -40,7 +40,7 @@ def _doctor_report() -> int:
         if not path:
             ok = False
 
-    gh_ok = gh_auth_ok()
+    gh_ok = gh_auth_ok(cwd=config.REPO_DIR)
     lines.append(f"  gh auth: {'ok' if gh_ok else 'FAIL'}")
     ok = ok and gh_ok
 

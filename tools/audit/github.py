@@ -8,6 +8,7 @@ this module only talks to gh.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,15 +53,59 @@ def gh(args: list[str], cwd: Path | None = None,
     return result.returncode, result.stdout, result.stderr
 
 
-def gh_auth_ok(env: dict | None = None) -> bool:
+def _host_from_url(url: str) -> str | None:
+    """Extract the host from a git remote URL; None when there is none.
+
+    Handles the three forms a remote takes in practice:
+      - URL style:  https://host/o/r.git, ssh://git@host/o/r.git, git://host
+      - SCP style:  git@host:o/r.git  (no scheme, host before the colon)
+      - local path: /tmp/mirror.git   -> None (no host to authenticate to)
+    """
+    url = url.strip()
+    if not url:
+        return None
+    m = re.match(r"^[a-zA-Z][\w+.-]*://(?:[^/@]+@)?([^/?#]+)", url)
+    if m:
+        return m.group(1) or None
+    if ":" in url:
+        head = url.split(":", 1)[0]
+        if "@" in head:
+            head = head.rsplit("@", 1)[1]
+        return head or None
+    return None
+
+
+def _origin_host(cwd: Path | None = None) -> str | None:
+    """The host the repo's `origin` remote points at; None if absent/unparseable.
+
+    Best-effort and side-effect free: a missing origin, a local-path mirror, or
+    a git hiccup all yield None so the caller can fall back to a default host.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            cwd=str(cwd) if cwd is not None else None,
+            capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    return _host_from_url(proc.stdout)
+
+
+def gh_auth_ok(env: dict | None = None, cwd: Path | None = None) -> bool:
     """True when gh is installed and authenticated to the repo's host.
 
-    Checks github.com specifically (``gh auth status -h github.com``) rather
-    than every configured gh host. This repo lives on github.com and that is
-    the only host the audit needs, so a broken or unrelated host (e.g. a stale
-    GitHub Enterprise token on another host) must not block the audit.
+    Option A ruling: check exactly ONE host -- the repo's own origin host --
+    rather than every configured gh host, so a broken or unrelated host (e.g.
+    a stale GitHub Enterprise token) cannot block the audit. The host is
+    derived from the `origin` remote instead of hardcoded to github.com, so
+    this also works on GitHub Enterprise; it falls back to github.com when
+    origin is missing or carries no parseable host (local mirror, first run
+    before a remote is configured).
     """
-    rc, _, _ = gh(["auth", "status", "-h", "github.com"], env=env)
+    host = _origin_host(cwd) or "github.com"
+    rc, _, _ = gh(["auth", "status", "-h", host], env=env)
     return rc == 0
 
 

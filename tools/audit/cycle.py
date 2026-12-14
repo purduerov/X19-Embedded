@@ -43,7 +43,7 @@ def doctor(tools: dict, repo: Path,
     for name in ("clang-tidy", "clang-format", "gh", "git"):
         if not tools.get(name):
             problems.append(f"{name} not found")
-    if not gh_auth_ok(env=env):
+    if not gh_auth_ok(env=env, cwd=repo):
         problems.append("gh auth failed")
     if not git_utils.git_fetch_master(repo):
         problems.append("git fetch origin master failed")
