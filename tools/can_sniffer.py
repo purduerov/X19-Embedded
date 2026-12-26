@@ -36,7 +36,7 @@ CAN_ID_USB_HUB_TELEMETRY = 0x310
 _STRUCT_TIME_SYNC_MASTER = struct.Struct("<QIB3x")
 _STRUCT_TIME_SYNC_REQ    = struct.Struct("<BBHIQ")
 _STRUCT_TIME_SYNC_RESP   = struct.Struct("<BBHIQQQ")
-_STRUCT_8H               = struct.Struct("<8H")
+_STRUCT_8h               = struct.Struct("<8h")
 _STRUCT_H                = struct.Struct("<H")
 _STRUCT_NAV_TS           = struct.Struct("<QffffffffB")
 _STRUCT_NAV_LEGACY       = struct.Struct("<ffffffffB")
@@ -98,9 +98,9 @@ def decode_msg(msg: can.Message):
 
     elif msg_id == CAN_ID_THRUSTER_CMD:
         if len(data) == 16:
-            pwms = _STRUCT_8H.unpack(data[:16])
-            pwm_str = " ".join(f"T{i+1}:{pwms[i]}us" for i in range(8))
-            print(f"[{ts}] [CAN 0x100] Thruster PWMs -> {pwm_str}")
+            throttles = _STRUCT_8h.unpack(data[:16])
+            thr_str = " ".join(f"T{i+1}:{throttles[i]:+d}" for i in range(8))
+            print(f"[{ts}] [CAN 0x100] Thruster Throttles -> {thr_str}")
         else:
             print(f"[{ts}] [CAN 0x100] WARNING: Malformed Thruster CMD packet (len={len(data)}, expected 16)")
 

@@ -49,12 +49,11 @@ class TestAgentHarness(unittest.TestCase):
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(data)
 
-    def test_session_start_injects_context_and_assumptions_rule(self) -> None:
+    def test_session_start_injects_context_and_lessons(self) -> None:
         out = _run_hook("session_start.py", {"conversationId": "test-conv-1"})
         msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
         self.assertIn("X19 Harness Active", msg)
         self.assertNotIn("dirty_files", msg)
-        self.assertIn("assumptions", msg.lower())
         self.assertIn("Recent lessons (docs/lessons.md):", msg)
         self.assertIn("L-00", msg)
 
@@ -85,6 +84,7 @@ class TestAgentHarness(unittest.TestCase):
         conv_id = "test-conv-stop"
         bad_c = REPO_ROOT / "shared" / "src" / "_tmp_harness_stop.c"
         other_c = REPO_ROOT / "shared" / "src" / "_tmp_harness_stop2.c"
+        third_c = REPO_ROOT / "shared" / "src" / "_tmp_harness_stop3.c"
         try:
             bad_c.write_text("void tmp_stop(void) { void *p = malloc(4); }\n", encoding="utf-8")
             _run_hook(
@@ -107,17 +107,18 @@ class TestAgentHarness(unittest.TestCase):
             self.assertEqual(stop_1.get("decision"), "continue")
             self.assertIn("no-dynamic-alloc", stop_1.get("reason", ""))
 
-            # 2. Fix single file -> trivial 1-file edit should NOT waste a capture turn
+            # 2. Fix file and add 2 more source files (3 total) to verify multi-file capture prompt
             bad_c.write_text("void tmp_stop(void) {}\n", encoding="utf-8")
-            # Add a second source file to verify multi-file capture prompt
             other_c.write_text("void tmp_stop2(void) {}\n", encoding="utf-8")
-            _run_hook(
-                "post_edit.py",
-                {
-                    "conversationId": conv_id,
-                    "toolCall": {"name": "write_file", "args": {"Path": str(other_c)}},
-                },
-            )
+            third_c.write_text("void tmp_stop3(void) {}\n", encoding="utf-8")
+            for extra in (other_c, third_c):
+                _run_hook(
+                    "post_edit.py",
+                    {
+                        "conversationId": conv_id,
+                        "toolCall": {"name": "write_file", "args": {"Path": str(extra)}},
+                    },
+                )
             stop_2 = _run_hook(
                 "on_stop.py",
                 {
@@ -148,6 +149,7 @@ class TestAgentHarness(unittest.TestCase):
         finally:
             bad_c.unlink(missing_ok=True)
             other_c.unlink(missing_ok=True)
+            third_c.unlink(missing_ok=True)
 
     def test_pre_tool_use_protects_guardrails_and_destructive_commands(self) -> None:
         # Protected guardrail file -> force_ask

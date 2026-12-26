@@ -33,6 +33,12 @@ void bsp_emergency_brake_trip(void);
 bool bsp_is_emergency_brake_tripped(void);
 
 /**
+ * @brief Attempt to clear the hardware emergency brake latch.
+ * @return true if cleared, false if hardware latch cannot be reset or is unsupported.
+ */
+bool bsp_emergency_brake_reset(void);
+
+/**
  * @brief Enable hardware Independent Watchdog (IWDG) and freeze PWM/IWDG on debug halt.
  * @param timeout_ms Watchdog reset timeout in milliseconds.
  */

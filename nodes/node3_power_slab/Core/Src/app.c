@@ -202,17 +202,18 @@ void node3_app_step(void) {
             overcurrent_fault = true;
         }
 
+        float tether_voltage_mv = measured_tether_voltage_v * 1000.0f;
+        float tether_current_ma = total_tether_current_a * 1000.0f;
+        if (!node3_u16_value_valid(tether_voltage_mv) || !node3_u16_value_valid(tether_current_ma)) {
+            fault_detected = true;
+        }
+
         fault_detected = fault_detected || thermal_fault || overcurrent_fault;
         if (fault_detected) {
             g_fault_latched = true;
         }
         fault_detected = g_fault_latched;
         g_safety_state.overtemperature_tripped = thermal_fault;
-        float tether_voltage_mv = measured_tether_voltage_v * 1000.0f;
-        float tether_current_ma = total_tether_current_a * 1000.0f;
-        if (!node3_u16_value_valid(tether_voltage_mv) || !node3_u16_value_valid(tether_current_ma)) {
-            fault_detected = true;
-        }
         g_power_telemetry.tether_voltage_mv = node3_to_u16(tether_voltage_mv);
         g_power_telemetry.tether_current_ma = node3_to_u16(tether_current_ma);
         g_power_telemetry.pcb_temp_c = max_temp_c_tenths;

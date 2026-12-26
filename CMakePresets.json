@@ -4,8 +4,10 @@
   "configurePresets": [
     {"name": "sil-debug", "displayName": "Host SIL (Debug)", "generator": "Ninja", "binaryDir": "${sourceDir}/build/sil-debug", "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++"}},
     {"name": "sil-release", "displayName": "Host SIL (Release)", "generator": "Ninja", "binaryDir": "${sourceDir}/build/sil-release", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++"}},
-    {"name": "arm-c542-debug", "displayName": "ARM STM32C542 Nodes (Debug)", "generator": "Ninja", "binaryDir": "${sourceDir}/build/arm-c542-debug", "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake", "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug"}},
-    {"name": "arm-c542-release", "displayName": "ARM STM32C542 Nodes (Release)", "generator": "Ninja", "binaryDir": "${sourceDir}/build/arm-c542-release", "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"}},
+    {"name": "arm-c542-debug", "displayName": "ARM STM32C542 Nodes (Debug)", "generator": "Ninja", "binaryDir": "${sourceDir}/build/arm-c542-debug", "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake", "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug", "X19_ARM_CPU": "cortex-m33", "X19_ARM_FPU": "fpv5-sp-d16"}},
+    {"name": "arm-c542-release", "displayName": "ARM STM32C542 Nodes (Release)", "generator": "Ninja", "binaryDir": "${sourceDir}/build/arm-c542-release", "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "X19_ARM_CPU": "cortex-m33", "X19_ARM_FPU": "fpv5-sp-d16"}},
+    {"name": "arm-m4-debug", "displayName": "ARM Cortex-M4 Nucleo Boards (Debug)", "generator": "Ninja", "binaryDir": "${sourceDir}/build/arm-m4-debug", "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake", "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug", "X19_ARM_CPU": "cortex-m4", "X19_ARM_FPU": "fpv4-sp-d16"}},
+    {"name": "arm-m4-release", "displayName": "ARM Cortex-M4 Nucleo Boards (Release)", "generator": "Ninja", "binaryDir": "${sourceDir}/build/arm-m4-release", "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "X19_ARM_CPU": "cortex-m4", "X19_ARM_FPU": "fpv4-sp-d16"}},
     {"name": "coverage", "displayName": "Host SIL (Coverage)", "generator": "Ninja", "binaryDir": "${sourceDir}/build-native-coverage", "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++", "CMAKE_C_FLAGS": "--coverage -fprofile-arcs -ftest-coverage", "CMAKE_CXX_FLAGS": "--coverage -fprofile-arcs -ftest-coverage"}}
   ],
   "buildPresets": [
@@ -13,6 +15,8 @@
     {"name": "sil-release", "displayName": "Build Host SIL (Release)", "configurePreset": "sil-release"},
     {"name": "arm-c542-debug", "displayName": "Build ARM Nodes (Debug)", "configurePreset": "arm-c542-debug"},
     {"name": "arm-c542-release", "displayName": "Build ARM Nodes (Release)", "configurePreset": "arm-c542-release"},
+    {"name": "arm-m4-debug", "displayName": "Build ARM Cortex-M4 Boards (Debug)", "configurePreset": "arm-m4-debug"},
+    {"name": "arm-m4-release", "displayName": "Build ARM Cortex-M4 Boards (Release)", "configurePreset": "arm-m4-release"},
     {"name": "coverage", "displayName": "Build Host SIL (Coverage)", "configurePreset": "coverage"}
   ],
   "testPresets": [

@@ -40,7 +40,7 @@ def run_hil_test(interface: str) -> bool:
 
     print("==================================================")
     print("   PURDUE ROV SUBSEA EMBEDDED HIL TEST BENCH RUNNER")
-    print(f"   Interface: {interface} (CAN FD @ 1M/5M)")
+    print(f"   Interface: {interface} (CAN FD @ 1M/4M)")
     print("==================================================")
 
     try:
@@ -64,14 +64,15 @@ def run_hil_test(interface: str) -> bool:
         else:
             print("  [FAIL] Navigation telemetry frequency is below the 80 Hz minimum.")
 
-        print("\n[TEST 2] Injecting 8-Channel Thruster PWMs (0x100) at 100 Hz...")
-        test_pwm = [1550, 1550, 1550, 1550, 1450, 1450, 1450, 1450]
-        payload = struct.pack("<8H", *test_pwm)
+        print("\n[TEST 2] Injecting 8-Channel Thruster Throttles (0x100) at 100 Hz...")
+        test_throttle = [100, 100, 100, 100, -100, -100, -100, -100]
+        payload = struct.pack("<8h", *test_throttle)
         message = can.Message(
             arbitration_id=CAN_ID_THRUSTER_CMD,
             data=payload,
             is_extended_id=False,
             is_fd=True,
+            bitrate_switch=True,
         )
         try:
             periodic_task = bus.send_periodic(message, 0.01)

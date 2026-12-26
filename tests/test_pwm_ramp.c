@@ -34,6 +34,10 @@ void test_pwm_clamps(void) {
     // Test lower clamp (1000 us)
     result = rov_pwm_step_ramp(current_pwm, 500, 1000);
     assert(result >= ROV_PWM_MIN_US);
+
+    // Uninitialized current_us == 0 fails safe to neutral (1500 us)
+    result = rov_pwm_step_ramp(0, 1500, 2);
+    assert(result == ROV_PWM_STOP_US);
     printf("[PASS] test_pwm_clamps\n");
 }
 
@@ -64,6 +68,10 @@ void test_cubic_expo_mapping(void) {
 
     float out_low = rov_pwm_apply_expo(-1.5f);
     assert(fabsf(out_low - (-1.0f)) < 0.0001f);
+
+    // Non-finite input fails safe to 0.0
+    float out_nan = rov_pwm_apply_expo(NAN);
+    assert(fabsf(out_nan) < 0.0001f);
 
     printf("[PASS] test_cubic_expo_mapping\n");
 }

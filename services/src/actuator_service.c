@@ -35,11 +35,9 @@ void pwm_set_pulse_us(uint8_t channel, uint16_t pulse_us) {
         return;
     }
 
-    /* Enforce strict physical clamp */
-    if (pulse_us == 0U) {
+    /* Enforce fail-safe neutral for invalid low pulses, clamp high */
+    if (pulse_us < ESC_PULSE_MIN_US) {
         pulse_us = ESC_PULSE_NEUTRAL_US;
-    } else if (pulse_us < ESC_PULSE_MIN_US) {
-        pulse_us = ESC_PULSE_MIN_US;
     } else if (pulse_us > ESC_PULSE_MAX_US) {
         pulse_us = ESC_PULSE_MAX_US;
     }
@@ -88,7 +86,18 @@ void solenoid_set_mask(uint16_t mask) {
         bsp_solenoid_set(0);
         return;
     }
-    g_solenoid_mask = (mask & 0x03FFU);
+
+    uint16_t clean_mask = (uint16_t)(mask & 0x03FFU);
+    for (uint8_t valve = 0U; valve < ROV_NUM_SOLENOIDS; valve++) {
+        uint16_t pair_mask = (uint16_t)(0x3U << (valve * 2U));
+        if ((clean_mask & pair_mask) == pair_mask) {
+            g_solenoid_mask = 0;
+            bsp_solenoid_set(0);
+            return;
+        }
+    }
+
+    g_solenoid_mask = clean_mask;
     bsp_solenoid_set(g_solenoid_mask);
 }
 

@@ -19,12 +19,11 @@ void test_tcan1044_driver(void) {
     assert(tcan1044_init(&dev) == ROV_OK);
     assert(!dev.standby_mode);
 
-    /* Set Standby Mode */
-    assert(tcan1044_set_standby(&dev, true) == ROV_OK);
-    assert(dev.standby_mode == true);
+    /* Set Standby Mode fails closed until GPIO hook is implemented */
+    assert(tcan1044_set_standby(&dev, true) == ROV_ERROR);
+    assert(dev.standby_mode == false);
 
-    /* Wake up */
-    assert(tcan1044_set_standby(&dev, false) == ROV_OK);
+    assert(tcan1044_set_standby(&dev, false) == ROV_ERROR);
     assert(dev.standby_mode == false);
 
     printf("[PASS] test_tcan1044_driver\n");

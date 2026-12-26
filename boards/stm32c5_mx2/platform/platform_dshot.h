@@ -6,6 +6,8 @@
 #ifndef STM32C5_MX2_PLATFORM_DSHOT_H
 #define STM32C5_MX2_PLATFORM_DSHOT_H
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -20,6 +22,11 @@ void platform_dshot_service_1khz(void);
  * @brief Immediately halt DShot DMA bursts and clamp TIM1/TIM2 outputs to LOW.
  */
 void platform_dshot_emergency_stop(void);
+
+/**
+ * @brief Clear software DShot emergency stop latch and re-enable TIM1 MOE with zeroed frames.
+ */
+bool platform_dshot_reset(void);
 
 #ifdef __cplusplus
 }

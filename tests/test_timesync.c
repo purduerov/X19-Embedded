@@ -29,8 +29,15 @@ void test_timesync_master_broadcast_and_slew(void) {
 
     /* Local hardware time at reception: 10,000 us (10 ms) */
     uint64_t local_rx_us = 10000;
-    /* Master time: 1,000,000 us (1.000 s) */
-    rov_time_sync_master_t master = {.master_time_us = 1000000, .sync_seq = 1, .flags = 0x01, .reserved = {0, 0, 0}};
+    /* Master time: 1,000,000 us (1.000 s), flags = 0x03 (NTP locked + Sync valid) */
+    rov_time_sync_master_t master = {.master_time_us = 1000000, .sync_seq = 1, .flags = 0x03, .reserved = {0, 0, 0}};
+
+    /* Bit 1 (Sync valid) unset must NOT synchronize or snap clock_offset_us */
+    rov_time_sync_master_t invalid_flags = {.master_time_us = 9999999, .sync_seq = 1, .flags = 0x01, .reserved = {0}};
+    assert(rov_timesync_process_master(&ts, &invalid_flags, local_rx_us) == ROV_OK);
+    assert(ts.synchronized == false);
+    assert(ts.initial_sync_done == false);
+    assert(ts.clock_offset_us == 0);
 
     /* First sync snaps directly */
     assert(rov_timesync_process_master(&ts, &master, local_rx_us) == ROV_OK);
@@ -90,9 +97,11 @@ void test_timesync_two_way_latency_calculation(void) {
     assert(one_way_delay_us == 50);
     assert(offset_us == 1000000);
 
-    /* Test invalid / non-causal timestamps */
+    /* Test invalid / non-causal timestamps and 64->32-bit RTT overflow */
     assert(rov_timesync_calc_latency(t4, t2, t3, t1, &offset_us, &rtt_us, &one_way_delay_us) == ROV_ERR_INVALID_ARG);
     assert(rov_timesync_calc_latency(t1, t3, t2, t4, &offset_us, &rtt_us, &one_way_delay_us) == ROV_ERR_INVALID_ARG);
+    assert(rov_timesync_calc_latency(0, 10, 20, 5000000000ULL, &offset_us, &rtt_us, &one_way_delay_us) ==
+           ROV_ERR_INVALID_ARG);
 
     printf("[PASS] test_timesync_two_way_latency_calculation\n");
 }
@@ -102,7 +111,7 @@ void test_timesync_timeout_and_health(void) {
     rov_timesync_init(&ts);
 
     uint64_t now_us = 1000000;
-    rov_time_sync_master_t master = {.master_time_us = 5000000, .sync_seq = 10, .flags = 0x01, .reserved = {0, 0, 0}};
+    rov_time_sync_master_t master = {.master_time_us = 5000000, .sync_seq = 10, .flags = 0x03, .reserved = {0, 0, 0}};
 
     assert(rov_timesync_process_master(&ts, &master, now_us) == ROV_OK);
     assert(rov_timesync_is_synchronized(&ts, now_us) == true);
@@ -113,6 +122,11 @@ void test_timesync_timeout_and_health(void) {
     /* 1500 ms later (> ROV_TIME_SYNC_TIMEOUT_MS = 1000 ms): dropped synchronization */
     assert(rov_timesync_is_synchronized(&ts, now_us + 1500000) == false);
     assert(rov_timesync_get_time_us(&ts, now_us + 1500000) == now_us + 1500000);
+
+    /* After timeout, grandmaster reboot restarting sync_seq at 1 must re-sync */
+    rov_time_sync_master_t rebooted = {.master_time_us = 9000000, .sync_seq = 1, .flags = 0x03, .reserved = {0, 0, 0}};
+    assert(rov_timesync_process_master(&ts, &rebooted, now_us + 1500000) == ROV_OK);
+    assert(rov_timesync_is_synchronized(&ts, now_us + 1500000) == true);
 
     printf("[PASS] test_timesync_timeout_and_health\n");
 }

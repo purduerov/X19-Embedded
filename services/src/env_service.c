@@ -12,11 +12,10 @@ static bme280_dev_t g_bme_dev;
 static bool g_bme_initialized = false;
 
 rov_status_t env_service_init(void) {
+    g_bme_initialized = false;
     memset(&g_bme_dev, 0, sizeof(g_bme_dev));
     rov_status_t status = bme280_init(&g_bme_dev, bsp_i2c_bus());
-    if (status == ROV_OK) {
-        g_bme_initialized = true;
-    }
+    g_bme_initialized = (status == ROV_OK);
     return status;
 }
 

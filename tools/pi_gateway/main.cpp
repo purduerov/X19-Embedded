@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -199,6 +200,9 @@ class SilTcpTransport : public ICanTransport {
     };
 #pragma pack(pop)
 
+    uint8_t rx_buf[sizeof(SilPacket) * 4]{};
+    size_t rx_len{0};
+
   public:
     SilTcpTransport(std::string h, int p) : host(std::move(h)), port(p) {}
 
@@ -218,10 +222,17 @@ class SilTcpTransport : public ICanTransport {
             return false;
         }
 
+        const std::string resolved_host = (host == "localhost") ? "127.0.0.1" : host;
         struct sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_port = htons(static_cast<uint16_t>(port));
-        inet_pton(AF_INET, host.c_str(), &addr.sin_addr);
+        if (inet_pton(AF_INET, resolved_host.c_str(), &addr.sin_addr) != 1) {
+            std::cerr << "[SilTransport] Invalid IPv4 address: " << host << "\n";
+            CLOSE_SOCKET(sock);
+            sock = INVALID_SOCKET;
+            return false;
+        }
+        rx_len = 0;
 
         if (connect(sock, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) != 0) {
             CLOSE_SOCKET(sock);
@@ -265,41 +276,81 @@ class SilTcpTransport : public ICanTransport {
         return sent == static_cast<int>(sizeof(pkt));
     }
 
+    bool extract_buffered_frame(CanFrame &frame) {
+        while (rx_len >= sizeof(SilPacket)) {
+            SilPacket pkt{};
+            std::memcpy(&pkt, rx_buf, sizeof(SilPacket));
+            if (pkt.magic == 0x524F5643 || pkt.magic == 0x58313943) {
+                std::memmove(rx_buf, rx_buf + sizeof(SilPacket), rx_len - sizeof(SilPacket));
+                rx_len -= sizeof(SilPacket);
+                frame.id = pkt.id;
+                frame.len = std::min(pkt.len, static_cast<uint8_t>(64));
+                std::memcpy(frame.data, pkt.data, frame.len);
+                return true;
+            }
+            std::memmove(rx_buf, rx_buf + 1, rx_len - 1);
+            rx_len--;
+        }
+        return false;
+    }
+
     bool receive(CanFrame &frame, uint32_t timeout_ms) override {
         if (IS_INVALID_SOCKET(sock)) {
             return false;
         }
-        fd_set fds;
-        FD_ZERO(&fds);
-        FD_SET(sock, &fds);
-        struct timeval tv{};
-        tv.tv_sec = static_cast<long>(timeout_ms / 1000);
-        tv.tv_usec = static_cast<long>((timeout_ms % 1000) * 1000);
-
-        const int ret = select(static_cast<int>(sock + 1), &fds, nullptr, nullptr, &tv);
-        if (ret <= 0) {
-            return false;
+        if (extract_buffered_frame(frame)) {
+            return true;
         }
 
-        SilPacket pkt{};
-        int received = 0;
-        const int target = static_cast<int>(sizeof(pkt));
-        while (received < target) {
-            const int n = ::recv(sock, reinterpret_cast<char *>(&pkt) + received, target - received, 0);
-            if (n <= 0) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (true) {
+            const auto now = std::chrono::steady_clock::now();
+            const auto rem_ms =
+                (now < deadline) ? std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count() : 0;
+
+            fd_set fds;
+            FD_ZERO(&fds);
+            FD_SET(sock, &fds);
+            struct timeval tv{};
+            tv.tv_sec = static_cast<long>(rem_ms / 1000);
+            tv.tv_usec = static_cast<long>((rem_ms % 1000) * 1000);
+
+            const int ret = select(static_cast<int>(sock + 1), &fds, nullptr, nullptr, &tv);
+            if (ret <= 0) {
                 return false;
             }
-            received += n;
-        }
 
-        if (pkt.magic != 0x524F5643 && pkt.magic != 0x58313943) {
-            return false;
-        }
+            const int space = static_cast<int>(sizeof(rx_buf) - rx_len);
+            if (space > 0) {
+                const int n = ::recv(sock, reinterpret_cast<char *>(rx_buf + rx_len), space, 0);
+                if (n > 0) {
+                    rx_len += static_cast<size_t>(n);
+                } else if (n == 0) {
+                    close();
+                    return false;
+                } else {
+#ifdef _WIN32
+                    const int err = WSAGetLastError();
+                    if (err != WSAEWOULDBLOCK && err != WSAEINTR) {
+                        close();
+                        return false;
+                    }
+#else
+                    if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                        close();
+                        return false;
+                    }
+#endif
+                }
+            }
 
-        frame.id = pkt.id;
-        frame.len = std::min(pkt.len, static_cast<uint8_t>(64));
-        std::memcpy(frame.data, pkt.data, frame.len);
-        return true;
+            if (extract_buffered_frame(frame)) {
+                return true;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                return false;
+            }
+        }
     }
 };
 

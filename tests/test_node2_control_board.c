@@ -257,12 +257,49 @@ void test_node2_solenoid_command(void) {
     uint8_t buffer[64];
     size_t packed_len = 0;
     assert(rov_can_pack_solenoid_cmd(&sol, buffer, sizeof(buffer), &packed_len) == ROV_OK);
-    mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, buffer, (uint8_t)packed_len);
 
+    /* During ESC_STATE_ARMING (no E-stop), solenoid commands are permitted. */
+    mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, buffer, (uint8_t)packed_len);
     mock_bsp_advance_time_ms(1);
     node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 0x02A5U);
 
-    assert(mock_bsp_get_solenoid_mask() == 0x02A5);
+    /* Once ESC_STATE_ACTIVE (3000 ms) without heartbeat, solenoids must clear and stay blocked. */
+    mock_bsp_set_time_ms(3000U);
+    mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, buffer, (uint8_t)packed_len);
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 0U);
+
+    /* Feed heartbeat via thruster command, then solenoid actuation is permitted. */
+    rov_thruster_cmd_t hb = {.throttle = {0, 0, 0, 0, 0, 0, 0, 0}};
+    uint8_t hb_buf[64];
+    size_t hb_len = 0;
+    assert(rov_can_pack_thruster_cmd(&hb, hb_buf, sizeof(hb_buf), &hb_len) == ROV_OK);
+    mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, hb_buf, (uint8_t)hb_len);
+    mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, buffer, (uint8_t)packed_len);
+    mock_bsp_advance_time_ms(10);
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 0x02A5U);
+
+    /* After heartbeat loss (> 250 ms), solenoids must clear and remain blocked. */
+    mock_bsp_advance_time_ms(ROV_HEARTBEAT_TIMEOUT_MS + 10U);
+    mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, buffer, (uint8_t)packed_len);
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 0U);
+
+    /* Restore heartbeat, then trigger E-stop: solenoids must clear and remain blocked. */
+    mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, hb_buf, (uint8_t)hb_len);
+    mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, buffer, (uint8_t)packed_len);
+    mock_bsp_advance_time_ms(10);
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 0x02A5U);
+
+    uint8_t estop_payload[8] = {0xAA, 0x55, 0x01, 0, 0, 0, 0, 0};
+    mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, estop_payload, sizeof(estop_payload));
+    mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, buffer, (uint8_t)packed_len);
+    mock_bsp_advance_time_ms(10);
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 0U);
 
     printf("[PASS] test_node2_solenoid_command\n");
 }
@@ -324,7 +361,7 @@ void test_node2_time_sync_and_latency_response(void) {
 
     /* 1. Inject Master Time Sync Frame (0x010) */
     rov_time_sync_master_t master = {
-        .master_time_us = 1726340000000000ULL, .sync_seq = 1, .flags = 0x01, .reserved = {0, 0, 0}};
+        .master_time_us = 1726340000000000ULL, .sync_seq = 1, .flags = 0x03, .reserved = {0, 0, 0}};
     uint8_t sync_buf[64];
     size_t sync_len = 0;
     assert(rov_can_pack_time_sync_master(&master, sync_buf, sizeof(sync_buf), &sync_len) == ROV_OK);

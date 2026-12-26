@@ -30,7 +30,7 @@ jobs:
 
       - name: Check Code Formatting (clang-format)
         run: |
-          find shared drivers nodes -not -path "*/Drivers/*" \( -name "*.c" -o -name "*.h" \) | xargs clang-format --dry-run --Werror
+          python3 rov.py format --check
 
       - name: Check Layer Boundaries & Firmware Invariants
         run: |
@@ -117,6 +117,8 @@ jobs:
             exit 1
           }
           python -m py_compile tests/sil_dashboard/*.py tests/sil_companion_bridge/*.py tools/can_stimulus.py tools/node2_stimulus.py
+          python -m unittest -v tests/test_agent_harness.py tests/test_can_flash.py tests/test_can_sniffer.py
+          if python -c "import cantools" 2>/dev/null; then python tests/test_dbc_fidelity.py; fi
 
           # Runs after the native build so the engine exists. X19_SIL_SERVER is passed
           # explicitly rather than relying on the build-native/tests default, so a

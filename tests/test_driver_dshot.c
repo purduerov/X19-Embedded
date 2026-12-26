@@ -55,8 +55,8 @@ static void test_decode_telemetry_frame(void) {
     uint16_t out = 0U;
     uint16_t word = make_telemetry_word(0x22DU);
 
-    assert(dshot_decode_telemetry_frame(encode_telemetry_stream(word), &out));
-    assert(out == word);
+    /* Uninverted CRC frame is rejected (real BDShot ESCs use inverted CRC). */
+    assert(!dshot_decode_telemetry_frame(encode_telemetry_stream(word), &out));
 
     /* Inverted checksum frame (standard for real-world Bluejay, BLHeli_32, AM32 ESCs). */
     uint16_t inv_csum = (uint16_t)(~((0x22DU ^ (0x22DU >> 4) ^ (0x22DU >> 8))) & 0x0FU);
@@ -65,13 +65,13 @@ static void test_decode_telemetry_frame(void) {
     assert(out == inv_word);
 
     /* Corrupt checksum is rejected. */
-    uint16_t bad_crc = (uint16_t)(word ^ 0x0001U);
+    uint16_t bad_crc = (uint16_t)(inv_word ^ 0x0001U);
     assert(!dshot_decode_telemetry_frame(encode_telemetry_stream(bad_crc), &out));
 
     /* Invalid GCR symbols (all-zero line) are rejected. */
     assert(!dshot_decode_telemetry_frame(0U, &out));
 
-    assert(!dshot_decode_telemetry_frame(encode_telemetry_stream(word), NULL));
+    assert(!dshot_decode_telemetry_frame(encode_telemetry_stream(inv_word), NULL));
 
     printf("[PASS] test_decode_telemetry_frame\n");
 }

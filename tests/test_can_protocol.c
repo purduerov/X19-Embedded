@@ -50,7 +50,7 @@ void test_nav_telemetry_pack_unpack(void) {
     rov_status_t status = rov_can_pack_nav_telemetry(&original, buffer, sizeof(buffer), &len);
     assert(status == ROV_OK);
     assert(len == sizeof(rov_nav_telemetry_t));
-    assert(len == 41);
+    assert(len == 48);
 
     rov_nav_telemetry_t decoded;
     status = rov_can_unpack_nav_telemetry(buffer, len, &decoded);
@@ -129,6 +129,7 @@ void test_env_telemetry_pack_unpack(void) {
     rov_status_t status = rov_can_pack_env_telemetry(&original, buffer, sizeof(buffer), &len);
     assert(status == ROV_OK);
     assert(len == sizeof(rov_env_telemetry_t));
+    assert(len == 20);
 
     rov_env_telemetry_t decoded;
     status = rov_can_unpack_env_telemetry(buffer, len, &decoded);

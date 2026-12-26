@@ -441,6 +441,12 @@ static void test_power_on_sentinel_is_rejected(void) {
 
     assert(bme280_init(&dev, bsp_i2c_bus()) == ROV_OK);
     assert(bme280_read_all(&dev) != ROV_OK);
+
+    /* Humidity-only 16-bit sentinel (0x8000) with valid P/T must also be rejected. */
+    setup_measurement();
+    uint8_t hum_sentinel[2] = {0x80u, 0x00u};
+    mock_bsp_i2c_set_regs(BME280_TEST_ADDR, BME280_REG_DATA + 6u, hum_sentinel, sizeof(hum_sentinel));
+    assert(bme280_read_all(&dev) != ROV_OK);
 }
 
 /*

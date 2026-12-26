@@ -204,7 +204,17 @@ def scan_invariants(
                     raw,
                     re.DOTALL,
                 )
-                if m and "app_main()" not in m.group(1):
+                if not m:
+                    violations.append(
+                        Violation(
+                            file=rel,
+                            line=1,
+                            rule="cubemx-trampoline",
+                            severity="error",
+                            message="CubeMX main.c is missing USER CODE BEGIN 2 / END 2 markers for app_main()",
+                        )
+                    )
+                elif "app_main()" not in check_layers.strip_comments(m.group(1)):
                     lineno = raw[: m.start()].count("\n") + 1
                     violations.append(
                         Violation(

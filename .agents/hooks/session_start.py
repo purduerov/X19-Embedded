@@ -44,8 +44,6 @@ def main() -> int:
         _ = sys.stdin.read()
         lines = [
             f"[X19 Harness Active] ({_git_summary()})",
-            "Rules: Always state assumptions explicitly (target board/MCU, pinout, preset, or ambiguous specs).",
-            "Knowledge: See docs/INDEX.md or run `python rov.py memory search <topic>` before guessing.",
         ]
         recent = _recent_lessons()
         if recent:

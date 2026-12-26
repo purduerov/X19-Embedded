@@ -26,6 +26,7 @@ extern "C" {
 #define PMBUS_BRICK_COUNT 5U
 
 /* Standard PMBus commands */
+#define PMBUS_CMD_VOUT_MODE         0x20U
 #define PMBUS_CMD_STATUS_WORD       0x79U
 #define PMBUS_CMD_READ_VIN          0x88U
 #define PMBUS_CMD_READ_VOUT         0x8BU

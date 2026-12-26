@@ -14,6 +14,24 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+typedef struct {
+    hal_gpio_t port;
+    uint32_t pin;
+} solenoid_pin_t;
+
+static const solenoid_pin_t k_solenoid_pins[10] = {
+    {HAL_GPIOA, HAL_GPIO_PIN_7},  /* bit 0: SOL1A (Q1) */
+    {HAL_GPIOB, HAL_GPIO_PIN_0},  /* bit 1: SOL1B (Q2) */
+    {HAL_GPIOB, HAL_GPIO_PIN_1},  /* bit 2: SOL2A (Q3) */
+    {HAL_GPIOB, HAL_GPIO_PIN_2},  /* bit 3: SOL2B (Q4) */
+    {HAL_GPIOB, HAL_GPIO_PIN_3},  /* bit 4: SOL3A (Q5) */
+    {HAL_GPIOA, HAL_GPIO_PIN_15}, /* bit 5: SOL3B (Q6) */
+    {HAL_GPIOB, HAL_GPIO_PIN_15}, /* bit 6: SOL4A (Q7) */
+    {HAL_GPIOB, HAL_GPIO_PIN_14}, /* bit 7: SOL4B (Q8) */
+    {HAL_GPIOB, HAL_GPIO_PIN_13}, /* bit 8: SOL5A (Q9) */
+    {HAL_GPIOB, HAL_GPIO_PIN_12}, /* bit 9: SOL5B (Q10) */
+};
+
 static volatile bool g_emergency_tripped = false;
 static uint16_t g_pwm_shadow_us[ROV_NUM_THRUSTERS] = {
     ROV_PWM_STOP_US, ROV_PWM_STOP_US, ROV_PWM_STOP_US, ROV_PWM_STOP_US,
@@ -24,7 +42,26 @@ static uint16_t g_solenoid_mask = 0U;
 void bsp_init(void) {
     g_emergency_tripped = false;
     g_solenoid_mask = 0U;
+
+    HAL_RCC_GPIOA_EnableClock();
+    HAL_RCC_GPIOB_EnableClock();
+
+    hal_gpio_config_t sol_cfg;
+    sol_cfg.mode = HAL_GPIO_MODE_OUTPUT;
+    sol_cfg.output_type = HAL_GPIO_OUTPUT_PUSHPULL;
+    sol_cfg.pull = HAL_GPIO_PULL_NO;
+    sol_cfg.speed = HAL_GPIO_SPEED_FREQ_LOW;
+    sol_cfg.init_state = HAL_GPIO_PIN_RESET;
+
+    (void)HAL_GPIO_Init(HAL_GPIOA, HAL_GPIO_PIN_7 | HAL_GPIO_PIN_15, &sol_cfg);
+    (void)HAL_GPIO_Init(HAL_GPIOB,
+                        HAL_GPIO_PIN_0 | HAL_GPIO_PIN_1 | HAL_GPIO_PIN_2 | HAL_GPIO_PIN_3 | HAL_GPIO_PIN_12 |
+                            HAL_GPIO_PIN_13 | HAL_GPIO_PIN_14 | HAL_GPIO_PIN_15,
+                        &sol_cfg);
+
+    bsp_solenoid_set(0U);
     HAL_GPIO_WritePin(HAL_GPIOB, HAL_GPIO_PIN_9, HAL_GPIO_PIN_RESET);
+    bsp_watchdog_init(2000U);
 }
 
 uint32_t time_get_ms(void) {
@@ -61,7 +98,16 @@ uint16_t bsp_pwm_get_us(uint8_t channel) {
 }
 
 void bsp_solenoid_set(uint16_t mask) {
-    g_solenoid_mask = mask & 0x03FFU;
+    uint16_t clamped = mask & 0x03FFU;
+    if (g_emergency_tripped) {
+        clamped = 0U;
+    }
+    g_solenoid_mask = clamped;
+
+    for (uint32_t i = 0U; i < 10U; i++) {
+        hal_gpio_pin_state_t state = ((clamped & (1U << i)) != 0U) ? HAL_GPIO_PIN_SET : HAL_GPIO_PIN_RESET;
+        HAL_GPIO_WritePin(k_solenoid_pins[i].port, k_solenoid_pins[i].pin, state);
+    }
 }
 
 uint16_t bsp_solenoid_get(void) {
@@ -75,7 +121,7 @@ bool bsp_leak_probe_read(uint8_t probe_idx) {
 
 void bsp_emergency_brake_trip(void) {
     g_emergency_tripped = true;
-    g_solenoid_mask = 0U;
+    bsp_solenoid_set(0U);
     platform_dshot_emergency_stop();
 }
 
@@ -83,10 +129,34 @@ bool bsp_is_emergency_brake_tripped(void) {
     return g_emergency_tripped;
 }
 
+bool bsp_emergency_brake_reset(void) {
+    if (!platform_dshot_reset()) {
+        return false;
+    }
+    g_emergency_tripped = false;
+    bsp_solenoid_set(0U);
+    return true;
+}
+
 void bsp_watchdog_init(uint32_t timeout_ms) {
+#if defined(IWDG)
+    uint32_t reload = (timeout_ms > 4095U) ? 4095U : ((timeout_ms > 0U) ? (timeout_ms - 1U) : 1U);
+    IWDG->KR = 0xCCCCU; /* Start IWDG & LSI first per STM32 RM */
+    IWDG->KR = 0x5555U; /* Unlock PR and RLR */
+    IWDG->PR = 3U;      /* Prescaler /32 (~1 kHz from ~32 kHz LSI => ~1 ms/tick) */
+    IWDG->RLR = reload;
+    uint32_t guard = 100000U;
+    while (((IWDG->SR & (IWDG_SR_PVU | IWDG_SR_RVU)) != 0U) && (guard-- > 0U)) {
+    }
+    IWDG->KR = 0xAAAAU; /* Reload counter */
+#else
     (void)timeout_ms;
+#endif
 }
 
 void bsp_watchdog_kick(void) {
+#if defined(IWDG)
+    IWDG->KR = 0xAAAAU;
+#endif
     platform_dshot_service_1khz();
 }

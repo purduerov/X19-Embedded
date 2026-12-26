@@ -24,7 +24,8 @@
  * The raw value every measurement register reads as before a conversion
  * completes.  See the staleness check in bme280_read_all().
  */
-#define BME280_RAW_SENTINEL 0x80000
+#define BME280_RAW_SENTINEL     0x80000
+#define BME280_RAW_HUM_SENTINEL 0x8000
 
 static rov_status_t bme280_check_id(bme280_dev_t *dev) {
     uint8_t id = 0;
@@ -374,7 +375,7 @@ rov_status_t bme280_read_all(bme280_dev_t *dev) {
      * read.  Returning stale-but-valid numbers instead would let a leak
      * threshold be evaluated against a sample that was never taken.
      */
-    if (adc_t == BME280_RAW_SENTINEL || adc_p == BME280_RAW_SENTINEL || adc_h == BME280_RAW_SENTINEL) {
+    if (adc_t == BME280_RAW_SENTINEL || adc_p == BME280_RAW_SENTINEL || adc_h == BME280_RAW_HUM_SENTINEL) {
         return ROV_ERROR;
     }
 

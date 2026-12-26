@@ -6,6 +6,8 @@
 
 #include "bsp.h"
 #include "can_interface.h"
+#include <math.h>
+#include <stddef.h>
 
 __attribute__((weak)) void bsp_init(void) {}
 
@@ -35,6 +37,21 @@ __attribute__((weak)) bool bsp_i2c_read(uint8_t addr, uint8_t *data, uint16_t le
     (void)len;
 
     return false;
+}
+
+__attribute__((weak)) bool bsp_i2c_probe(uint8_t addr) {
+    (void)addr;
+    return false;
+}
+
+__attribute__((weak)) void bsp_i2c_init(void) {}
+
+__attribute__((weak)) uint8_t bsp_i2c_scan(void) {
+    return 0U;
+}
+
+__attribute__((weak)) const rov_i2c_bus_t *bsp_i2c_bus(void) {
+    return NULL;
 }
 
 __attribute__((weak)) void led_toggle(void) {}
@@ -122,10 +139,18 @@ __attribute__((weak)) uint16_t bsp_solenoid_get(void) {
 __attribute__((weak)) bool bsp_leak_probe_read(uint8_t probe_idx) {
     (void)probe_idx;
 
-    return false;
+    return true;
 }
 
 __attribute__((weak)) void bsp_emergency_brake_trip(void) {}
+
+__attribute__((weak)) bool bsp_is_emergency_brake_tripped(void) {
+    return false;
+}
+
+__attribute__((weak)) bool bsp_emergency_brake_reset(void) {
+    return false;
+}
 
 __attribute__((weak)) void bsp_watchdog_init(uint32_t timeout_ms) {
     (void)timeout_ms;
@@ -140,7 +165,7 @@ __attribute__((weak)) void bsp_power_brick_enable(uint8_t brick_idx) {
 __attribute__((weak)) void bsp_power_brick_disable_all(void) {}
 
 __attribute__((weak)) uint32_t bsp_get_logic_voltage_mv(void) {
-    return 5200;
+    return 0U;
 }
 
 __attribute__((weak)) bool bsp_lm74700_status_ok(void) {
@@ -148,7 +173,7 @@ __attribute__((weak)) bool bsp_lm74700_status_ok(void) {
 }
 
 __attribute__((weak)) float bsp_get_pcb_temperature_c(void) {
-    return 25.0f;
+    return NAN;
 }
 
 __attribute__((weak)) rov_status_t bsp_i2c_mem_read(uint8_t addr, uint8_t reg, uint8_t *data, uint16_t len) {

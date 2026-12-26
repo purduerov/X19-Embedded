@@ -398,10 +398,12 @@ int main(int argc, char **argv) {
 
                         /* Log C-level execution for real-time verification */
                         if (pkt->id == ROV_CAN_ID_THRUSTER_CMD && pkt->len >= 16) {
-                            const uint16_t *pwms = (const uint16_t *)pkt->data;
-                            printf("[C STM32 CAN-RX] ID=0x%03X (THRUSTER_CMD) -> Targets: [%u, %u, %u, %u, %u, %u, %u, "
-                                   "%u] us\n",
-                                   pkt->id, pwms[0], pwms[1], pwms[2], pwms[3], pwms[4], pwms[5], pwms[6], pwms[7]);
+                            int16_t throttles[ROV_NUM_THRUSTERS];
+                            memcpy(throttles, pkt->data, sizeof(throttles));
+                            printf("[C STM32 CAN-RX] ID=0x%03X (THRUSTER_CMD) -> Throttles: [%d, %d, %d, %d, %d, %d, "
+                                   "%d, %d]\n",
+                                   pkt->id, throttles[0], throttles[1], throttles[2], throttles[3], throttles[4],
+                                   throttles[5], throttles[6], throttles[7]);
                             fflush(stdout);
                         } else if (pkt->id == ROV_CAN_ID_SOLENOID_CMD && pkt->len >= 2) {
                             const uint16_t *mask = (const uint16_t *)pkt->data;

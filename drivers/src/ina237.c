@@ -46,7 +46,7 @@ static rov_status_t ina237_configure_calibration(ina237_dev_t *dev) {
     uint32_t calibration_rounded;
     uint8_t data[2];
 
-    if (!(calibration >= 1.0f) || calibration > 65535.0f) {
+    if (!(calibration >= 1.0f) || calibration > 32767.0f) {
         return ROV_ERR_INVALID_ARG;
     }
 
@@ -81,7 +81,7 @@ rov_status_t ina237_read_power(ina237_dev_t *dev) {
     uint8_t current_raw[2] = {0u, 0u};
     uint8_t power_raw[3] = {0u, 0u, 0u};
     uint8_t temp_raw[2] = {0u, 0u};
-    uint16_t vbus;
+    int16_t vbus;
     int16_t current;
     uint32_t power;
     int16_t temp;
@@ -113,12 +113,12 @@ rov_status_t ina237_read_power(ina237_dev_t *dev) {
         return status;
     }
 
-    vbus = (uint16_t)(((uint16_t)vbus_raw[0] << 8) | (uint16_t)vbus_raw[1]);
+    vbus = (int16_t)(((uint16_t)vbus_raw[0] << 8) | (uint16_t)vbus_raw[1]);
     current = (int16_t)(((uint16_t)current_raw[0] << 8) | (uint16_t)current_raw[1]);
     power = ((uint32_t)power_raw[0] << 16) | ((uint32_t)power_raw[1] << 8) | (uint32_t)power_raw[2];
     temp = (int16_t)(((uint16_t)temp_raw[0] << 8) | (uint16_t)temp_raw[1]);
 
-    dev->bus_voltage_v = (float)vbus * INA237_BUS_VOLTAGE_LSB_V;
+    dev->bus_voltage_v = (vbus > 0) ? ((float)vbus * INA237_BUS_VOLTAGE_LSB_V) : 0.0f;
     dev->shunt_current_a = (float)current * dev->current_lsb_a;
     dev->power_w = (float)power * (0.2f * dev->current_lsb_a);
 

@@ -117,9 +117,10 @@ void test_emergency_break_latency(void) {
     mock_bsp_set_leak_probe(0, true);
     uint32_t leak_inject_time_ms = time_get_ms();
 
-    /* Step Node 1 in 10 ms increments until it processes the leak check (10 Hz = 100 ms period) */
+    /* Step Node 1 in 10 ms increments until it processes the leak check (10 Hz = 100 ms period), bounded to fail fast
+     */
     mock_can_set_current_node(ROV_NODE_PI_SHIELD);
-    while (mock_can_count_tx_by_id(ROV_CAN_ID_EMERGENCY_BREAK) == 0) {
+    for (int tick = 0; tick < 50 && mock_can_count_tx_by_id(ROV_CAN_ID_EMERGENCY_BREAK) == 0; tick++) {
         mock_bsp_advance_time_ms(10);
         node1_app_step();
     }
@@ -164,6 +165,21 @@ void test_solenoid_interlock(void) {
 
     mock_can_set_current_node(ROV_NODE_CONTROL_BOARD);
     node2_app_init();
+
+    /* Complete Node 2 mandatory 3000 ms ESC arming period and feed neutral heartbeat */
+    mock_bsp_set_time_ms(3000U);
+    node2_app_step();
+
+    rov_thruster_cmd_t hb_cmd;
+    memset(&hb_cmd, 0, sizeof(hb_cmd));
+    uint8_t hb_buf[64];
+    size_t hb_len = 0;
+    assert(rov_can_pack_thruster_cmd(&hb_cmd, hb_buf, sizeof(hb_buf), &hb_len) == ROV_OK);
+    mock_can_set_current_node(ROV_NODE_PI_CORE);
+    assert(can_send(ROV_CAN_ID_THRUSTER_CMD, hb_buf, (uint8_t)hb_len));
+    mock_bsp_advance_time_ms(10);
+    mock_can_set_current_node(ROV_NODE_CONTROL_BOARD);
+    node2_app_step();
 
     assert(mock_bsp_get_solenoid_mask() == 0x0000);
 
@@ -237,6 +253,21 @@ void test_estop_latches_pneumatics_off(void) {
     mock_sensors_reset();
     mock_can_set_current_node(ROV_NODE_CONTROL_BOARD);
     node2_app_init();
+
+    /* Complete Node 2 mandatory 3000 ms ESC arming period and feed neutral heartbeat */
+    mock_bsp_set_time_ms(3000U);
+    node2_app_step();
+
+    rov_thruster_cmd_t hb_cmd;
+    memset(&hb_cmd, 0, sizeof(hb_cmd));
+    uint8_t hb_buf[64];
+    size_t hb_len = 0;
+    assert(rov_can_pack_thruster_cmd(&hb_cmd, hb_buf, sizeof(hb_buf), &hb_len) == ROV_OK);
+    mock_can_set_current_node(ROV_NODE_PI_CORE);
+    assert(can_send(ROV_CAN_ID_THRUSTER_CMD, hb_buf, (uint8_t)hb_len));
+    mock_bsp_advance_time_ms(10);
+    mock_can_set_current_node(ROV_NODE_CONTROL_BOARD);
+    node2_app_step();
 
     rov_solenoid_cmd_t sol = {.solenoid_mask = 0x0001};
     uint8_t sol_buf[2];

@@ -35,7 +35,11 @@ int main(void) {
      * It also contains the HAL initialization and the initial clock configuration.
      */
     if (mx_system_init() != SYSTEM_OK) {
-        return (-1);
+#if defined(__arm__) || defined(__thumb__)
+        __asm volatile("cpsid i" : : : "memory");
+#endif
+        while (1) {
+        }
     } else {
         /*
          * You can start your application code here

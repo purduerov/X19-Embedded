@@ -44,11 +44,8 @@ SCAN_GLOBS = (
     "services/**/*.h",
     "boards/*/platform/**/*.c",
     "boards/*/platform/**/*.h",
-    "nodes/*/Core/Src/app.c",
-    "nodes/*/Core/Src/power_sequence.c",
-    "nodes/*/Core/Src/bsp.c",
-    "nodes/*/Core/Inc/app.h",
-    "nodes/*/Core/Inc/power_sequence.h",
+    "nodes/*/Core/Src/*.c",
+    "nodes/*/Core/Inc/*.h",
     "nodes/testing_and_rnd/Src/app.c",
     "nodes/testing_and_rnd/Src/bsp.c",
     "nodes/testing_and_rnd/Src/can_f4.c",
@@ -138,18 +135,24 @@ def classify(path: Path, root: Path) -> str:
         return "platform"
     if rel.startswith("nodes/"):
         name = path.name
-        if name in ("bsp.c", "can_f4.c") or name in BOARD_HEADERS:
+        if (
+            name in ("bsp.c", "can_f4.c", "main.c", "syscalls.c", "sysmem.c")
+            or name in BOARD_HEADERS
+            or name.endswith(("_it.c", "_it.h", "_hal_msp.c", "_hal_conf.h", "_nucleo_conf.h"))
+            or name.startswith(("system_", "diagnostic_"))
+        ):
             return "platform"
         return "app"
     return "external"
 
 
 def strip_comments(text: str) -> str:
-    """Blank out C comments while preserving line numbers."""
+    """Blank out C comments while preserving line numbers and string/char literals."""
     out: list[str] = []
     i = 0
     n = len(text)
     in_block = False
+    in_quote: str | None = None
     while i < n:
         if in_block:
             if text.startswith("*/", i):
@@ -162,6 +165,15 @@ def strip_comments(text: str) -> str:
             else:
                 out.append(" ")
                 i += 1
+        elif in_quote is not None:
+            ch = text[i]
+            out.append(ch)
+            i += 1
+            if ch == "\\" and i < n:
+                out.append(text[i])
+                i += 1
+            elif ch == in_quote or ch == "\n":
+                in_quote = None
         else:
             if text.startswith("/*", i):
                 out.append("  ")
@@ -171,6 +183,10 @@ def strip_comments(text: str) -> str:
                 while i < n and text[i] != "\n":
                     out.append(" ")
                     i += 1
+            elif text[i] in ('"', "'"):
+                in_quote = text[i]
+                out.append(text[i])
+                i += 1
             else:
                 out.append(text[i])
                 i += 1
@@ -341,7 +357,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{rel}:{line}: error: {message}")
 
     if errors:
-        print(f"\nLayer check failed: {len(errors)} violation(s) across {sources} file(s).")
+        print(f"\nLayer check failed: {len(errors)} violation(s) across {len(sources)} file(s).")
         print("Allowed direction: app -> services -> drivers -> shared; HAL only in platform code.")
         return 1
 

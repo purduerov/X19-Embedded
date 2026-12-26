@@ -21,7 +21,7 @@ add_library(x19_mocks ALIAS rov_mocks)
 
 target_include_directories(rov_mocks PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/mocks
-    ${CMAKE_CURRENT_SOURCE_DIR}/../harness
+    ${CMAKE_CURRENT_SOURCE_DIR}/harness
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../drivers/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../services/include

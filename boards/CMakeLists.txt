@@ -3,7 +3,9 @@
 # ==============================================================================
 
 # 1. Add standard baseline boards first so their platform libraries are available
-set(BASELINE_BOARDS f411_nucleo g474_nucleo stm32c5)
+set(BASELINE_BOARDS f411_nucleo g474_nucleo)
+# Standalone CubeMX2 projects (built via their own CMakeLists.txt / presets)
+set(STANDALONE_BOARDS stm32c5_mx2)
 foreach(BASE ${BASELINE_BOARDS})
     if(IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/${BASE}" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${BASE}/CMakeLists.txt")
         add_subdirectory(${BASE})
@@ -13,7 +15,7 @@ endforeach()
 # 2. Dynamically discover, scaffold, and include all other custom board directories
 file(GLOB BOARD_SUBDIRS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} *)
 foreach(DIR ${BOARD_SUBDIRS})
-    if(NOT DIR IN_LIST BASELINE_BOARDS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/${DIR}")
+    if(NOT DIR IN_LIST BASELINE_BOARDS AND NOT DIR IN_LIST STANDALONE_BOARDS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/${DIR}")
         # If CMakeLists.txt is missing but an .ioc file is present, scaffold it automatically
         if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${DIR}/CMakeLists.txt")
             file(GLOB BOARD_IOCS "${CMAKE_CURRENT_SOURCE_DIR}/${DIR}/*.ioc")

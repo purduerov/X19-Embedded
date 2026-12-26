@@ -58,8 +58,16 @@ else()
     set(CMAKE_SIZE arm-none-eabi-size)
 endif()
 
-# Compiler flags for STM32C542CCT6 (Cortex-M33 with Single-Precision Hardware FPU)
-set(COMMON_FLAGS "-mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard")
+# Parameterized CPU/FPU flags (defaults to STM32C542CCT6 Cortex-M33 + FPv5-SP-D16;
+# override via -DX19_ARM_CPU=cortex-m4 -DX19_ARM_FPU=fpv4-sp-d16 for F4/G4 bench boards)
+set(X19_ARM_CPU "cortex-m33" CACHE STRING "Target ARM Cortex-M CPU for arm-none-eabi-gcc")
+set(X19_ARM_FPU "fpv5-sp-d16" CACHE STRING "Target ARM FPU (leave empty for soft-float cores)")
+
+if(X19_ARM_FPU)
+    set(COMMON_FLAGS "-mcpu=${X19_ARM_CPU} -mthumb -mfpu=${X19_ARM_FPU} -mfloat-abi=hard")
+else()
+    set(COMMON_FLAGS "-mcpu=${X19_ARM_CPU} -mthumb")
+endif()
 
 set(CMAKE_C_FLAGS_INIT "${COMMON_FLAGS} -fdata-sections -ffunction-sections")
 set(CMAKE_CXX_FLAGS_INIT "${COMMON_FLAGS} -fdata-sections -ffunction-sections -fno-exceptions -fno-rtti")

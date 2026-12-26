@@ -53,14 +53,14 @@ def test_nav_telemetry_fidelity():
     db = cantools.database.load_file(str(DBC_PATH))
     msg = db.get_message_by_name("NAV_TELEMETRY")
 
-    # C struct: uint64_t ts, 4x float quat, 3x float gyro, 1x float depth, uint8_t status (<Q8fB)
+    # C struct: uint64_t ts, 4x float quat, 3x float gyro, 1x float depth, uint8_t status, 7B pad (<Q8fB7x)
     ts_us = 123456789
     qw, qx, qy, qz = 1.0, 0.0, 0.0, 0.0
     gx, gy, gz = 0.05, -0.02, 0.15
     depth = 2.45
     status = 3
 
-    c_raw = struct.pack("<Q8fB", ts_us, qw, qx, qy, qz, gx, gy, gz, depth, status)
+    c_raw = struct.pack("<Q8fB7x", ts_us, qw, qx, qy, qz, gx, gy, gz, depth, status)
     decoded = msg.decode(c_raw)
 
     assert decoded["timestamp_us"] == ts_us
@@ -74,7 +74,7 @@ def test_env_telemetry_fidelity():
     db = cantools.database.load_file(str(DBC_PATH))
     msg = db.get_message_by_name("ENV_TELEMETRY")
 
-    # C struct: float press, float hum, float temp, uint8 leak, uint16 rail_mv, uint16 rail_ma (<3fBHH)
+    # C struct: float press, float hum, float temp, uint8 leak, uint16 rail_mv, uint16 rail_ma, 3B pad (<3fBHH3x)
     press = 1013.25
     hum = 45.5
     temp = 24.2
@@ -82,7 +82,7 @@ def test_env_telemetry_fidelity():
     rail_mv = 5120
     rail_ma = 1450
 
-    c_raw = struct.pack("<3fBHH", press, hum, temp, leak, rail_mv, rail_ma)
+    c_raw = struct.pack("<3fBHH3x", press, hum, temp, leak, rail_mv, rail_ma)
     decoded = msg.decode(c_raw)
 
     assert math.isclose(decoded["pressure_hpa"], press, abs_tol=1e-2)

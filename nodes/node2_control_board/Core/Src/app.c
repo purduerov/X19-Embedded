@@ -155,8 +155,11 @@ void node2_app_step(void) {
         } else if (rx_id == ROV_CAN_ID_SOLENOID_CMD) {
             rov_solenoid_cmd_t sol;
             if (!g_safety_state.emergency_break_active &&
+                !(g_esc_state == ESC_STATE_ACTIVE && rov_safety_is_heartbeat_lost(&g_safety_state, current_time)) &&
                 rov_can_unpack_solenoid_cmd(rx_data, rx_len, &sol) == ROV_OK) {
                 solenoid_set_mask(sol.solenoid_mask);
+            } else {
+                solenoid_set_mask(0);
             }
         } else if (rx_id == ROV_CAN_ID_TIME_SYNC_MASTER) {
             rov_time_sync_master_t sync_msg;

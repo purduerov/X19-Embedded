@@ -16,7 +16,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SIL_DIR = _REPO_ROOT / "tests" / "sil_companion_bridge"
 
 MAX_FD_PAYLOAD = 64
-DEFAULT_SIL_PORT = 5555
+DEFAULT_SIL_PORT = 8765
 
 Frame = Tuple[int, bytes]
 

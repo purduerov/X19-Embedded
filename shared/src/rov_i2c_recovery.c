@@ -15,6 +15,9 @@ rov_status_t rov_i2c_recover_bus(rov_gpio_write_fn scl_write, rov_gpio_read_fn s
         return ROV_ERR_INVALID_ARG;
     }
 
+    sda_write(true);
+    delay_us(5);
+
     if (sda_read()) {
         return ROV_OK;
     }

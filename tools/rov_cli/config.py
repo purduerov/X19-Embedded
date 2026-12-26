@@ -85,8 +85,8 @@ def parse_ioc_info(ioc_file: Path | str) -> dict[str, str]:
     if "STM32C5" in family:
         arch = "arm-cortex-m33"
         cpu_flags = "-mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=hard -mthumb"
-        fallback_board = "stm32c5"
-        fallback_lib = "stm32c5_platform"
+        fallback_board = "stm32c5_mx2"
+        fallback_lib = "stm32c5_mx2_platform"
     elif "STM32H7" in family:
         arch = "arm-cortex-m7"
         cpu_flags = "-mcpu=cortex-m7 -mfpu=fpv5-d16 -mfloat-abi=hard -mthumb"
@@ -175,6 +175,9 @@ def _auto_discover_boards(config: dict) -> dict:
         if short_name != folder_name and short_name not in boards_map:
             candidate_keys.append(short_name)
 
+        default_preset = "arm-c542-debug" if "STM32C5" in family else "arm-m4-debug"
+        default_build_dir = f"build/{default_preset}"
+
         for key in candidate_keys:
             if key not in boards_map:
                 boards_map[key] = {
@@ -182,10 +185,10 @@ def _auto_discover_boards(config: dict) -> dict:
                     "architecture": arch,
                     "mcu": mcu,
                     "family": family,
-                    "preset": "arm-c542-debug",
+                    "preset": default_preset,
                     "flash_driver": "stm32cubeprog",
                     "default_baud": 115200,
-                    "build_dir": "build/arm-c542-debug",
+                    "build_dir": default_build_dir,
                 }
 
         for node_name, node_cfg in nodes_map.items():
@@ -199,7 +202,7 @@ def _auto_discover_boards(config: dict) -> dict:
                 if target_key not in node_cfg:
                     node_cfg[target_key] = f"{key}_{node_name}.elf"
                 if binary_key not in node_cfg:
-                    node_cfg[binary_key] = f"build/arm-c542-debug/boards/{folder_name}/{key}_{node_name}.elf"
+                    node_cfg[binary_key] = f"{default_build_dir}/boards/{folder_name}/{key}_{node_name}.elf"
 
     return config
 
@@ -347,12 +350,13 @@ def sync_rov_toml() -> None:
         mcu, arch = _parse_ioc_mcu(ioc_file)
 
         board_key = folder_name
+        sync_preset = "arm-c542-debug" if arch == "arm-cortex-m33" else "arm-m4-debug"
         block = f"""
 [boards.{board_key}]
 display_name = "{folder_name} (Auto-Discovered)"
 architecture = "{arch}"
 mcu = "{mcu}"
-preset = "arm-c542-debug"
+preset = "{sync_preset}"
 flash_driver = "stm32cubeprog"
 default_baud = 115200
 """

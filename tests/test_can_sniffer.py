@@ -50,6 +50,23 @@ class TestCanSniffer(unittest.TestCase):
         )
         sniffer.decode_msg(msg_emergency)
 
+        import io
+        import struct
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        msg_thr = can.Message(
+            arbitration_id=sniffer.CAN_ID_THRUSTER_CMD,
+            data=struct.pack("<8h", 0, 200, -200, 1000, -1000, 0, 0, 0),
+            timestamp=1700000010.700,
+        )
+        with redirect_stdout(buf):
+            sniffer.decode_msg(msg_thr)
+        out = buf.getvalue()
+        self.assertIn("T2:+200", out)
+        self.assertIn("T3:-200", out)
+        self.assertIn("T5:-1000", out)
+
 
 if __name__ == "__main__":
     unittest.main()

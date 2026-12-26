@@ -13,7 +13,7 @@ CHECKS = "bugprone-*,cert-*,clang-analyzer-*,readability-*"
 
 # Directories to audit
 AUDIT_DIRS = [
-    "boards/stm32c5/platform",
+    "boards/stm32c5_mx2/platform",
     "boards/g474_nucleo/platform",
     "boards/f411_nucleo/platform",
     "drivers/src",
@@ -39,7 +39,7 @@ EXCLUDE_PATTERNS = ["*/Drivers/*", "*/build/*", "main.c", "syscalls.c",
 
 # Compiler flags for clang-tidy
 INCLUDE_FLAGS = (
-    "-I drivers/include -I shared/include -I boards/stm32c5/platform "
+    "-I drivers/include -I shared/include -I boards/stm32c5_mx2/platform "
     "-I boards/f411_nucleo/Core/Src -I boards/g474_nucleo/platform "
     "-I boards/f411_nucleo/Core/Inc -I services/include "
     "-I boards/node1_pi_shield/Core/Src -I boards/node2_control_board/Core/Src"

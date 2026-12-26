@@ -26,8 +26,14 @@
 #include "main.h"
 #endif
 
+static volatile bool g_emergency_brake_latched = false;
+
 void bsp_init(void) {
     /* Peripheral init is performed in main.c by STM32CubeMX generated code */
+    g_emergency_brake_latched = false;
+#if defined(EMERGENCY_CUTOFF_GPIO_Port) && defined(EMERGENCY_CUTOFF_Pin)
+    HAL_GPIO_WritePin(EMERGENCY_CUTOFF_GPIO_Port, EMERGENCY_CUTOFF_Pin, GPIO_PIN_RESET);
+#endif
 }
 
 uint32_t time_get_ms(void) {
@@ -72,6 +78,7 @@ bool bsp_leak_probe_read(uint8_t probe_idx) {
     /*
      * Floor leak probe 0 (PA4) and probe 1 (PA5).
      * Active LOW with pull-up: contact with water grounds the trace (wet = LOW).
+     * Fail closed (true = wet) on invalid probe index or unconfigured hardware.
      */
 #if defined(LEAK_PROBE0_GPIO_Port) && defined(LEAK_PROBE0_Pin) && defined(LEAK_PROBE1_Pin)
     if (probe_idx == 0) {
@@ -79,16 +86,18 @@ bool bsp_leak_probe_read(uint8_t probe_idx) {
     } else if (probe_idx == 1) {
         return (HAL_GPIO_ReadPin(LEAK_PROBE1_GPIO_Port, LEAK_PROBE1_Pin) == GPIO_PIN_RESET);
     }
+    return true;
 #else
     (void)probe_idx;
+    return true;
 #endif
-    return false;
 }
 
 void bsp_emergency_brake_trip(void) {
     /*
      * Assert local emergency cutoff GPIO signal to latch hardware break.
      */
+    g_emergency_brake_latched = true;
 #if defined(EMERGENCY_CUTOFF_GPIO_Port) && defined(EMERGENCY_CUTOFF_Pin)
     HAL_GPIO_WritePin(EMERGENCY_CUTOFF_GPIO_Port, EMERGENCY_CUTOFF_Pin, GPIO_PIN_SET);
 #endif
@@ -96,10 +105,19 @@ void bsp_emergency_brake_trip(void) {
 
 bool bsp_is_emergency_brake_tripped(void) {
 #if defined(EMERGENCY_CUTOFF_GPIO_Port) && defined(EMERGENCY_CUTOFF_Pin)
-    return (HAL_GPIO_ReadPin(EMERGENCY_CUTOFF_GPIO_Port, EMERGENCY_CUTOFF_Pin) == GPIO_PIN_SET);
+    return g_emergency_brake_latched ||
+           (HAL_GPIO_ReadPin(EMERGENCY_CUTOFF_GPIO_Port, EMERGENCY_CUTOFF_Pin) == GPIO_PIN_SET);
 #else
-    return false;
+    return g_emergency_brake_latched;
 #endif
+}
+
+bool bsp_emergency_brake_reset(void) {
+    g_emergency_brake_latched = false;
+#if defined(EMERGENCY_CUTOFF_GPIO_Port) && defined(EMERGENCY_CUTOFF_Pin)
+    HAL_GPIO_WritePin(EMERGENCY_CUTOFF_GPIO_Port, EMERGENCY_CUTOFF_Pin, GPIO_PIN_RESET);
+#endif
+    return true;
 }
 
 bool bsp_i2c_probe(uint8_t addr) {

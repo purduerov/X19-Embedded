@@ -30,6 +30,7 @@ The `Embedded/X19-Embedded/` repository contains the C11 firmware, shared protoc
 - **Fail-Safe Invariants**: Thruster neutral PWM is strictly `1500 us`; heartbeat loss (>250 ms), water leak, or E-stop immediately disarms all outputs.
 - **No Dynamic Allocation or Blocking Delays**: Never use `malloc`/`calloc`/`realloc`/`free` or `HAL_Delay()` in non-platform firmware.
 - **Formatting & Hygiene**: Format C/C++ with `.clang-format`; never use emojis in code, comments, or docs; never leave root `.ioc` or `*(1)*` duplicate files.
+- **Compact Tool Output**: Always pass `--compact` to `rov.py test`/`lint`, and filter large CLI outputs (`cube --list*`, `gh pr diff`, `gh issue list`, `cmake`) with `--stat`/`--jq` or `Select-Object -First 25` / `Select-String`.
 
 ## On-Demand Repo Skills (`.agents/skills/`)
 

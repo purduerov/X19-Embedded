@@ -22,9 +22,9 @@ static void test_actuator_service_clamping(void) {
         assert(pwm_get_pulse_us(ch) == 1500);
     }
 
-    /* Verify clamping below 1000 us */
+    /* Verify invalid low pulse (< 1000 us) fails safe to 1500 us neutral */
     pwm_set_pulse_us(0, 800);
-    assert(pwm_get_pulse_us(0) == 1000);
+    assert(pwm_get_pulse_us(0) == 1500);
 
     /* Verify clamping above 2000 us */
     pwm_set_pulse_us(1, 2500);
@@ -38,9 +38,11 @@ static void test_actuator_service_clamping(void) {
     actuators_stop_all();
     assert(pwm_get_pulse_us(2) == 1500);
 
-    /* Solenoids */
-    solenoid_set_mask(0x01F);
-    assert(solenoid_get_mask() == 0x01F);
+    /* Solenoids: valid non-opposing coils succeed; opposing coils fail safe to 0 */
+    solenoid_set_mask(0x015);
+    assert(solenoid_get_mask() == 0x015);
+    solenoid_set_mask(0x003);
+    assert(solenoid_get_mask() == 0);
 
     printf("  [PASS] Actuator service clamping and neutral safety\n");
 }
@@ -56,8 +58,14 @@ static void test_safety_service_tripping(void) {
     pwm_set_pulse_us(0, 1800);
     assert(pwm_get_pulse_us(0) == 1500);
 
-    mock_bsp_reset();
-    safety_emergency_reset();
+    /* Reset must fail while a leak probe is wet */
+    mock_bsp_set_leak_probe(0, true);
+    assert(!safety_emergency_reset());
+    assert(safety_is_tripped());
+
+    /* Once dry, reset clears both software and hardware brake latches */
+    mock_bsp_set_leak_probe(0, false);
+    assert(safety_emergency_reset());
     assert(!safety_is_tripped());
 
     printf("  [PASS] Safety service emergency trip and latch\n");
@@ -110,6 +118,13 @@ static void test_env_service(void) {
     assert(fabsf(temp_c - 26.5f) < 0.5f);
     assert(fabsf(press_hpa - 1013.25f) < 1.0f);
     assert(fabsf(hum_pct - 42.0f) < 1.0f);
+
+    /* A failed re-init must clear initialized state so subsequent reads retry */
+    mock_bsp_reset();
+    assert(env_service_init() != ROV_OK);
+    mock_bme280_present(0x76u);
+    mock_bme280_set_reading(0x76u, 1013.25f, 42.0f, 26.5f);
+    assert(env_read_all(&temp_c, &press_hpa, &hum_pct) == ROV_OK);
 
     mock_bsp_reset();
     printf("  [PASS] Environmental service probing and engineering-unit reads\n");

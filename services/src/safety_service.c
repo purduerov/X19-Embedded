@@ -32,6 +32,9 @@ bool safety_emergency_reset(void) {
     if (leak_probe_is_wet(0) || leak_probe_is_wet(1)) {
         return false;
     }
+    if (bsp_is_emergency_brake_tripped() && !bsp_emergency_brake_reset()) {
+        return false;
+    }
     g_emergency_tripped = false;
     return true;
 }

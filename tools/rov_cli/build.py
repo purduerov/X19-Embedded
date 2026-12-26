@@ -37,31 +37,31 @@ def discover_ioc_targets() -> tuple[dict[str, Path], list[Path]]:
             for ioc in sorted(root.glob(pattern)):
                 if ioc.name.endswith(".bak") or ioc.name.startswith(".") or "build" in ioc.parts:
                     continue
-            resolved = ioc.resolve()
-            if resolved in seen_paths:
-                continue
-            seen_paths.add(resolved)
-            unique_paths.append(resolved)
+                resolved = ioc.resolve()
+                if resolved in seen_paths:
+                    continue
+                seen_paths.add(resolved)
+                unique_paths.append(resolved)
 
-            rel_str = resolved.relative_to(REPO_ROOT).as_posix()
-            stem = ioc.stem.lower()
-            parent_dir = ioc.parent.name.lower()
+                rel_str = resolved.relative_to(REPO_ROOT).as_posix()
+                stem = ioc.stem.lower()
+                parent_dir = ioc.parent.name.lower()
 
-            lookup[rel_str.lower()] = resolved
-            lookup[stem] = resolved
-            lookup[parent_dir] = resolved
+                lookup[rel_str.lower()] = resolved
+                lookup[stem] = resolved
+                lookup[parent_dir] = resolved
 
-            if "_" in parent_dir:
-                short_parent = parent_dir.split("_")[0]
-                lookup.setdefault(short_parent, resolved)
-            if "_" in stem:
-                short_stem = stem.split("_")[0]
-                lookup.setdefault(short_stem, resolved)
+                if "_" in parent_dir:
+                    short_parent = parent_dir.split("_")[0]
+                    lookup.setdefault(short_parent, resolved)
+                if "_" in stem:
+                    short_stem = stem.split("_")[0]
+                    lookup.setdefault(short_stem, resolved)
 
-            if parent_dir.startswith("node") and "_" in parent_dir:
-                parts = parent_dir.split("_", 1)
-                lookup.setdefault(parts[0], resolved)
-                lookup.setdefault(parts[1], resolved)
+                if parent_dir.startswith("node") and "_" in parent_dir:
+                    parts = parent_dir.split("_", 1)
+                    lookup.setdefault(parts[0], resolved)
+                    lookup.setdefault(parts[1], resolved)
 
     return lookup, unique_paths
 

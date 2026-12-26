@@ -51,13 +51,6 @@ rov_status_t pmbus_brick_init(pmbus_brick_dev_t *dev, uint8_t pmbus_addr) {
     memset(dev, 0, sizeof(*dev));
 
     dev->pmbus_addr = pmbus_addr;
-    dev->input_voltage_v = 48.0f;
-
-    if (pmbus_addr == PMBUS_BRICK_ADDR_5V2) {
-        dev->output_voltage_v = 5.2f;
-    } else {
-        dev->output_voltage_v = 12.0f;
-    }
 
     return ROV_OK;
 }
@@ -85,11 +78,21 @@ rov_status_t pmbus_brick_read_telemetry(pmbus_brick_dev_t *dev) {
     /*
      * Hardware PMBus path.
      */
+    uint16_t raw_vout_mode = 0U;
     uint16_t raw_vin = 0U;
     uint16_t raw_vout = 0U;
     uint16_t raw_iout = 0U;
     uint16_t raw_temp = 0U;
     uint16_t raw_status = 0U;
+
+    if (!bsp_pmbus_read_word(dev->pmbus_addr, PMBUS_CMD_VOUT_MODE, &raw_vout_mode)) {
+        return ROV_ERROR;
+    }
+
+    /* Only LINEAR16 mode (bits 7:5 == 0) is supported. */
+    if ((raw_vout_mode & 0xE0U) != 0U) {
+        return ROV_ERROR;
+    }
 
     if (!bsp_pmbus_read_word(dev->pmbus_addr, PMBUS_CMD_READ_VIN, &raw_vin)) {
         return ROV_ERROR;
@@ -114,9 +117,10 @@ rov_status_t pmbus_brick_read_telemetry(pmbus_brick_dev_t *dev) {
     /*
      * Convert PMBus telemetry.
      */
+    int8_t vout_exp = (int8_t)(raw_vout_mode & 0x1FU);
     dev->input_voltage_v = pmbus_linear11_to_float(raw_vin);
 
-    dev->output_voltage_v = pmbus_linear16_to_float(raw_vout, -12);
+    dev->output_voltage_v = pmbus_linear16_to_float(raw_vout, vout_exp);
 
     dev->output_current_a = pmbus_linear11_to_float(raw_iout);
 

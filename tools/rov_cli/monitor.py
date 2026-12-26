@@ -74,7 +74,7 @@ def _find_rtt_cb_from_elf(elf_path: str | None) -> int | None:
     if elf_path:
         candidate = Path(elf_path)
     else:
-        candidate = REPO_ROOT / "build" / "arm-c542-debug" / "boards" / "stm32c5" / "stm32c5_sandbox.elf"
+        candidate = REPO_ROOT / "boards" / "stm32c5_mx2" / "build" / "debug_GCC_STM32C542CCT6" / "stm32c5_mx2.elf"
 
     if not candidate.is_file():
         return None

@@ -47,6 +47,14 @@ void test_ina237_driver(void) {
     assert(dev.power_w > 18.19f && dev.power_w < 18.21f);
     assert(dev.die_temp_c > 24.9f && dev.die_temp_c < 25.1f);
 
+    /* Negative VBUS ADC offset (0xFFFF = -1 LSB) clamps to 0.0 V, not +204.8 V. */
+    mock_bsp_i2c_set_word(INA237_TEST_ADDR, 0x05u, 0xFFFFu);
+    assert(ina237_read_power(&dev) == ROV_OK);
+    assert(dev.bus_voltage_v == 0.0f);
+
+    /* SHUNT_CAL > 15-bit max (32767) is rejected. */
+    assert(ina237_init(&dev, bus, INA237_TEST_ADDR, 0.1f) == ROV_ERR_INVALID_ARG);
+
     /* A transport fault propagates and leaves the previous reading intact. */
     float held_voltage = dev.bus_voltage_v;
     mock_bsp_i2c_set_fault(ROV_TIMEOUT);

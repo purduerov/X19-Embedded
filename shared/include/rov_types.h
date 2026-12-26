@@ -109,7 +109,7 @@ typedef struct __attribute__((packed)) {
 } rov_time_sync_resp_t;
 
 /**
- * @brief 100 Hz Navigation Telemetry Payload from Control Board (Packed, 41 bytes).
+ * @brief 100 Hz Navigation Telemetry Payload from Control Board (Packed, 48 bytes).
  */
 typedef struct __attribute__((packed)) {
     uint64_t timestamp_us; /**< Synchronized vehicle microsecond timestamp */
@@ -122,10 +122,11 @@ typedef struct __attribute__((packed)) {
     float gyro_z_rad_s;    /**< Angular Velocity Z (rad/s) */
     float depth_meters;    /**< Hydrostatic depth in meters (from MS5837) */
     uint8_t imu_status;    /**< IMU calibration & health flags (0 = Uncalibrated, 3 = High Precision) */
+    uint8_t reserved[7];   /**< CAN FD DLC=48 zero padding */
 } rov_nav_telemetry_t;
 
 /**
- * @brief 10 Hz Environmental & Leak Telemetry from Pi Shield (Packed, 17 bytes).
+ * @brief 10 Hz Environmental & Leak Telemetry from Pi Shield (Packed, 20 bytes).
  */
 typedef struct __attribute__((packed)) {
     float pressure_hpa;       /**< Enclosure internal pressure in hPa (BME280) */
@@ -134,6 +135,7 @@ typedef struct __attribute__((packed)) {
     uint8_t leak_flags;       /**< Bit 0: BME280 trigger, Bit 1: Floor leak trace 1, Bit 2: Floor leak trace 2 */
     uint16_t rail_voltage_mv; /**< Node 1 Pi 5V rail voltage in mV (INA237); 0 when invalid */
     uint16_t rail_current_ma; /**< Node 1 Pi 5V rail current in mA (INA237); 0 when invalid */
+    uint8_t reserved[3];      /**< CAN FD DLC=20 zero padding */
 } rov_env_telemetry_t;
 
 /**
@@ -150,7 +152,7 @@ typedef struct __attribute__((packed)) {
 } rov_power_telemetry_t;
 
 /**
- * @brief 5 Hz USB Camera Hub Telemetry Payload (Packed, 22 bytes).
+ * @brief 5 Hz USB Camera Hub Telemetry Payload (Packed, 24 bytes).
  */
 typedef struct __attribute__((packed)) {
     uint16_t vbus_voltage_mv;    /**< 5.0V VBUS Line Voltage (mV) */
@@ -158,6 +160,7 @@ typedef struct __attribute__((packed)) {
     int16_t controller_temp_c;   /**< USB Host Controller Temperature (0.1 deg C) */
     uint8_t port_power_mask;     /**< Active VBUS power bitmask (8 ports) */
     uint8_t fault_flags;         /**< Overcurrent, thermal warning flags */
+    uint8_t reserved[2];         /**< CAN FD DLC=24 zero padding */
 } rov_usb_hub_telemetry_t;
 
 #if defined(__cplusplus)
@@ -172,10 +175,10 @@ ROV_STATIC_ASSERT(sizeof(imu_data_t) == 29, "imu_data_t size mismatch");
 ROV_STATIC_ASSERT(sizeof(rov_time_sync_master_t) == 16, "rov_time_sync_master_t size mismatch");
 ROV_STATIC_ASSERT(sizeof(rov_time_sync_req_t) == 16, "rov_time_sync_req_t size mismatch");
 ROV_STATIC_ASSERT(sizeof(rov_time_sync_resp_t) == 32, "rov_time_sync_resp_t size mismatch");
-ROV_STATIC_ASSERT(sizeof(rov_nav_telemetry_t) == 41, "rov_nav_telemetry_t size mismatch");
-ROV_STATIC_ASSERT(sizeof(rov_env_telemetry_t) == 17, "rov_env_telemetry_t size mismatch");
+ROV_STATIC_ASSERT(sizeof(rov_nav_telemetry_t) == 48, "rov_nav_telemetry_t size mismatch");
+ROV_STATIC_ASSERT(sizeof(rov_env_telemetry_t) == 20, "rov_env_telemetry_t size mismatch");
 ROV_STATIC_ASSERT(sizeof(rov_power_telemetry_t) == 20, "rov_power_telemetry_t size mismatch");
-ROV_STATIC_ASSERT(sizeof(rov_usb_hub_telemetry_t) == 22, "rov_usb_hub_telemetry_t size mismatch");
+ROV_STATIC_ASSERT(sizeof(rov_usb_hub_telemetry_t) == 24, "rov_usb_hub_telemetry_t size mismatch");
 
 /**
  * @brief Bootloader Control Command Identifiers.

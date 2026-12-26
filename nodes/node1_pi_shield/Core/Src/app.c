@@ -27,13 +27,14 @@ static rov_env_telemetry_t g_env_telemetry;
 static uint32_t g_last_telemetry_time = 0;
 static float g_baseline_pressure_hpa = 0.0f;
 static bool g_bme280_valid = false;
-static bool g_can_ready = false;
+static volatile bool g_can_ready = false;
 
 /*
  * Once an emergency has been transmitted, latch the state so that the
  * 10 Hz backup polling path does not continuously flood CAN ID 0x001.
  */
 static volatile bool g_emergency_latched = false;
+static volatile bool g_emergency_tx_busy = false;
 
 /*
  * Convert a non-negative engineering value to an unsigned 16-bit field,
@@ -108,12 +109,16 @@ static void node1_trigger_emergency(uint8_t leak_bits) {
     /*
      * Safety-critical CAN transmission.
      *
-     * The real STM32 implementation of can_send_emergency() must bypass
-     * normal telemetry software queues and submit directly to the FDCAN
-     * hardware transmit resource.
+     * Only latch g_emergency_latched when transmission succeeds so a transient
+     * TX FIFO full or bus-off condition retries on the next step.
      */
-    g_emergency_latched = true;
-    (void)can_send_emergency(ROV_CAN_ID_EMERGENCY_BREAK, alert_payload, sizeof(alert_payload));
+    if (g_can_ready && !g_emergency_tx_busy) {
+        g_emergency_tx_busy = true;
+        if (can_send_emergency(ROV_CAN_ID_EMERGENCY_BREAK, alert_payload, sizeof(alert_payload))) {
+            g_emergency_latched = true;
+        }
+        g_emergency_tx_busy = false;
+    }
 }
 
 /**
@@ -190,6 +195,8 @@ void node1_app_init(void) {
     bsp_watchdog_kick();
 #endif
 
+    g_emergency_latched = false;
+    g_emergency_tx_busy = false;
     g_can_ready = can_init();
     if (!g_can_ready) {
         /* A node without a verified CAN transport must not report healthy. */
@@ -204,7 +211,6 @@ void node1_app_init(void) {
 
     g_last_telemetry_time = 0;
     g_baseline_pressure_hpa = 0.0f;
-    g_emergency_latched = false;
 
     g_env_telemetry.pressure_hpa = 1013.25f;
     g_env_telemetry.humidity_pct = 30.0f;

@@ -93,7 +93,7 @@ BO_ 272 SOLENOID_CMD: 2 PI_CORE
  SG_ valve_5_retract : 9|1@1+ (1,0) [0|1] "" CONTROL_BOARD
  SG_ solenoid_unused : 10|6@1+ (1,0) [0|63] "" CONTROL_BOARD
 
-BO_ 512 NAV_TELEMETRY: 41 CONTROL_BOARD
+BO_ 512 NAV_TELEMETRY: 48 CONTROL_BOARD
  SG_ timestamp_us : 0|64@1+ (1,0) [0|18446744073709551615] "us" PI_CORE
  SG_ q_w : 64|32@1- (1,0) [-1|1] "" PI_CORE
  SG_ q_x : 96|32@1- (1,0) [-1|1] "" PI_CORE
@@ -105,7 +105,7 @@ BO_ 512 NAV_TELEMETRY: 41 CONTROL_BOARD
  SG_ depth_meters : 288|32@1- (1,0) [-1|100] "m" PI_CORE
  SG_ imu_status : 320|8@1+ (1,0) [0|255] "" PI_CORE
 
-BO_ 528 ENV_TELEMETRY: 17 PI_SHIELD
+BO_ 528 ENV_TELEMETRY: 20 PI_SHIELD
  SG_ pressure_hpa : 0|32@1- (1,0) [0|2000] "hPa" PI_CORE
  SG_ humidity_pct : 32|32@1- (1,0) [0|100] "%" PI_CORE
  SG_ temperature_c : 64|32@1- (1,0) [-40|125] "degC" PI_CORE
@@ -128,7 +128,7 @@ BO_ 768 POWER_TELEMETRY: 20 POWER_SLAB
  SG_ pcb_temp_c : 128|16@1- (0.1,0) [-40|150] "degC" PI_CORE
  SG_ status_flags : 144|16@1+ (1,0) [0|65535] "" PI_CORE
 
-BO_ 784 USB_HUB_TELEMETRY: 22 USB_HUB
+BO_ 784 USB_HUB_TELEMETRY: 24 USB_HUB
  SG_ vbus_voltage_mv : 0|16@1+ (1,0) [0|65535] "mV" PI_CORE
  SG_ port_1_current_ma : 16|16@1+ (1,0) [0|65535] "mA" PI_CORE
  SG_ port_2_current_ma : 32|16@1+ (1,0) [0|65535] "mA" PI_CORE
@@ -142,7 +142,7 @@ BO_ 784 USB_HUB_TELEMETRY: 22 USB_HUB
  SG_ port_power_mask : 160|8@1+ (1,0) [0|255] "" PI_CORE
  SG_ fault_flags : 168|8@1+ (1,0) [0|255] "" PI_CORE
 
-BO_ 1792 BOOTLOADER_CMD: 10 PI_CORE
+BO_ 1792 BOOTLOADER_CMD: 12 PI_CORE
  SG_ boot_cmd : 0|8@1+ (1,0) [0|255] "" Vector__XXX
  SG_ target_node_id : 8|8@1+ (1,0) [0|255] "" Vector__XXX
  SG_ total_bytes : 16|32@1+ (1,0) [0|4294967295] "B" Vector__XXX

@@ -194,3 +194,25 @@ void platform_dshot_emergency_stop(void) {
         zero_all_compare_units(g_htim2);
     }
 }
+
+bool platform_dshot_reset(void) {
+    for (uint32_t i = 0U; i < ROV_NUM_THRUSTERS; i++) {
+        g_latest_frames[i] = 0U;
+    }
+
+    if (!g_dshot_initialized || g_htim1 == NULL || g_htim2 == NULL) {
+        g_dshot_tripped = false;
+        return true;
+    }
+
+    zero_all_compare_units(g_htim1);
+    zero_all_compare_units(g_htim2);
+
+    if (HAL_TIM_BREAK_EnableMainOutput(g_htim1) != HAL_OK) {
+        return false;
+    }
+
+    g_last_frame_ms = HAL_GetTick();
+    g_dshot_tripped = false;
+    return true;
+}

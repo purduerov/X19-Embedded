@@ -16,6 +16,6 @@ rov_status_t tcan1044_init(tcan1044_dev_t *dev) {
 rov_status_t tcan1044_set_standby(tcan1044_dev_t *dev, bool enable) {
     if (!dev)
         return ROV_ERR_INVALID_ARG;
-    dev->standby_mode = enable;
-    return ROV_OK;
+    (void)enable;
+    return ROV_ERROR;
 }

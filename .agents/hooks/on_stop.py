@@ -110,7 +110,7 @@ def main() -> int:
             not continuation_active
             and conv_id not in prompted
             and "docs/lessons.md" not in edited_files
-            and (len(source_edits) >= 2 or len(edited_files) >= 3)
+            and (len(source_edits) >= 3 or len(edited_files) >= 4)
         )
         if needs_capture:
             STATE_DIR.mkdir(parents=True, exist_ok=True)

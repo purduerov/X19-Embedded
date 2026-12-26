@@ -766,6 +766,7 @@ class VehicleStimulusTester:
                 "distinguished from one that was ignored. Pick a mask the board is not holding, or "
                 "restart the engine to clear the latched mask.",
             )
+        send_neutral()
         self.backend.send_frame(CAN_ID_SOLENOID_CMD, SolenoidCommand(solenoid_mask=mask).pack())
         actuated = self._await_output(
             lambda snapshot: snapshot.solenoids == mask, timeout_s, send=send_neutral

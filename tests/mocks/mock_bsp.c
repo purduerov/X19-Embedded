@@ -299,6 +299,11 @@ bool bsp_is_emergency_brake_tripped(void) {
     return g_mock_emergency_brake_tripped;
 }
 
+bool bsp_emergency_brake_reset(void) {
+    g_mock_emergency_brake_tripped = false;
+    return true;
+}
+
 bool mock_bsp_is_emergency_brake_tripped(void) {
     return g_mock_emergency_brake_tripped;
 }

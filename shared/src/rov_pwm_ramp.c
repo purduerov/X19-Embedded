@@ -11,6 +11,9 @@
 #include <stdint.h>
 
 float rov_pwm_apply_expo(float raw_norm) {
+    if (!isfinite(raw_norm)) {
+        return 0.0f;
+    }
     if (raw_norm > 1.0f)
         raw_norm = 1.0f;
     if (raw_norm < -1.0f)
@@ -29,6 +32,14 @@ uint16_t rov_pwm_step_ramp(uint16_t current_us, uint16_t target_us, uint16_t max
         target_us = ROV_PWM_MAX_US;
     if (target_us < ROV_PWM_MIN_US)
         target_us = ROV_PWM_MIN_US;
+
+    if (current_us == 0U) {
+        current_us = ROV_PWM_STOP_US;
+    } else if (current_us < ROV_PWM_MIN_US) {
+        current_us = ROV_PWM_MIN_US;
+    } else if (current_us > ROV_PWM_MAX_US) {
+        current_us = ROV_PWM_MAX_US;
+    }
 
     if (current_us < target_us) {
         if ((target_us - current_us) <= max_step_us) {

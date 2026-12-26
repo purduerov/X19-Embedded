@@ -18,6 +18,7 @@
 
 #include "bsp.h"
 #include "can_interface.h"
+#include <math.h>
 
 #if __has_include("main.h")
 #include "main.h"
@@ -101,22 +102,22 @@ void bsp_power_brick_disable_all(void) {
 }
 
 uint32_t bsp_get_logic_voltage_mv(void) {
-    /* Default return 5200 mV; populated from INA237 hardware driver on target */
-    return 5200;
+    /* Fail closed until INA237 hardware driver is wired on target */
+    return 0U;
 }
 
 bool bsp_lm74700_status_ok(void) {
-    /* Read ideal diode status flag GPIO */
+    /* Read ideal diode status flag GPIO; fail closed if unconfigured */
 #if defined(LM74700_STAT_GPIO_Port) && defined(LM74700_STAT_Pin)
     return (HAL_GPIO_ReadPin(LM74700_STAT_GPIO_Port, LM74700_STAT_Pin) == GPIO_PIN_SET);
 #else
-    return true;
+    return false;
 #endif
 }
 
 float bsp_get_pcb_temperature_c(void) {
-    /* Default safe ambient; populated from TMP1075 hardware driver on target */
-    return 25.0f;
+    /* Fail closed (NaN) until TMP1075 hardware driver is wired on target */
+    return NAN;
 }
 
 /*

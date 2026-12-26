@@ -187,7 +187,7 @@ def detect_connected_board(probes: list[dict] | None = None) -> tuple[str | None
     elif "G431" in board_str:
         return "g431", sn, raw_name
     elif "C542" in board_str or "C5" in board_str:
-        return "stm32c5", sn, raw_name
+        return "stm32c5_mx2", sn, raw_name
     return None, sn, raw_name
 
 

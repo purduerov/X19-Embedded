@@ -45,12 +45,37 @@ bool can_init(void) {
         return true;
     }
 
+    /* Ensure high slew rate on PB7/PB8 for 4 Mbps CAN FD data phase */
+    hal_gpio_config_t gpio_cfg;
+    gpio_cfg.mode = HAL_GPIO_MODE_ALTERNATE;
+    gpio_cfg.output_type = HAL_GPIO_OUTPUT_PUSHPULL;
+    gpio_cfg.pull = HAL_GPIO_PULL_NO;
+    gpio_cfg.speed = HAL_GPIO_SPEED_FREQ_VERY_HIGH;
+    gpio_cfg.alternate = HAL_GPIO_AF_9;
+    (void)HAL_GPIO_Init(HAL_GPIOB, HAL_GPIO_PIN_7 | HAL_GPIO_PIN_8, &gpio_cfg);
+
+    /* Configure Transmitter Delay Compensation for 4 Mbps BRS (36 TQ @ 144 MHz, 75% SP = 27 TQ) */
+    hal_fdcan_tx_delay_comp_config_t tdc_cfg;
+    tdc_cfg.tx_delay_comp_offset = 27U;
+    tdc_cfg.tx_delay_comp_win_length = 0U;
+    if (HAL_FDCAN_SetConfigTxDelayCompensation(g_hfdcan1, &tdc_cfg) != HAL_OK) {
+        return false;
+    }
+    if (HAL_FDCAN_EnableTxDelayCompensation(g_hfdcan1) != HAL_OK) {
+        return false;
+    }
+
     return HAL_FDCAN_Start(g_hfdcan1) == HAL_OK;
 }
 
 bool can_send(uint32_t id, const uint8_t *data, uint8_t len) {
     if (g_hfdcan1 == NULL || data == NULL || len > 64U) {
         return false;
+    }
+
+    uint8_t padded[64] = {0};
+    if (len > 0U) {
+        memcpy(padded, data, len);
     }
 
     hal_fdcan_tx_header_t tx_header;
@@ -65,10 +90,24 @@ bool can_send(uint32_t id, const uint8_t *data, uint8_t len) {
     tx_header.b.event_fifo_control = HAL_FDCAN_TX_EVENTS_FIFO_DISCARD;
     tx_header.b.message_marker = 0U;
 
-    return HAL_FDCAN_ReqTransmitMsgFromFIFOQ(g_hfdcan1, &tx_header, data) == HAL_OK;
+    return HAL_FDCAN_ReqTransmitMsgFromFIFOQ(g_hfdcan1, &tx_header, padded) == HAL_OK;
 }
 
 bool can_send_emergency(uint32_t id, const uint8_t *data, uint8_t len) {
+    if (can_send(id, data, len)) {
+        return true;
+    }
+    if (g_hfdcan1 == NULL) {
+        return false;
+    }
+
+    /* Evict pending normal telemetry frames if the TX FIFO is saturated */
+    (void)HAL_FDCAN_ReqAbortOfTxBuffer(g_hfdcan1, HAL_FDCAN_TX_BUFFER_ALL);
+    for (uint32_t guard = 0U; guard < 1000U; guard++) {
+        if (HAL_FDCAN_GetTxFifoFreeLevel(g_hfdcan1) != HAL_FDCAN_TX_FIFO_FREE_LEVEL_0) {
+            break;
+        }
+    }
     return can_send(id, data, len);
 }
 

@@ -42,8 +42,10 @@ void power_sequence_step(void) {
     /*
      * Critical thermal fault must shut down immediately,
      * regardless of the current sequencing state.
+     * Guard against NaN (fail closed).
      */
-    if (bsp_get_pcb_temperature_c() >= PCB_MAX_TEMP_C) {
+    float pcb_temp_c = bsp_get_pcb_temperature_c();
+    if (!(pcb_temp_c < PCB_MAX_TEMP_C)) {
         enter_fault_state();
         return;
     }
@@ -106,6 +108,11 @@ void power_sequence_step(void) {
     }
 
     case PWR_SEQ_STAGGER_ENABLE: {
+        if (!bsp_lm74700_status_ok() || bsp_get_logic_voltage_mv() <= LOGIC_MIN_VOLTAGE_MV) {
+            enter_fault_state();
+            break;
+        }
+
         /*
          * Enable one brick every 50 ms.
          */
@@ -127,7 +134,7 @@ void power_sequence_step(void) {
         /*
          * Continue monitoring critical safety conditions.
          */
-        if (!bsp_lm74700_status_ok()) {
+        if (!bsp_lm74700_status_ok() || bsp_get_logic_voltage_mv() <= LOGIC_MIN_VOLTAGE_MV) {
             enter_fault_state();
             break;
         }

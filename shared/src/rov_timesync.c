@@ -7,6 +7,8 @@
 #include "rov_timesync.h"
 #include <string.h>
 
+#define ROV_TIME_SYNC_FLAG_VALID (0x02U)
+
 void rov_timesync_init(rov_timesync_state_t *ts) {
     if (!ts)
         return;
@@ -22,15 +24,26 @@ rov_status_t rov_timesync_process_master(rov_timesync_state_t *ts, const rov_tim
     if (!ts || !sync)
         return ROV_ERR_INVALID_ARG;
 
-    if (ts->initial_sync_done && (int32_t)(sync->sync_seq - ts->last_seq) <= 0) {
-        return ROV_ERR_INVALID_ARG;
+    if ((sync->flags & ROV_TIME_SYNC_FLAG_VALID) == 0U) {
+        ts->master_status = sync->flags;
+        ts->synchronized = false;
+        return ROV_OK;
+    }
+
+    bool timed_out = false;
+    if (ts->initial_sync_done) {
+        timed_out = (local_rx_us < ts->last_sync_rx_us) ||
+                    ((local_rx_us - ts->last_sync_rx_us) > (uint64_t)ROV_TIME_SYNC_TIMEOUT_MS * 1000ULL);
+        if (!timed_out && (int32_t)(sync->sync_seq - ts->last_seq) <= 0) {
+            return ROV_ERR_INVALID_ARG;
+        }
     }
 
     /* Target synchronized master time accounting for one-way bus propagation delay */
     int64_t target_offset = ((int64_t)sync->master_time_us + (int64_t)ts->one_way_delay_us) - (int64_t)local_rx_us;
 
-    if (!ts->initial_sync_done) {
-        /* First synchronization: snap directly to master time */
+    if (!ts->initial_sync_done || timed_out) {
+        /* First sync or recovery after timeout: snap directly to master time */
         ts->clock_offset_us = target_offset;
         ts->initial_sync_done = true;
     } else {
@@ -48,7 +61,7 @@ rov_status_t rov_timesync_process_master(rov_timesync_state_t *ts, const rov_tim
     ts->last_master_time_us = sync->master_time_us;
     ts->last_seq = sync->sync_seq;
     ts->master_status = sync->flags;
-    ts->synchronized = (sync->flags != 0);
+    ts->synchronized = true;
 
     return ROV_OK;
 }
@@ -69,6 +82,8 @@ rov_status_t rov_timesync_calc_latency(uint64_t t1_us, uint64_t t2_us, uint64_t 
         return ROV_ERR_INVALID_ARG;
 
     uint64_t rtt = total_elapsed - node_dwell;
+    if (rtt > (uint64_t)UINT32_MAX)
+        return ROV_ERR_INVALID_ARG;
     *rtt_us = (uint32_t)rtt;
     *one_way_delay_us = (uint32_t)(rtt / 2);
 

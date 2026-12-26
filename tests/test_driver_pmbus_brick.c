@@ -41,11 +41,12 @@ static void test_pmbus_brick_driver(void) {
     memset(&zeroed_dev, 0, sizeof(zeroed_dev));
     assert(pmbus_brick_read_telemetry(&zeroed_dev) == ROV_ERR_INVALID_ARG);
 
-    /* Valid initialization */
+    /* Valid initialization leaves unmeasured telemetry zeroed */
     assert(pmbus_brick_init(&dev, PMBUS_BRICK_ADDR_12V_1) == ROV_OK);
 
     assert(dev.pmbus_addr == PMBUS_BRICK_ADDR_12V_1);
-    assert(float_near(dev.output_voltage_v, 12.0f));
+    assert(float_near(dev.input_voltage_v, 0.0f));
+    assert(float_near(dev.output_voltage_v, 0.0f));
 
     /*
      * Test mock telemetry injection:
@@ -137,24 +138,19 @@ static void test_pmbus_brick_voltage_mapping(void) {
     pmbus_brick_dev_t dev;
 
     assert(pmbus_brick_init(&dev, PMBUS_BRICK_ADDR_12V_0) == ROV_OK);
-
-    assert(float_near(dev.output_voltage_v, 12.0f));
+    assert(float_near(dev.output_voltage_v, 0.0f));
 
     assert(pmbus_brick_init(&dev, PMBUS_BRICK_ADDR_12V_1) == ROV_OK);
-
-    assert(float_near(dev.output_voltage_v, 12.0f));
+    assert(float_near(dev.output_voltage_v, 0.0f));
 
     assert(pmbus_brick_init(&dev, PMBUS_BRICK_ADDR_12V_2) == ROV_OK);
-
-    assert(float_near(dev.output_voltage_v, 12.0f));
+    assert(float_near(dev.output_voltage_v, 0.0f));
 
     assert(pmbus_brick_init(&dev, PMBUS_BRICK_ADDR_12V_3) == ROV_OK);
-
-    assert(float_near(dev.output_voltage_v, 12.0f));
+    assert(float_near(dev.output_voltage_v, 0.0f));
 
     assert(pmbus_brick_init(&dev, PMBUS_BRICK_ADDR_5V2) == ROV_OK);
-
-    assert(float_near(dev.output_voltage_v, 5.2f));
+    assert(float_near(dev.output_voltage_v, 0.0f));
 
     /* Invalid address */
     assert(pmbus_brick_init(&dev, 0x45U) == ROV_ERR_INVALID_ARG);

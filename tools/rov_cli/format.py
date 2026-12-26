@@ -153,12 +153,14 @@ def run_format(check_only: bool = False, paths: list[str] | None = None) -> int:
     if check_only:
         if violating_files:
             print(f"\n\033[1;31m[FAIL] {len(violating_files)} file(s) not formatted according to .clang-format:\033[0m")
-            for vf in violating_files:
+            for vf in violating_files[:25]:
                 try:
                     rel = vf.relative_to(REPO_ROOT).as_posix()
                 except ValueError:
                     rel = str(vf)
                 print(f"  - {rel}")
+            if len(violating_files) > 25:
+                print(f"  ... and {len(violating_files) - 25} more")
             print("\nRun \033[1;32mpython rov.py format\033[0m to format these files automatically.\n")
             return 1
         print(f"\033[1;32m[SUCCESS] All {len(target_files)} file(s) adhere to .clang-format.\033[0m\n")

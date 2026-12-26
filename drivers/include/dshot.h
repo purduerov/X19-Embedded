@@ -17,7 +17,7 @@ extern "C" {
 #define DSHOT_MIN_THROTTLE 48U
 #define DSHOT_MAX_THROTTLE 2047U
 #define DSHOT_VALUE_MASK   0x07FFU /* 11-bit throttle/command field */
-#define DSHOT_3D_NEUTRAL   1048U   /* 3D mode: armed, motor stopped */
+#define DSHOT_3D_NEUTRAL   0U      /* 3D mode: armed, motor stopped */
 
 /* eRPM period reported by the ESC when the motor is stopped (mantissa 0x1FF, exponent 7). */
 #define DSHOT_ERPM_PERIOD_STOPPED 65408U

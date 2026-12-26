@@ -1048,11 +1048,19 @@ class TestOptionalHardwareBackends(unittest.TestCase):
     """The hardware adapters must never fail at import time."""
 
     def test_python_can_backend_reports_the_missing_dependency_clearly(self):
+        import builtins
+
         backend = can_stimulus.PythonCanBackend(interface="vcan0")
-        if can_stimulus._optional_module_available("can"):
-            self.skipTest("python-can is installed, so the missing-dependency path cannot be tested")
-        with self.assertRaises(RuntimeError) as caught:
-            backend.connect()
+        real_import = builtins.__import__
+
+        def fake_import(name, *args, **kwargs):
+            if name == "can":
+                raise ModuleNotFoundError("No module named 'can'")
+            return real_import(name, *args, **kwargs)
+
+        with mock.patch("builtins.__import__", side_effect=fake_import):
+            with self.assertRaises(RuntimeError) as caught:
+                backend.connect()
         message = str(caught.exception)
         self.assertIn("python-can", message)
         self.assertNotIsInstance(caught.exception, ImportError)
@@ -1596,7 +1604,7 @@ class TestCanSnifferAgreesWithSilProtocol(unittest.TestCase):
         "_STRUCT_TIME_SYNC_MASTER": "_STRUCT_TIME_SYNC_MASTER",
         "_STRUCT_TIME_SYNC_REQ": "_STRUCT_TIME_SYNC_REQ",
         "_STRUCT_TIME_SYNC_RESP": "_STRUCT_TIME_SYNC_RESP",
-        "_STRUCT_8H": "_STRUCT_8H",
+        "_STRUCT_8h": "_STRUCT_8h",
         "_STRUCT_H": "_STRUCT_H",
         "_STRUCT_NAV_TS": "_STRUCT_NAV_TS",
         "_STRUCT_NAV_LEGACY": "_STRUCT_NAV_LEGACY",
@@ -1927,13 +1935,10 @@ class ScriptedBoard(_ScriptedTransport):
                 if self.resumes_after_estop and self.saw_authorized_trip:
                     self.pwms = [POST_ESTOP_PULSE_US] * 8
             elif self.armed:
-                # app.c:135-145: accepted, clamped into the envelope.
+                # app.c:135-145: accepted signed throttle (-1000..+1000), mapped and clamped to PWM envelope.
                 self.pwms = [
-                    max(
-                        PWM_MIN_US,
-                        min(PWM_MAX_US, int.from_bytes(payload[i * 2 : i * 2 + 2], "little")),
-                    )
-                    for i in range(8)
+                    max(PWM_MIN_US, min(PWM_MAX_US, us))
+                    for us in ThrusterCommand.unpack(payload).pwm_us
                 ]
         elif can_id == CAN_ID_SOLENOID_CMD and not self.brake:
             self.solenoids = int.from_bytes(payload[:2], "little")
@@ -1979,8 +1984,8 @@ class ScriptedArmingBoard(_ScriptedTransport):
         if can_id != CAN_ID_THRUSTER_CMD:
             return
         pwms = [
-            max(PWM_MIN_US, min(PWM_MAX_US, int.from_bytes(payload[i * 2 : i * 2 + 2], "little")))
-            for i in range(8)
+            max(PWM_MIN_US, min(PWM_MAX_US, us))
+            for us in ThrusterCommand.unpack(payload).pwm_us
         ]
         if self._gate_should_be_open() and not self.stuck_after_arming:
             # app.c:135-145: accepted and applied (no ramp in this double; the
@@ -3295,7 +3300,7 @@ SIL_ENV_TEMPERATURE_TOL_C = 0.02
 # (shared/include/rov_safety.h:18) at node1 app.c:192-194, and both floor probes
 # read dry (tests/mocks/mock_bsp.c:33-34 via node1 app.c:204).
 SIL_ENV_LEAK_FLAGS = 0
-SIL_ENV_PAYLOAD_LEN = 17  # struct "<3fBHH" (sil_protocol._STRUCT_ENV)
+SIL_ENV_PAYLOAD_LEN = 20  # packed rov_env_telemetry_t (17 B fields + 3 B CAN FD DLC=20 padding)
 
 # Node 3 (0x300) IS plant driven: the engine enables the plant
 # (tests/sil_bridge_server.c:218) and every 10 ms tick the plant overwrites the
@@ -3574,7 +3579,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
                     len(payload),
                     SIL_ENV_PAYLOAD_LEN,
                     f"0x210 frame {index} is {len(payload)} B; the packed rov_env_telemetry_t "
-                    "is 17 B and a short record cannot be a valid reading",
+                    "is 20 B (CAN FD DLC=20) and a short record cannot be a valid reading",
                 )
                 record = EnvTelemetry.unpack(payload)
                 # Exact equality, not a tolerance. All three values are exactly
@@ -3885,7 +3890,10 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
         )
         with _engine(self.server_exe, self) as run:
             backend = run.backend
-            result = VehicleStimulusTester(backend).test_node2_solenoid(mask)
+            tester = VehicleStimulusTester(backend)
+            arm_result = tester.test_node2_arming()
+            self.assertTrue(arm_result.passed, arm_result.detail)
+            result = tester.test_node2_solenoid(mask)
             self.assertTrue(result.passed, result.detail)
 
             first_on = next(

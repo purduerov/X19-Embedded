@@ -89,10 +89,10 @@ Examples:
     # 6. Test
     test_p = subparsers.add_parser("test", help="Execute Host SIL CTest test suites")
     test_p.add_argument("-R", "--regex", help="Filter test suite by name regex")
-    test_p.add_argument("--node", choices=["pi_shield", "control_board", "power_slab", "all"],
+    test_p.add_argument("--node", choices=["pi_shield", "control_board", "power_slab", "pi_core", "all"],
                         help="Only run tests labelled node:<node>")
     test_p.add_argument("--suite", choices=["app", "driver", "shared", "integration", "safety", "power",
-                                            "fuzz", "burnin", "bsp", "services"],
+                                            "fuzz", "burnin", "bsp", "services", "gateway"],
                         help="Only run tests labelled suite:<suite>")
     test_p.add_argument("-k", "--filter",
                         help="Unity case-name substring, applied via the ROV_TEST_FILTER env var")
@@ -107,7 +107,7 @@ Examples:
     gen_p.add_argument(
         "target",
         nargs="?",
-        default="all",
+        default=None,
         help="Target board, node, folder name, or .ioc path to regenerate (default: all)",
     )
     gen_p.add_argument(
@@ -250,20 +250,36 @@ Examples:
 
     elif args.command == "test":
         build_dir = "build-native"
+        if args.preset:
+            import json
+            presets_file = REPO_ROOT / "CMakePresets.json"
+            if presets_file.is_file():
+                try:
+                    presets_data = json.loads(presets_file.read_text(encoding="utf-8"))
+                    for p in presets_data.get("configurePresets", []):
+                        if p.get("name") == args.preset and p.get("binaryDir"):
+                            bdir = p["binaryDir"].replace("${sourceDir}/", "").replace("${sourceDir}", ".")
+                            build_dir = bdir
+                            break
+                except Exception:
+                    pass
+
         compact = getattr(args, "compact", False) or os.environ.get("ROV_COMPACT") == "1"
         cmd = ["ctest", "--test-dir", build_dir, "--output-on-failure"]
         if compact:
             cmd.append("--quiet")
-        if args.regex:
-            cmd += ["-R", args.regex]
+        if args.target and args.regex:
+            cmd += ["-R", f"^target_.*({args.regex})|({args.regex}).*target_"]
+        elif args.target:
+            cmd += ["-R", "^target_"]
+        else:
+            if args.regex:
+                cmd += ["-R", args.regex]
+            cmd += ["-E", "^target_"]
         if args.node and args.node != "all":
             cmd += ["-L", f"node:{args.node}"]
         if args.suite:
             cmd += ["-L", f"suite:{args.suite}"]
-        if args.target:
-            cmd += ["-R", "^target_"]
-        else:
-            cmd += ["-E", "^target_"]
 
         if args.filter:
             os.environ["ROV_TEST_FILTER"] = args.filter
