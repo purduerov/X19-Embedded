@@ -4,6 +4,7 @@
  */
 
 #include "actuator_service.h"
+#include "bsp_i2c.h"
 #include "env_service.h"
 #include "mock_bme280.h"
 #include "mock_bsp.h"
@@ -134,14 +135,14 @@ static void test_env_service(void) {
 
     /* No device on the bus: the probe is false and a read fails. */
     mock_bsp_reset();
-    assert(!env_probe_i2c(0x76));
+    assert(!bsp_i2c_probe(0x76));
     assert(env_read_all(NULL, NULL, NULL) != ROV_OK);
 
     /* Put the sensor on the bus at a known reading. */
     mock_bme280_present(0x76u);
     mock_bme280_set_reading(0x76u, 1013.25f, 42.0f, 26.5f);
 
-    assert(env_probe_i2c(0x76));
+    assert(bsp_i2c_probe(0x76));
     assert(env_service_init() == ROV_OK);
     assert(env_read_all(&temp_c, &press_hpa, &hum_pct) == ROV_OK);
 

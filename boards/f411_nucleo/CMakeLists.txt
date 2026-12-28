@@ -101,7 +101,7 @@ target_include_directories(f411_node3_power_slab.elf PRIVATE
 
 # 4. A scanner needs PB8/PB9 for I2C even on the F446.
 add_f411_node_executable(f411_i2c_scanner.elf
-    "../../nodes/testing_and_rnd/Src/diagnostic_i2c_scan.c"
+    "../../sandbox/i2c_scanner.c"
 )
 target_compile_definitions(f411_i2c_scanner.elf PRIVATE X19_I2C_SCANNER)
 
@@ -118,6 +118,13 @@ get_filename_component(SANDBOX_DIR "${SANDBOX_FILE_ABS}" DIRECTORY)
 target_include_directories(f411_sandbox.elf PRIVATE
     "${SANDBOX_DIR}"
 )
+
+# The F446 CAN peripheral owns PB8/PB9 unless this is an I2C diagnostic.
+set(F4_I2C_DIAGNOSTICS i2c_scanner.c test_bme280.c test_ms5837.c)
+get_filename_component(SANDBOX_NAME "${SANDBOX_FILE_ABS}" NAME)
+if(SANDBOX_NAME IN_LIST F4_I2C_DIAGNOSTICS)
+    target_compile_definitions(f411_sandbox.elf PRIVATE X19_I2C_SCANNER)
+endif()
 
 # Backwards-compatible aliases
 add_custom_target(testing_and_rnd.elf DEPENDS f411_i2c_scanner.elf)

@@ -7,7 +7,6 @@
 #include "can.h"
 #include "rov_i2c_recovery.h"
 #include "stm32f4xx_hal.h"
-#include <stdio.h>
 #include <string.h>
 
 static bool i2c_ready;
@@ -105,49 +104,6 @@ bool bsp_i2c_probe(uint8_t addr) {
     i2c_sda(true);
 
     return ack;
-}
-
-uint8_t bsp_i2c_scan(void) {
-    uint8_t count = 0;
-    printf("\r\n========================================\r\n");
-    printf("   I2C Bus Scanner (PB8:SCL, PB9:SDA)   \r\n");
-    printf("========================================\r\n");
-    printf("     0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F\r\n");
-
-    for (uint8_t row = 0; row < 128; row += 16) {
-        printf("%02X: ", row);
-        for (uint8_t col = 0; col < 16; col++) {
-            uint8_t addr = (uint8_t)(row + col);
-            if (addr < 0x08 || addr > 0x77) {
-                printf("   ");
-            } else if (bsp_i2c_probe(addr)) {
-                printf("%02X ", addr);
-                count++;
-            } else {
-                printf("-- ");
-            }
-        }
-        printf("\r\n");
-    }
-
-    printf("----------------------------------------\r\n");
-    printf("Scan complete: found %u device(s).\r\n", count);
-
-    for (uint8_t addr = 0x08; addr <= 0x77; addr++) {
-        if (bsp_i2c_probe(addr)) {
-            const char *desc = "Unknown device";
-            if (addr == 0x76 || addr == 0x77) {
-                desc = "Bosch BME280 (Pressure / Humidity / Temp)";
-            } else if (addr >= 0x40 && addr <= 0x47) {
-                desc = "TI INA237 / INA226 (Current / Voltage / Power Monitor)";
-            } else if (addr >= 0x48 && addr <= 0x4F) {
-                desc = "TI TMP1075 / BNO086 (Temperature / IMU Sensor)";
-            }
-            printf("  -> [0x%02X] %s\r\n", addr, desc);
-        }
-    }
-    printf("========================================\r\n\r\n");
-    return count;
 }
 
 static bool i2c_write(uint8_t addr, const uint8_t *data, uint16_t len, bool stop) {

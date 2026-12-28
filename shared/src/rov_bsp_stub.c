@@ -20,10 +20,6 @@ __attribute__((weak)) bool bsp_i2c_probe(uint8_t addr) {
 
 __attribute__((weak)) void bsp_i2c_init(void) {}
 
-__attribute__((weak)) uint8_t bsp_i2c_scan(void) {
-    return 0U;
-}
-
 __attribute__((weak)) void led_toggle(void) {}
 
 __attribute__((weak)) void led_set(bool state) {

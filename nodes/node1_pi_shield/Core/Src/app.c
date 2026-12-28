@@ -20,7 +20,6 @@
 #include "safety_service.h"
 #include <math.h>
 #include <stdatomic.h>
-#include <stdio.h>
 
 static uint32_t g_last_telemetry_time = 0;
 static bool g_can_ready = false;
@@ -115,59 +114,10 @@ void node1_leak_irq_handler(void) {
     atomic_fetch_or(&g_irq_leak_bits, bits ? bits : 0x01U);
 }
 
-uint8_t node1_i2c_scan(void) {
-    uint8_t count = 0;
-    printf("\r\n========================================\r\n");
-    printf("   Node 1 Pi Shield I2C Bus Scanner\r\n");
-    printf("========================================\r\n");
-    printf("     0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F\r\n");
-
-    for (uint8_t row = 0; row < 128; row += 16) {
-        printf("%02X: ", row);
-        for (uint8_t col = 0; col < 16; col++) {
-            uint8_t addr = row + col;
-            if (addr < 0x08 || addr > 0x77) {
-                printf("   ");
-            } else if (env_probe_i2c(addr)) {
-                printf("%02X ", addr);
-                count++;
-            } else {
-                printf("-- ");
-            }
-        }
-        printf("\r\n");
-    }
-
-    printf("----------------------------------------\r\n");
-    printf("Scan complete: found %u device(s).\r\n", count);
-
-    for (uint8_t addr = 0x08; addr <= 0x77; addr++) {
-        if (env_probe_i2c(addr)) {
-            const char *desc = "Unknown device";
-            if (addr == 0x76 || addr == 0x77) {
-                desc = "Bosch BME280 (Pressure / Humidity / Temp)";
-            } else if (addr >= 0x40 && addr <= 0x47) {
-                desc = "TI INA237 / INA226 (Current / Voltage / Power Monitor)";
-            } else if (addr >= 0x48 && addr <= 0x4F) {
-                desc = "TI TMP1075 / BNO086 (Temperature / IMU Sensor)";
-            }
-            printf("  -> [0x%02X] %s\r\n", addr, desc);
-        }
-    }
-    printf("========================================\r\n\r\n");
-    return count;
-}
-
 void node1_app_init(void) {
     g_pending_leak_bits = 0U;
     bsp_init();
     safety_service_init();
-
-#if defined(X19_DIAGNOSTIC_I2C_SCAN) && (X19_DIAGNOSTIC_I2C_SCAN != 0)
-    /* Run I2C bus scan at startup to verify all sensors are reachable */
-    node1_i2c_scan();
-    bsp_watchdog_kick();
-#endif
 
     g_emergency_latched = false;
     g_can_recovery = (can_recovery_t){0};

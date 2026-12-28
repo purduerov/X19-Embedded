@@ -16,16 +16,6 @@ bool bsp_i2c_probe(uint8_t addr) {
     return HAL_I2C_IsDeviceReady(&hi2c1, (uint16_t)(addr << 1U), 2, 5) == HAL_OK;
 }
 
-uint8_t bsp_i2c_scan(void) {
-    uint8_t count = 0;
-    for (uint8_t addr = 0x08; addr <= 0x77; addr++) {
-        if (bsp_i2c_probe(addr)) {
-            count++;
-        }
-    }
-    return count;
-}
-
 bool bsp_i2c_write(uint8_t addr, const uint8_t *data, uint16_t len) {
     if (!data || len == 0U) {
         return false;

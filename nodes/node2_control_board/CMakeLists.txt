@@ -62,7 +62,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(node2_i2c_scanner)
     target_sources(node2_i2c_scanner PRIVATE
         ${MX_Application_Src}
-        ../testing_and_rnd/Src/diagnostic_i2c_scan.c
+        ../../sandbox/i2c_scanner.c
         ${G474_PLATFORM_SOURCES}
     )
     target_include_directories(node2_i2c_scanner PRIVATE

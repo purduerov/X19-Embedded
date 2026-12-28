@@ -112,5 +112,5 @@ target_include_directories(g474_sandbox.elf PRIVATE
 
 # 5. Diagnostic I2C Scanner
 add_g474_node_executable(g474_i2c_scanner.elf
-    "../../nodes/testing_and_rnd/Src/diagnostic_i2c_scan.c"
+    "../../sandbox/i2c_scanner.c"
 )

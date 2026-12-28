@@ -511,10 +511,6 @@ bool bsp_i2c_probe(uint8_t addr) {
 
 void bsp_i2c_init(void) {}
 
-uint8_t bsp_i2c_scan(void) {
-    return 0;
-}
-
 bool mock_bsp_is_power_brick_enabled(uint8_t brick_idx) {
     if (brick_idx >= (uint8_t)(sizeof(g_mock_brick_enabled) / sizeof(g_mock_brick_enabled[0]))) {
         return false;

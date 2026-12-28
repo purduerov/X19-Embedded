@@ -50,7 +50,3 @@ rov_status_t env_read_all(float *temp_c, float *press_hpa, float *hum_pct) {
 
     return status;
 }
-
-bool env_probe_i2c(uint8_t addr) {
-    return bsp_i2c_probe(addr);
-}

@@ -47,7 +47,7 @@ SCAN_GLOBS = (
     "nodes/*/Core/Src/*.c",
     "nodes/*/Core/Inc/*.h",
     "nodes/testing_and_rnd/Src/app.c",
-    "nodes/testing_and_rnd/Src/diagnostic_i2c_scan.c",
+    "sandbox/i2c_scanner.c",
     "nodes/testing_and_rnd/Inc/*.h",
 )
 

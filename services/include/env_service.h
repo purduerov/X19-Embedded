@@ -39,13 +39,6 @@ void env_enclosure_reset(void);
 /** Update the pre-dive state and BME leak flag at 10 Hz. Zero pressure marks a failed read. */
 void env_enclosure_update(uint32_t now_ms, rov_env_telemetry_t *sample);
 
-/**
- * @brief Probe if an I2C device acknowledges at the given address.
- * @param addr 7-bit I2C device address.
- * @return true if device responded, false otherwise.
- */
-bool env_probe_i2c(uint8_t addr);
-
 #ifdef __cplusplus
 }
 #endif

@@ -126,6 +126,16 @@ static void test_devices_at_same_address_stay_on_their_own_boards(void) {
     assert(word[0] == 0x5AU);
 }
 
+static void test_scan_excludes_reserved_addresses(void) {
+    mock_bsp_reset();
+    mock_bsp_i2c_set_present(0x48U, false); /* Detach the default temperature fixture. */
+    mock_bsp_i2c_set_present(0x07U, true);
+    mock_bsp_i2c_set_present(0x08U, true);
+    mock_bsp_i2c_set_present(0x77U, true);
+    mock_bsp_i2c_set_present(0x78U, true);
+    assert(bsp_i2c_scan() == 2U);
+}
+
 int main(void) {
     mock_can_set_current_node(ROV_NODE_PI_SHIELD);
     printf("Running mock I2C bus tests...\n");
@@ -134,6 +144,7 @@ int main(void) {
     test_multi_byte_read_spans_registers();
     test_fault_is_returned_and_cleared_on_reset();
     test_probe_reports_presence();
+    test_scan_excludes_reserved_addresses();
     test_word_register_round_trip();
     test_devices_at_same_address_stay_on_their_own_boards();
 

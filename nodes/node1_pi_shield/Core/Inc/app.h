@@ -19,12 +19,6 @@ extern "C" {
 void node1_app_init(void);
 
 /**
- * @brief Scan the I2C bus (addresses 0x08 to 0x77) and log detected devices.
- * @return Number of detected devices on the bus.
- */
-uint8_t node1_i2c_scan(void);
-
-/**
  * @brief Execute one iteration of the Node 1 application.
  */
 void node1_app_step(void);

@@ -41,7 +41,6 @@ void app_step(void);
 void node1_app_init(void);
 void node1_app_step(void);
 void node1_leak_irq_handler(void);
-uint8_t node1_i2c_scan(void);
 
 /* Node 2: Control Board */
 void node2_app_init(void);
