@@ -8,6 +8,7 @@
 #include "bsp_i2c.h"
 #include "bsp_safety.h"
 #include "bsp_time.h"
+#include "mx_i2c1.h"
 #include "platform_dshot.h"
 #include "rov_parameters.h"
 #include "stm32_hal.h"
@@ -64,6 +65,27 @@ void bsp_init(void) {
     bsp_solenoid_set(0U);
     HAL_GPIO_WritePin(HAL_GPIOB, HAL_GPIO_PIN_9, HAL_GPIO_PIN_RESET);
     bsp_watchdog_init(2000U);
+}
+
+/* CubeMX2 initializes I2C1 on PB10/PA12 before app_main. HAL2 expects
+ * the 7-bit device address shifted into the address byte. */
+bool bsp_i2c_write(uint8_t addr, const uint8_t *data, uint16_t len) {
+    if (addr > 0x7FU || !data || !len) {
+        return false;
+    }
+    return HAL_I2C_MASTER_Transmit(mx_i2c1_i2c_gethandle(), (uint32_t)addr << 1U, data, len, 5U) == HAL_OK;
+}
+
+bool bsp_i2c_read(uint8_t addr, uint8_t *data, uint16_t len) {
+    if (addr > 0x7FU || !data || !len) {
+        return false;
+    }
+    return HAL_I2C_MASTER_Receive(mx_i2c1_i2c_gethandle(), (uint32_t)addr << 1U, data, len, 5U) == HAL_OK;
+}
+
+bool bsp_i2c_probe(uint8_t addr) {
+    return addr >= 0x08U && addr <= 0x77U &&
+           HAL_I2C_MASTER_PollForSlaveReady(mx_i2c1_i2c_gethandle(), (uint32_t)addr << 1U, 5U) == HAL_OK;
 }
 
 uint32_t time_get_ms(void) {

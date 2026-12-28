@@ -606,7 +606,7 @@
     },
     "HAL_GPIO_PROJECT_USE_HAL": {
       "name": "HAL_GPIO_PROJECT_USE_HAL",
-      "value": 13,
+      "value": 15,
       "originator": "sw-config-semaphore"
     },
     "HAL_TIM_PROJECT_USE_HAL": {
@@ -633,6 +633,11 @@
       "name": "HAL_DMA_PROJECT_USE_HAL",
       "value": 2,
       "originator": "sw-config-semaphore"
+    },
+    "HAL_I2C_PROJECT_USE_HAL": {
+      "name": "HAL_I2C_PROJECT_USE_HAL",
+      "value": 1,
+      "originator": "sw-config-semaphore"
     }
   }
 }"""
@@ -641,7 +646,7 @@
   "export": {
     "configurations": {
       "CMake": {
-        "outputPath": "",
+        "outputPath": "C:\\\\Users\\\\aman\\\\Documents\\\\Engineering\\\\ROV\\\\Embedded\\\\X19-Embedded\\\\build\\\\issue-check\\\\mx\\\\stm32c5_mx2",
         "toolchain": "GCC",
         "buildProfile": "Debug",
         "exportSource": "include-packs-from-local",
@@ -1317,6 +1322,31 @@
         "ownedByUser": false
       },
       {
+        "id": "26a675c0-4596-49cb-9e86-d862a7699bdb",
+        "pin": {
+          "name": "PA12",
+          "position": "33",
+          "type": "gpio",
+          "powerSource": "VDD",
+          "ioStructureOptions": [
+            "f"
+          ],
+          "ioType": "I/O",
+          "ioStructure": "FT",
+          "index": 12,
+          "port": "A"
+        },
+        "signal": {
+          "instance": "I2C1",
+          "name": "I2C1_SDA",
+          "type": "alternate",
+          "alternateFunctionId": "AF8"
+        },
+        "needId": "26a675c0-4596-49cb-9e86-d862a7699bdb",
+        "pinned": true,
+        "ownedByUser": true
+      },
+      {
         "id": "5a7f6969-dc5b-4def-a947-1027cbd0bad2",
         "needId": "5a7f6969-dc5b-4def-a947-1027cbd0bad2",
         "pin": {
@@ -1365,6 +1395,31 @@
         },
         "pinned": true,
         "ownedByUser": false
+      },
+      {
+        "id": "38fb01fd-ad8d-4ec9-aa67-f36479526ce6",
+        "pin": {
+          "name": "PB10",
+          "position": "21",
+          "type": "gpio",
+          "powerSource": "VDD",
+          "ioStructureOptions": [
+            "f"
+          ],
+          "ioType": "I/O",
+          "ioStructure": "FT",
+          "index": 10,
+          "port": "B"
+        },
+        "signal": {
+          "instance": "I2C1",
+          "name": "I2C1_SCL",
+          "type": "alternate",
+          "alternateFunctionId": "AF4"
+        },
+        "needId": "38fb01fd-ad8d-4ec9-aa67-f36479526ce6",
+        "pinned": true,
+        "ownedByUser": true
       },
       {
         "id": "f3184413-2af9-4b52-8e37-29df1835e201",
@@ -1450,15 +1505,6 @@
   ],
   "pinout-gpio-needs": [
     {
-      "id": "5a7f6969-dc5b-4def-a947-1027cbd0bad2",
-      "needId": "5a7f6969-dc5b-4def-a947-1027cbd0bad2",
-      "softwareProjectId": "bea5e06b-993c-41be-8590-173253d88215",
-      "componentInstanceId": "dbed1907-ac70-4fe4-af37-f659eda0ae55",
-      "componentId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:FDCAN@2.2.0#HAL CORE GPIO Init and FDCAN",
-      "signal": "FDCAN1_TX",
-      "instanceName": "FDCAN1"
-    },
-    {
       "id": "eadecd42-ea08-42c8-9884-4feae72ee116",
       "needId": "eadecd42-ea08-42c8-9884-4feae72ee116",
       "softwareProjectId": "bea5e06b-993c-41be-8590-173253d88215",
@@ -1468,13 +1514,31 @@
       "instanceName": "FDCAN1"
     },
     {
-      "id": "eb0c832e-832d-4c2d-b174-2f290df29f65",
-      "needId": "eb0c832e-832d-4c2d-b174-2f290df29f65",
+      "id": "5a7f6969-dc5b-4def-a947-1027cbd0bad2",
+      "needId": "5a7f6969-dc5b-4def-a947-1027cbd0bad2",
       "softwareProjectId": "bea5e06b-993c-41be-8590-173253d88215",
-      "componentInstanceId": "1315e68e-0234-49cb-bd0a-f4a165a0cbc3",
-      "componentId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:RCC@2.2.0#HAL CORE Init GPIO and RCC",
-      "signal": "RCC_OSC_OUT",
-      "instanceName": "RCC"
+      "componentInstanceId": "dbed1907-ac70-4fe4-af37-f659eda0ae55",
+      "componentId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:FDCAN@2.2.0#HAL CORE GPIO Init and FDCAN",
+      "signal": "FDCAN1_TX",
+      "instanceName": "FDCAN1"
+    },
+    {
+      "id": "26a675c0-4596-49cb-9e86-d862a7699bdb",
+      "needId": "26a675c0-4596-49cb-9e86-d862a7699bdb",
+      "softwareProjectId": "bea5e06b-993c-41be-8590-173253d88215",
+      "componentInstanceId": "97ee1e88-f4e1-478c-bbc9-506513fc913a",
+      "componentId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:I2C@2.2.0#HAL CORE GPIO DMA Init and I2C",
+      "signal": "I2C1_SDA",
+      "instanceName": "I2C1"
+    },
+    {
+      "id": "38fb01fd-ad8d-4ec9-aa67-f36479526ce6",
+      "needId": "38fb01fd-ad8d-4ec9-aa67-f36479526ce6",
+      "softwareProjectId": "bea5e06b-993c-41be-8590-173253d88215",
+      "componentInstanceId": "97ee1e88-f4e1-478c-bbc9-506513fc913a",
+      "componentId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:I2C@2.2.0#HAL CORE GPIO DMA Init and I2C",
+      "signal": "I2C1_SCL",
+      "instanceName": "I2C1"
     },
     {
       "id": "f3184413-2af9-4b52-8e37-29df1835e201",
@@ -1486,21 +1550,21 @@
       "instanceName": "RCC"
     },
     {
-      "id": "6f8c8f7d-0952-45bf-9b99-87b1368152b8",
-      "needId": "6f8c8f7d-0952-45bf-9b99-87b1368152b8",
+      "id": "eb0c832e-832d-4c2d-b174-2f290df29f65",
+      "needId": "eb0c832e-832d-4c2d-b174-2f290df29f65",
       "softwareProjectId": "bea5e06b-993c-41be-8590-173253d88215",
-      "componentInstanceId": "662430c7-a834-4769-8d86-2535e8604d86",
-      "componentId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:TIM@2.2.0#HAL CORE GPIO DMA Init and TIM",
-      "signal": "TIM1_CH4",
-      "instanceName": "TIM1"
+      "componentInstanceId": "1315e68e-0234-49cb-bd0a-f4a165a0cbc3",
+      "componentId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:RCC@2.2.0#HAL CORE Init GPIO and RCC",
+      "signal": "RCC_OSC_OUT",
+      "instanceName": "RCC"
     },
     {
-      "id": "814a9ffb-6b53-45af-8fd7-fa30b3ac9d21",
-      "needId": "814a9ffb-6b53-45af-8fd7-fa30b3ac9d21",
+      "id": "6a12f54b-2bf3-4e29-b4db-154b773c851a",
+      "needId": "6a12f54b-2bf3-4e29-b4db-154b773c851a",
       "softwareProjectId": "bea5e06b-993c-41be-8590-173253d88215",
       "componentInstanceId": "662430c7-a834-4769-8d86-2535e8604d86",
       "componentId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:TIM@2.2.0#HAL CORE GPIO DMA Init and TIM",
-      "signal": "TIM1_CH3",
+      "signal": "TIM1_CH1",
       "instanceName": "TIM1"
     },
     {
@@ -1513,30 +1577,30 @@
       "instanceName": "TIM1"
     },
     {
-      "id": "6a12f54b-2bf3-4e29-b4db-154b773c851a",
-      "needId": "6a12f54b-2bf3-4e29-b4db-154b773c851a",
+      "id": "814a9ffb-6b53-45af-8fd7-fa30b3ac9d21",
+      "needId": "814a9ffb-6b53-45af-8fd7-fa30b3ac9d21",
       "softwareProjectId": "bea5e06b-993c-41be-8590-173253d88215",
       "componentInstanceId": "662430c7-a834-4769-8d86-2535e8604d86",
       "componentId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:TIM@2.2.0#HAL CORE GPIO DMA Init and TIM",
-      "signal": "TIM1_CH1",
+      "signal": "TIM1_CH3",
       "instanceName": "TIM1"
     },
     {
-      "id": "5219884a-b4db-4791-94c0-6bedb27f24cc",
-      "needId": "5219884a-b4db-4791-94c0-6bedb27f24cc",
+      "id": "6f8c8f7d-0952-45bf-9b99-87b1368152b8",
+      "needId": "6f8c8f7d-0952-45bf-9b99-87b1368152b8",
       "softwareProjectId": "bea5e06b-993c-41be-8590-173253d88215",
-      "componentInstanceId": "d5a7e911-ea36-47f9-98ff-477004314441",
+      "componentInstanceId": "662430c7-a834-4769-8d86-2535e8604d86",
       "componentId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:TIM@2.2.0#HAL CORE GPIO DMA Init and TIM",
-      "signal": "TIM2_CH4",
-      "instanceName": "TIM2"
+      "signal": "TIM1_CH4",
+      "instanceName": "TIM1"
     },
     {
-      "id": "7606cf9b-de56-4000-a0de-22d363331692",
-      "needId": "7606cf9b-de56-4000-a0de-22d363331692",
+      "id": "eb6d2025-b22b-4d9c-aeeb-b2a22efc98ef",
+      "needId": "eb6d2025-b22b-4d9c-aeeb-b2a22efc98ef",
       "softwareProjectId": "bea5e06b-993c-41be-8590-173253d88215",
       "componentInstanceId": "d5a7e911-ea36-47f9-98ff-477004314441",
       "componentId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:TIM@2.2.0#HAL CORE GPIO DMA Init and TIM",
-      "signal": "TIM2_CH3",
+      "signal": "TIM2_CH1",
       "instanceName": "TIM2"
     },
     {
@@ -1549,12 +1613,21 @@
       "instanceName": "TIM2"
     },
     {
-      "id": "eb6d2025-b22b-4d9c-aeeb-b2a22efc98ef",
-      "needId": "eb6d2025-b22b-4d9c-aeeb-b2a22efc98ef",
+      "id": "7606cf9b-de56-4000-a0de-22d363331692",
+      "needId": "7606cf9b-de56-4000-a0de-22d363331692",
       "softwareProjectId": "bea5e06b-993c-41be-8590-173253d88215",
       "componentInstanceId": "d5a7e911-ea36-47f9-98ff-477004314441",
       "componentId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:TIM@2.2.0#HAL CORE GPIO DMA Init and TIM",
-      "signal": "TIM2_CH1",
+      "signal": "TIM2_CH3",
+      "instanceName": "TIM2"
+    },
+    {
+      "id": "5219884a-b4db-4791-94c0-6bedb27f24cc",
+      "needId": "5219884a-b4db-4791-94c0-6bedb27f24cc",
+      "softwareProjectId": "bea5e06b-993c-41be-8590-173253d88215",
+      "componentInstanceId": "d5a7e911-ea36-47f9-98ff-477004314441",
+      "componentId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:TIM@2.2.0#HAL CORE GPIO DMA Init and TIM",
+      "signal": "TIM2_CH4",
       "instanceName": "TIM2"
     }
   ],
@@ -1662,6 +1735,11 @@
     "FDCAN1": {
       "driverConfigurationId": "dbed1907-ac70-4fe4-af37-f659eda0ae55",
       "driverId": "STMicroelectronics::Device:STM32CubeMX2 Config:FDCAN"
+    },
+    "I2C1": {
+      "driverConfigurationId": "97ee1e88-f4e1-478c-bbc9-506513fc913a",
+      "driverId": "STMicroelectronics::Device:STM32CubeMX2 Config:I2C",
+      "mode": "I2C"
     }
   }
 }"""
@@ -1989,6 +2067,30 @@
         "id": "8fdb625b-6884-4466-81fb-e54e9254bad9",
         "componentDescriptionId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32 HAL:FDCAN@2.2.0#HAL CORE",
         "label": "STM32 HAL:FDCAN",
+        "expanded": true,
+        "userAdded": false
+      },
+      {
+        "$type": "http://st.com/schema/sw-composer#//MultiInstanceSWComponent",
+        "id": "0d99c98a-0b32-471f-9ec9-8b6de4dcb69d",
+        "componentDescriptionId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:I2C@2.2.0#HAL CORE GPIO DMA Init and I2C",
+        "label": "STM32CubeMX2 Config:I2C",
+        "expanded": true,
+        "userAdded": true
+      },
+      {
+        "$type": "http://st.com/schema/sw-composer#//SWComponent",
+        "id": "3476dbe5-a0a4-4ca6-8d6f-d3b6d1fd32dd",
+        "componentDescriptionId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32 HAL:I2C@2.1.0#HAL I2C",
+        "label": "STM32 HAL:I2C",
+        "expanded": true,
+        "userAdded": false
+      },
+      {
+        "$type": "http://st.com/schema/sw-composer#//SWComponent",
+        "id": "276d8acc-5c00-47d0-933f-320606379b74",
+        "componentDescriptionId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32 LL:I2C@2.0.0#LL",
+        "label": "STM32 LL:I2C",
         "expanded": true,
         "userAdded": false
       }
@@ -2720,6 +2822,17 @@
                   "mode": "",
                   "name": "mx_fdcan1_init",
                   "peripheral": "FDCAN"
+                },
+                {
+                  "_foreignKey": "I2C1",
+                  "_rank": 4,
+                  "callable": true,
+                  "generated": true,
+                  "hw_instance": "I2C1",
+                  "layer": "HAL",
+                  "mode": "I2C",
+                  "name": "mx_i2c1_i2c_init",
+                  "peripheral": "I2C"
                 }
               ],
               "code_generation": {
@@ -3810,6 +3923,105 @@
           }
         }
       ],
+      "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:I2C@2.2.0#HAL CORE GPIO DMA Init and I2C": [
+        {
+          "index": 11,
+          "instanceId": "97ee1e88-f4e1-478c-bbc9-506513fc913a",
+          "entity": "peripheral.i2c",
+          "settings": {
+            "parameters": {
+              "info": {
+                "labels": [],
+                "layer": "HAL",
+                "init_type": "called",
+                "function_type": "I2C"
+              },
+              "basic": {
+                "advanced_timing_configuration": false,
+                "addressing_mode": 7,
+                "own_address1": 0,
+                "clock_frequency": 144000000,
+                "clock_source": "APB1_Peripheral_Clock",
+                "speed_frequency_hz": 100000,
+                "timing": 1892831571
+              },
+              "additional": {
+                "enable_fast_mode_plus": false,
+                "clock_stretching": true,
+                "enable_wake_up": false,
+                "enable_ack_general_call": false,
+                "enable_own_address2": false
+              },
+              "system": {
+                "gpio": {
+                  "gpio_scl": {
+                    "needs": [
+                      {
+                        "needType": "need.pinout.signals",
+                        "projectUri": "cube:1613e583-d2bd-43a2-8f10-cb4c2c3573bd/bea5e06b-993c-41be-8590-173253d88215",
+                        "componentId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:I2C@2.2.0#HAL CORE GPIO DMA Init and I2C",
+                        "componentInstanceId": "97ee1e88-f4e1-478c-bbc9-506513fc913a",
+                        "selector": "SCL",
+                        "id": "38fb01fd-ad8d-4ec9-aa67-f36479526ce6",
+                        "owner": "I2C1",
+                        "constraints": {
+                          "pull": {
+                            "allow": [
+                              "UP",
+                              "NO"
+                            ]
+                          },
+                          "mode": {
+                            "const": "ALTERNATE"
+                          },
+                          "output_type": {
+                            "const": "OPENDRAIN"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "gpio_sda": {
+                    "needs": [
+                      {
+                        "needType": "need.pinout.signals",
+                        "projectUri": "cube:1613e583-d2bd-43a2-8f10-cb4c2c3573bd/bea5e06b-993c-41be-8590-173253d88215",
+                        "componentId": "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32CubeMX2 Config:I2C@2.2.0#HAL CORE GPIO DMA Init and I2C",
+                        "componentInstanceId": "97ee1e88-f4e1-478c-bbc9-506513fc913a",
+                        "selector": "SDA",
+                        "id": "26a675c0-4596-49cb-9e86-d862a7699bdb",
+                        "owner": "I2C1",
+                        "constraints": {
+                          "pull": {
+                            "allow": [
+                              "UP",
+                              "NO"
+                            ]
+                          },
+                          "mode": {
+                            "const": "ALTERNATE"
+                          },
+                          "output_type": {
+                            "const": "OPENDRAIN"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                "dma": {
+                  "enable_dma_tx": false,
+                  "enable_dma_rx": false
+                },
+                "nvic": {
+                  "enable_event_interruption": false,
+                  "enable_error_interruption": false
+                }
+              }
+            }
+          }
+        }
+      ],
       "STMicroelectronics.stm32c5xx_hal_drivers.2.2.0$STMicroelectronics::Device:STM32 LL:GPIO@2.2.0#LL": [
         {
           "index": 0,
@@ -3998,6 +4210,40 @@
               "enable_exti": false,
               "output_type": "PUSHPULL",
               "speed": "VERY_HIGH"
+            }
+          }
+        },
+        {
+          "index": 14,
+          "needId": "38fb01fd-ad8d-4ec9-aa67-f36479526ce6",
+          "rootId": "97ee1e88-f4e1-478c-bbc9-506513fc913a",
+          "needType": "need.pinout.signals",
+          "parentId": "97ee1e88-f4e1-478c-bbc9-506513fc913a",
+          "settings": {
+            "label_name": [],
+            "basic": {
+              "mode": "ALTERNATE",
+              "pull": "NO",
+              "enable_exti": false,
+              "output_type": "OPENDRAIN",
+              "speed": "LOW"
+            }
+          }
+        },
+        {
+          "index": 15,
+          "needId": "26a675c0-4596-49cb-9e86-d862a7699bdb",
+          "rootId": "97ee1e88-f4e1-478c-bbc9-506513fc913a",
+          "needType": "need.pinout.signals",
+          "parentId": "97ee1e88-f4e1-478c-bbc9-506513fc913a",
+          "settings": {
+            "label_name": [],
+            "basic": {
+              "mode": "ALTERNATE",
+              "pull": "NO",
+              "enable_exti": false,
+              "output_type": "OPENDRAIN",
+              "speed": "LOW"
             }
           }
         }
@@ -4427,6 +4673,7 @@ project:
     - component: STMicroelectronics::Device:STM32 HAL:FDCAN@2.2.0
     - component: STMicroelectronics::Device:STM32 HAL:FLASH_ITF@2.1.1
     - component: STMicroelectronics::Device:STM32 HAL:GPIO@2.2.0
+    - component: STMicroelectronics::Device:STM32 HAL:I2C@2.1.0
     - component: STMicroelectronics::Device:STM32 HAL:ICACHE@2.1.1
     - component: STMicroelectronics::Device:STM32 HAL:PWR@2.1.0
     - component: STMicroelectronics::Device:STM32 HAL:Q@2.0.0
@@ -4439,6 +4686,7 @@ project:
     - component: STMicroelectronics::Device:STM32 LL:EXTI@2.2.0
     - component: STMicroelectronics::Device:STM32 LL:FLASH@2.1.1
     - component: STMicroelectronics::Device:STM32 LL:GPIO@2.2.0
+    - component: STMicroelectronics::Device:STM32 LL:I2C@2.0.0
     - component: STMicroelectronics::Device:STM32 LL:ICACHE@2.0.0
     - component: STMicroelectronics::Device:STM32 LL:PWR@2.1.0
     - component: STMicroelectronics::Device:STM32 LL:RCC@2.1.0
@@ -4451,6 +4699,7 @@ project:
     - component: STMicroelectronics::Device:STM32CubeMX2 Config:CORTEX NVIC@2.1.1
     - component: STMicroelectronics::Device:STM32CubeMX2 Config:FDCAN@2.2.0
     - component: STMicroelectronics::Device:STM32CubeMX2 Config:GPIO@2.2.0
+    - component: STMicroelectronics::Device:STM32CubeMX2 Config:I2C@2.2.0
     - component: STMicroelectronics::Device:STM32CubeMX2 Config:ICACHE@2.1.1
     - component: STMicroelectronics::Device:STM32CubeMX2 Config:RCC@2.2.0
     - component: STMicroelectronics::Device:STM32CubeMX2 Config:System@2.2.0
@@ -4499,6 +4748,6 @@ solution:
 """
 
 ["Project Description"]
-workingAreaId = "3208e04e-f0eb-4dbb-bf64-18e38326ba4b"
+workingAreaId = "17e7118d-3408-4a87-9fa0-14b1c4f3eea2"
 version = "1"
 mx2Version = "1.2.0"

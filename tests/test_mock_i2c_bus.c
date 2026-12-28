@@ -5,6 +5,8 @@
  */
 
 #include "mock_bsp.h"
+#include "mock_can.h"
+#include "mock_sensors.h"
 #include "rov_i2c.h"
 #include <assert.h>
 #include <stdio.h>
@@ -91,7 +93,24 @@ static void test_word_register_round_trip(void) {
     assert(readback[1] == 0xCDu);
 }
 
+static void test_devices_at_same_address_stay_on_their_own_boards(void) {
+    mock_bsp_reset();
+    mock_sensors_reset();
+    mock_can_set_current_node(ROV_NODE_CONTROL_BOARD);
+    const rov_i2c_bus_t *depth = bsp_i2c_bus();
+    mock_can_set_current_node(ROV_NODE_PI_SHIELD);
+    const rov_i2c_bus_t *enclosure = bsp_i2c_bus();
+    mock_bsp_i2c_set_reg(0x76U, 0xA2U, 0x5AU);
+
+    uint8_t word[2];
+    assert(rov_i2c_mem_read(depth, 0x76U, 0xA2U, word, 2U) == ROV_OK);
+    assert(word[0] == 0x80U && word[1] == 0U); /* MS5837 calibration word 1 */
+    assert(rov_i2c_mem_read(enclosure, 0x76U, 0xA2U, word, 2U) == ROV_OK);
+    assert(word[0] == 0x5AU);
+}
+
 int main(void) {
+    mock_can_set_current_node(ROV_NODE_PI_SHIELD);
     printf("Running mock I2C bus tests...\n");
 
     test_mem_read_and_write_round_trip();
@@ -99,6 +118,7 @@ int main(void) {
     test_fault_is_returned_and_cleared_on_reset();
     test_probe_reports_presence();
     test_word_register_round_trip();
+    test_devices_at_same_address_stay_on_their_own_boards();
 
     printf("[PASS] test_mock_i2c_bus\n");
     return 0;

@@ -32,8 +32,11 @@ The F446 has classic CAN only. It cannot carry the vehicle CAN FD payloads.
 
 The G474 and F4 bench targets lack a DShot transmitter. The normal Node 2
 application stays disarmed if DShot initialization fails. The C542 CubeMX2
-build links the DShot driver, but still lacks a real I2C bus for depth. A
-linked image alone does not validate any physical output. The legacy Node 2
+build links DShot and HAL2 I2C1. The depth sensor uses PB10 for SCL and PA12
+for SDA at 100 kHz, as specified in the [control board pinout](node2_control_board_pinout.md).
+Verify the physical sensor, PROM CRC and depth on the bench. A zero depth
+can still indicate an unavailable sensor. The link check only confirms that
+the transfer functions are present. The legacy Node 2
 BSP in the hardware contract suite is separate from both active builds.
 
 ## Sensor integration

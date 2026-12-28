@@ -422,7 +422,7 @@ extern "C" {
   * @{
   */
 /* ########################## HAL_I2C Config #################################### */
-#define USE_HAL_I2C_MODULE                      0U
+#define USE_HAL_I2C_MODULE                      1U
 /* Enable the gating of the peripheral clock in the HAL_I2C_Init. */
 #define USE_HAL_I2C_CLK_ENABLE_MODEL            HAL_CLK_ENABLE_NO
 /* Enable register callback in the HAL I2C. */

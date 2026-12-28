@@ -31,6 +31,7 @@ extern "C" {
 #include "mx_cortex_nvic.h"
 #include "mx_fdcan1.h"
 #include "mx_gpio_default.h"
+#include "mx_i2c1.h"
 #include "mx_icache.h"
 #include "mx_rcc.h"
 #include "mx_tim2.h"
@@ -63,6 +64,12 @@ extern "C" {
     gpio_default: No software label has been defined for this peripheral instance
       in the STM32CubeMX2 configuration panel.
       As a result, no aliases are generated for mx_gpio_default_init
+    ************************************************************* */
+
+  /* *************************************************************
+    I2C1: No software label has been defined for this peripheral instance
+      in the STM32CubeMX2 configuration panel.
+      As a result, no aliases are generated for mx_i2c1_i2c_init
     ************************************************************* */
 
   /* *************************************************************
@@ -118,6 +125,12 @@ extern "C" {
     ************************************************************* */
 
   /* *************************************************************
+    I2C1: No software label has been defined for this peripheral instance
+      in the STM32CubeMX2 configuration panel.
+      As a result, no aliases are generated for mx_i2c1_i2c_deinit
+    ************************************************************* */
+
+  /* *************************************************************
     ICACHE: No software label has been defined for this peripheral instance
       in the STM32CubeMX2 configuration panel.
       As a result, no aliases are generated for mx_icache_deinit
@@ -149,6 +162,12 @@ extern "C" {
     FDCAN1: No software label has been defined for this peripheral instance
       in the STM32CubeMX2 configuration panel.
       As a result, no aliases are generated for mx_fdcan1_gethandle
+    ************************************************************* */
+
+  /* *************************************************************
+    I2C1: No software label has been defined for this peripheral instance
+      in the STM32CubeMX2 configuration panel.
+      As a result, no aliases are generated for mx_i2c1_i2c_gethandle
     ************************************************************* */
 
   /* *************************************************************

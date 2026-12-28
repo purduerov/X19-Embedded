@@ -9,6 +9,7 @@
 #include "mocks/mock_bsp.h"
 #include "rov_safety.h"
 
+#include "mock_can.h"
 #include <assert.h>
 #include <math.h>
 #include <stdint.h>
@@ -537,6 +538,7 @@ void test_bme280_driver(void) {
 }
 
 int main(void) {
+    mock_can_set_current_node(ROV_NODE_PI_SHIELD);
     printf("Running BME280 Driver Unit Tests...\n");
 
     test_bme280_driver();

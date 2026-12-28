@@ -7,6 +7,7 @@
 #ifndef MS5837_H
 #define MS5837_H
 
+#include "rov_i2c.h"
 #include "rov_types.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -18,6 +19,7 @@ extern "C" {
 typedef enum { MS5837_STATE_IDLE = 0, MS5837_STATE_WAIT_D1, MS5837_STATE_WAIT_D2 } ms5837_state_t;
 
 typedef struct {
+    const rov_i2c_bus_t *bus;
     float pressure_mbar;
     float temperature_c;
     float depth_meters;
@@ -36,7 +38,7 @@ typedef struct {
     float inv_rho_g;
 } ms5837_dev_t;
 
-rov_status_t ms5837_init(ms5837_dev_t *dev);
+rov_status_t ms5837_init(ms5837_dev_t *dev, const rov_i2c_bus_t *bus);
 rov_status_t ms5837_read_pressure_depth(ms5837_dev_t *dev, float fluid_density_kg_m3);
 rov_status_t ms5837_read_sync(ms5837_dev_t *dev, float fluid_density_kg_m3);
 

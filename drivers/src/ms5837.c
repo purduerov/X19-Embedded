@@ -5,7 +5,7 @@
  */
 
 #include "ms5837.h"
-#include "bsp.h"
+#include "bsp_time.h"
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>
@@ -22,11 +22,11 @@
 #define MS5837_ATMOSPHERIC_MBAR 1013.25f
 #define MS5837_GRAVITY_M_S2     9.80665f
 
-static bool ms5837_write_command(uint8_t command) {
-    return bsp_i2c_write(MS5837_I2C_ADDR, &command, 1U);
+static bool ms5837_write_command(const ms5837_dev_t *dev, uint8_t command) {
+    return dev->bus->write(dev->bus->ctx, MS5837_I2C_ADDR, &command, 1U) == ROV_OK;
 }
 
-static bool ms5837_read_prom_word(uint8_t index, uint16_t *value) {
+static bool ms5837_read_prom_word(const ms5837_dev_t *dev, uint8_t index, uint16_t *value) {
     uint8_t command = (uint8_t)(MS5837_CMD_PROM_BASE + (index * 2U));
     uint8_t data[2];
 
@@ -34,11 +34,7 @@ static bool ms5837_read_prom_word(uint8_t index, uint16_t *value) {
         return false;
     }
 
-    if (!bsp_i2c_write(MS5837_I2C_ADDR, &command, 1U)) {
-        return false;
-    }
-
-    if (!bsp_i2c_read(MS5837_I2C_ADDR, data, 2U)) {
+    if (rov_i2c_mem_read(dev->bus, MS5837_I2C_ADDR, command, data, sizeof(data)) != ROV_OK) {
         return false;
     }
 
@@ -47,7 +43,7 @@ static bool ms5837_read_prom_word(uint8_t index, uint16_t *value) {
     return true;
 }
 
-static bool ms5837_read_adc(uint32_t *value) {
+static bool ms5837_read_adc(const ms5837_dev_t *dev, uint32_t *value) {
     uint8_t command = MS5837_CMD_ADC_READ;
     uint8_t data[3] = {0};
 
@@ -55,11 +51,7 @@ static bool ms5837_read_adc(uint32_t *value) {
         return false;
     }
 
-    if (!bsp_i2c_write(MS5837_I2C_ADDR, &command, 1U)) {
-        return false;
-    }
-
-    if (!bsp_i2c_read(MS5837_I2C_ADDR, data, 3U)) {
+    if (rov_i2c_mem_read(dev->bus, MS5837_I2C_ADDR, command, data, sizeof(data)) != ROV_OK) {
         return false;
     }
 
@@ -184,17 +176,21 @@ static void ms5837_compensate(ms5837_dev_t *dev) {
     }
 }
 
-rov_status_t ms5837_init(ms5837_dev_t *dev) {
+rov_status_t ms5837_init(ms5837_dev_t *dev, const rov_i2c_bus_t *bus) {
     if (!dev) {
         return ROV_ERR_INVALID_ARG;
     }
 
     memset(dev, 0, sizeof(*dev));
 
+    if (!bus || !bus->write || !bus->read) {
+        return ROV_ERR_INVALID_ARG;
+    }
+    dev->bus = bus;
     dev->cached_fluid_density = -1.0f;
     dev->state = MS5837_STATE_IDLE;
 
-    if (!ms5837_write_command(MS5837_CMD_RESET)) {
+    if (!ms5837_write_command(dev, MS5837_CMD_RESET)) {
         return ROV_ERROR;
     }
 
@@ -205,7 +201,7 @@ rov_status_t ms5837_init(ms5837_dev_t *dev) {
     delay_ms(10U);
 
     for (uint8_t i = 0U; i < 7U; i++) {
-        if (!ms5837_read_prom_word(i, &dev->cal_coeffs[i])) {
+        if (!ms5837_read_prom_word(dev, i, &dev->cal_coeffs[i])) {
             return ROV_ERROR;
         }
     }
@@ -249,7 +245,7 @@ rov_status_t ms5837_read_pressure_depth(ms5837_dev_t *dev, float fluid_density_k
 
     switch (dev->state) {
     case MS5837_STATE_IDLE:
-        if (!ms5837_write_command(MS5837_CMD_CONVERT_D1)) {
+        if (!ms5837_write_command(dev, MS5837_CMD_CONVERT_D1)) {
             return ROV_ERROR;
         }
 
@@ -262,12 +258,12 @@ rov_status_t ms5837_read_pressure_depth(ms5837_dev_t *dev, float fluid_density_k
             return ROV_BUSY;
         }
 
-        if (!ms5837_read_adc(&dev->raw_pressure)) {
+        if (!ms5837_read_adc(dev, &dev->raw_pressure)) {
             dev->state = MS5837_STATE_IDLE;
             return ROV_ERROR;
         }
 
-        if (!ms5837_write_command(MS5837_CMD_CONVERT_D2)) {
+        if (!ms5837_write_command(dev, MS5837_CMD_CONVERT_D2)) {
             dev->state = MS5837_STATE_IDLE;
             return ROV_ERROR;
         }
@@ -281,7 +277,7 @@ rov_status_t ms5837_read_pressure_depth(ms5837_dev_t *dev, float fluid_density_k
             return ROV_BUSY;
         }
 
-        if (!ms5837_read_adc(&dev->raw_temperature)) {
+        if (!ms5837_read_adc(dev, &dev->raw_temperature)) {
             dev->state = MS5837_STATE_IDLE;
             return ROV_ERROR;
         }
@@ -308,24 +304,24 @@ rov_status_t ms5837_read_sync(ms5837_dev_t *dev, float fluid_density_kg_m3) {
     }
 
     /* 1. Request D1 (Pressure) conversion */
-    if (!ms5837_write_command(MS5837_CMD_CONVERT_D1)) {
+    if (!ms5837_write_command(dev, MS5837_CMD_CONVERT_D1)) {
         return ROV_ERROR;
     }
     delay_ms(MS5837_CONVERSION_TIME_MS);
 
     /* 2. Read D1 ADC result (24 bits) */
-    if (!ms5837_read_adc(&dev->raw_pressure)) {
+    if (!ms5837_read_adc(dev, &dev->raw_pressure)) {
         return ROV_ERROR;
     }
 
     /* 3. Request D2 (Temperature) conversion */
-    if (!ms5837_write_command(MS5837_CMD_CONVERT_D2)) {
+    if (!ms5837_write_command(dev, MS5837_CMD_CONVERT_D2)) {
         return ROV_ERROR;
     }
     delay_ms(MS5837_CONVERSION_TIME_MS);
 
     /* 4. Read D2 ADC result (24 bits) */
-    if (!ms5837_read_adc(&dev->raw_temperature)) {
+    if (!ms5837_read_adc(dev, &dev->raw_temperature)) {
         return ROV_ERROR;
     }
 

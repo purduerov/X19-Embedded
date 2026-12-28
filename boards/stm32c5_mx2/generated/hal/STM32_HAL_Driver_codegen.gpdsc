@@ -410,7 +410,7 @@
       <description>STMicroelectronics HAL I2C Init dependencies</description>
       <require condition="HAL CORE GPIO DMA Init"/>
       <require condition="HAL System Init"/>
-      <require Cclass="Device" Cgroup="STM32 LL" Csub="I2C"/>
+      <require Cclass="Device" Cgroup="STM32 HAL" Csub="I2C"/>
     </condition>
     <condition id="HAL CORE GPIO DMA Init and I3C">
       <description>STMicroelectronics HAL I3C Init dependencies</description>
@@ -598,6 +598,13 @@
       <files>
         <file category="source" name="mx_gpio_default.c" />
         <file category="header" name="mx_gpio_default.h" />
+      </files>
+    </component>
+    <component generator="stm32c5xx_hal_mx2codegen" Cclass="Device" Cgroup="STM32CubeMX2 Config" Csub="I2C"   Cversion="2.2.0" condition="HAL CORE GPIO DMA Init and I2C">
+      <description>TO BE DEFINED</description>
+      <files>
+        <file category="source" name="mx_i2c1.c" />
+        <file category="header" name="mx_i2c1.h" />
       </files>
     </component>
     <component generator="stm32c5xx_hal_mx2codegen" Cclass="Device" Cgroup="STM32CubeMX2 Config" Csub="ICACHE"   Cversion="2.1.1" condition="HAL CORE Init and ICACHE">

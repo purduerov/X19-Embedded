@@ -9,25 +9,9 @@
 #include <math.h>
 #include <stddef.h>
 
-/* No time_get_ms, time_get_us or delay_ms fallback. Missing clocks must
- * fail at link time instead of silently disabling timeout and sensor logic. */
+/* Require real clocks and raw I2C transfers at link time. Missing board
+ * support must not silently disable timeouts or sensor logic. */
 __attribute__((weak)) void bsp_init(void) {}
-
-__attribute__((weak)) bool bsp_i2c_write(uint8_t addr, const uint8_t *data, uint16_t len) {
-    (void)addr;
-    (void)data;
-    (void)len;
-
-    return false;
-}
-
-__attribute__((weak)) bool bsp_i2c_read(uint8_t addr, uint8_t *data, uint16_t len) {
-    (void)addr;
-    (void)data;
-    (void)len;
-
-    return false;
-}
 
 __attribute__((weak)) bool bsp_i2c_probe(uint8_t addr) {
     (void)addr;
@@ -38,10 +22,6 @@ __attribute__((weak)) void bsp_i2c_init(void) {}
 
 __attribute__((weak)) uint8_t bsp_i2c_scan(void) {
     return 0U;
-}
-
-__attribute__((weak)) const rov_i2c_bus_t *bsp_i2c_bus(void) {
-    return NULL;
 }
 
 __attribute__((weak)) void led_toggle(void) {}

@@ -21,6 +21,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/platform/platform_can.c
   ${CMAKE_CURRENT_SOURCE_DIR}/platform/platform_dshot.c
   ${CMAKE_CURRENT_SOURCE_DIR}/platform/platform_rtt.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_bsp_i2c.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_bsp_stub.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_can_protocol.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_i2c_recovery.c

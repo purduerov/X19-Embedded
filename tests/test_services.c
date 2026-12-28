@@ -7,6 +7,7 @@
 #include "env_service.h"
 #include "mock_bme280.h"
 #include "mock_bsp.h"
+#include "mock_can.h"
 #include "mock_ina237.h"
 #include "power_service.h"
 #include "rov_parameters.h"
@@ -190,6 +191,7 @@ static void test_power_service_rail(void) {
 }
 
 int main(void) {
+    mock_can_set_current_node(ROV_NODE_PI_SHIELD);
     printf("=== Running Domain Services Tests ===\n");
     test_actuator_service_clamping();
     test_safety_service_tripping();

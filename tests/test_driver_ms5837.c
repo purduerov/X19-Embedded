@@ -4,6 +4,7 @@
  * @organization Purdue ROV
  */
 
+#include "mock_can.h"
 #include "mocks/mock_bsp.h"
 #include "mocks/mock_sensors.h"
 #include "ms5837.h"
@@ -18,14 +19,18 @@ void test_ms5837_driver(void) {
     mock_sensors_reset();
     mock_bsp_reset();
     mock_sensors_set_ms5837_valid(false);
-    assert(ms5837_init(&dev) == ROV_ERR_CRC_MISMATCH);
+    assert(ms5837_init(&dev, bsp_i2c_bus()) == ROV_ERR_CRC_MISMATCH);
 
     /* Negative test: NULL pointer and invalid density */
-    assert(ms5837_init(NULL) == ROV_ERR_INVALID_ARG);
+    assert(ms5837_init(NULL, bsp_i2c_bus()) == ROV_ERR_INVALID_ARG);
+    assert(ms5837_init(&dev, NULL) == ROV_ERR_INVALID_ARG);
+    const rov_i2c_bus_t missing_transfers = {0};
+    assert(ms5837_init(&dev, &missing_transfers) == ROV_ERR_INVALID_ARG);
+    assert(!dev.initialized);
     assert(ms5837_read_pressure_depth(NULL, 1000.0f) == ROV_ERR_INVALID_ARG);
     mock_sensors_reset();
     mock_sensors_set_ms5837(1013.25f, 18.0f);
-    assert(ms5837_init(&dev) == ROV_OK);
+    assert(ms5837_init(&dev, bsp_i2c_bus()) == ROV_OK);
     assert(dev.initialized && !dev.is_model_02ba && dev.cal_coeffs[1] != 0U);
     assert(ms5837_read_pressure_depth(&dev, 0.0f) == ROV_ERR_INVALID_ARG);
     assert(ms5837_read_pressure_depth(&dev, -10.0f) == ROV_ERR_INVALID_ARG);
@@ -74,6 +79,7 @@ void test_ms5837_driver(void) {
 }
 
 int main(void) {
+    mock_can_set_current_node(ROV_NODE_CONTROL_BOARD);
     printf("Running MS5837 Driver Unit Tests...\n");
     test_ms5837_driver();
     printf("All MS5837 Driver Tests Passed Successfully!\n");

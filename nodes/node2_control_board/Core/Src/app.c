@@ -82,7 +82,7 @@ void node2_app_init(void) {
     }
 
     bmi270_init(&g_imu_dev);
-    ms5837_init(&g_depth_dev);
+    ms5837_init(&g_depth_dev, bsp_i2c_bus());
 
     g_last_nav_time = 0;
     g_last_ramp_time = 0;

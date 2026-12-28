@@ -7,6 +7,7 @@
 #include "mock_bsp.h"
 #include "../harness/sil_clock.h"
 #include "actuator_service.h"
+#include "mock_can.h"
 #include "mock_physics.h"
 #include "mock_sensors.h"
 #include "rov_parameters.h"
@@ -392,15 +393,25 @@ rov_status_t bsp_i2c_mem_write(uint8_t addr, uint8_t reg, const uint8_t *data, u
     return ROV_OK;
 }
 
-static rov_status_t mock_bus_write(void *ctx, uint8_t addr, const uint8_t *data, uint16_t len) {
-    (void)ctx;
+/* The pressure sensor and enclosure BME280 share address 0x76 on
+ * different boards. Bind the correct model when each driver takes its bus. */
+static uint8_t depth_address = 0x76U;
 
+static bool is_depth_sensor(const void *ctx, uint8_t addr) {
+    return ctx != NULL && *(const uint8_t *)ctx == addr;
+}
+
+static rov_status_t mock_bus_write(void *ctx, uint8_t addr, const uint8_t *data, uint16_t len) {
     if (addr >= MOCK_I2C_NUM_ADDRS || data == NULL || len == 0U) {
         return ROV_ERR_INVALID_ARG;
     }
 
     if (g_mock_i2c_fault != ROV_OK) {
         return g_mock_i2c_fault;
+    }
+
+    if (is_depth_sensor(ctx, addr)) {
+        return len == 1U && mock_ms5837_command(data[0], time_get_ms()) ? ROV_OK : ROV_ERROR;
     }
 
     /* The first byte is the register pointer; the rest are payload bytes. */
@@ -430,14 +441,16 @@ static rov_status_t mock_bus_write(void *ctx, uint8_t addr, const uint8_t *data,
 }
 
 static rov_status_t mock_bus_read(void *ctx, uint8_t addr, uint8_t *data, uint16_t len) {
-    (void)ctx;
-
     if (addr >= MOCK_I2C_NUM_ADDRS || data == NULL) {
         return ROV_ERR_INVALID_ARG;
     }
 
     if (g_mock_i2c_fault != ROV_OK) {
         return g_mock_i2c_fault;
+    }
+
+    if (is_depth_sensor(ctx, addr)) {
+        return mock_ms5837_read(data, len, time_get_ms()) ? ROV_OK : ROV_ERROR;
     }
 
     if (g_mock_i2c_word_addressed[addr]) {
@@ -464,35 +477,29 @@ static rov_status_t mock_bus_read(void *ctx, uint8_t addr, uint8_t *data, uint16
 }
 
 static bool mock_bus_probe(void *ctx, uint8_t addr) {
-    (void)ctx;
-
     if (addr >= MOCK_I2C_NUM_ADDRS) {
         return false;
     }
 
-    return g_mock_i2c_present[addr];
+    return is_depth_sensor(ctx, addr) || g_mock_i2c_present[addr];
 }
 
 const rov_i2c_bus_t *bsp_i2c_bus(void) {
     static const rov_i2c_bus_t bus = {NULL, mock_bus_write, mock_bus_read, mock_bus_probe};
-
-    return &bus;
+    static const rov_i2c_bus_t control_bus = {&depth_address, mock_bus_write, mock_bus_read, mock_bus_probe};
+    return mock_can_get_current_node() == ROV_NODE_CONTROL_BOARD ? &control_bus : &bus;
 }
 
 bool bsp_i2c_write(uint8_t addr, const uint8_t *data, uint16_t len) {
-    return g_mock_i2c_fault == ROV_OK && addr == 0x76U && data != NULL && len == 1U &&
-           mock_ms5837_command(data[0], time_get_ms());
+    return mock_bus_write(bsp_i2c_bus()->ctx, addr, data, len) == ROV_OK;
 }
 
 bool bsp_i2c_read(uint8_t addr, uint8_t *data, uint16_t len) {
-    return g_mock_i2c_fault == ROV_OK && addr == 0x76U && mock_ms5837_read(data, len, time_get_ms());
+    return mock_bus_read(bsp_i2c_bus()->ctx, addr, data, len) == ROV_OK;
 }
 
 bool bsp_i2c_probe(uint8_t addr) {
-    if (addr >= MOCK_I2C_NUM_ADDRS) {
-        return false;
-    }
-    return g_mock_i2c_present[addr];
+    return mock_bus_probe(bsp_i2c_bus()->ctx, addr);
 }
 
 void bsp_i2c_init(void) {}
