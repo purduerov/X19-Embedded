@@ -2911,7 +2911,7 @@ class TestStimulusVehicleCheckFailures(unittest.TestCase):
 
     def test_node2_pwm_fails_when_the_hold_decays(self):
         """
-        A 100 ms watchdog lapse looks exactly like this, so the check must catch
+        A missed heartbeat deadline looks exactly like this, so the check must catch
         a command that was accepted once and then decayed.
         """
         held = [NEUTRAL_US] * 8

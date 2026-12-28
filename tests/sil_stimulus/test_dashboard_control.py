@@ -2,15 +2,14 @@
 Host-side tests for the Streamlit SIL dashboard control worker.
 
 The dashboard used to emit exactly one PWM frame per operator action.  Node 2's
-100 ms heartbeat watchdog then expired and forced the outputs back to neutral,
+heartbeat watchdog then expired and forced the outputs back to neutral,
 so sustained thrust was impossible.  ``SilDashboardClient`` now owns an explicit
 deadman state machine and resends the last accepted command at 20 Hz, which is
 what these tests pin.
 
-Everything here drives the *real* native ``sil_bridge_server`` over the real SIL
-TCP framing, so an assertion is a statement about native C firmware behavior and
-not about a Python model.  Tests that need the binary are skipped when it has
-not been built.
+Server-backed tests drive the native bridge over TCP. The deadline arithmetic
+is also exercised against a controlled monotonic clock so OS timer jitter
+cannot masquerade as a pacing bug.
 
 Run from the repository root::
 
@@ -25,6 +24,7 @@ import threading
 import time
 import traceback
 import unittest
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 try:
@@ -79,12 +79,7 @@ CONTROL_PERIOD_S = 0.050
 # Semantic upper bound on the mean control period, expressed against the firmware
 # watchdog budget rather than against CONTROL_PERIOD_S.  Node 2 forces neutral
 # when the newest thruster command is older than HEARTBEAT_TIMEOUT_S, so the
-# period has to fit inside that budget with margin.  Half the window would be the
-# obvious choice, but it happens to equal CONTROL_PERIOD_S exactly, which makes
-# the bound degenerate (a correct loop sits precisely on it).  Three quarters
-# says what actually matters: a correct 50 ms period spends half the budget and
-# keeps a 50% safety factor, and any loop drifting past 75 ms is unambiguously
-# broken.
+# period has to fit inside that budget with margin.
 SEMANTIC_MEAN_GAP_MAX_S = HEARTBEAT_TIMEOUT_S * 0.75
 # Node 2 refuses thruster commands until ESC_ARMING_TIME_MS of virtual time has
 # elapsed (nodes/node2_control_board/Core/Src/app.c).
@@ -126,32 +121,17 @@ class _ThrusterSendSpy:
         # real bound method back.
         self._original = client._send_thruster_frame
         self.delegate = self._original
-        # [start_time, duration_or_None] pairs. The slot is published under the
-        # lock before the send runs, so a reader can never observe a start with
-        # no matching entry, and the duration is filled in afterwards.
-        self.entries: list = []
         self.times: list = []
         self.payloads: list = []
         self.lock = threading.Lock()
 
         def spy(pwms):
-            entry = [time.monotonic(), None]
             with self.lock:
-                self.entries.append(entry)
-                self.times.append(entry[0])
+                self.times.append(time.monotonic())
                 self.payloads.append(list(pwms))
-            try:
-                return self.delegate(pwms)
-            finally:
-                with self.lock:
-                    entry[1] = time.monotonic() - entry[0]
+            return self.delegate(pwms)
 
         client._send_thruster_frame = spy
-
-    def completed_entries(self):
-        """Entries whose measured duration is known, in send order."""
-        with self.lock:
-            return [list(entry) for entry in self.entries if entry[1] is not None]
 
     def restore(self) -> None:
         """Put the real ``_send_thruster_frame`` back on the client."""
@@ -182,24 +162,8 @@ class _ThrusterSendSpy:
 
     def inject_send_latency(self, *costs: float):
         """
-        Context manager making successive sends cost ``costs[i % len]`` seconds.
-
-        A 73-byte loopback send takes microseconds, so a loop paced by
-        ``Event.wait(0.05)`` is indistinguishable from one paced by a monotonic
-        deadline on an idle host.  Real hosts are not idle: the GIL is contended
-        by the ~200 Hz telemetry reader and a busy link stretches the write.
-
-        Passing more than one cost makes the send time *alternate*, which is
-        what makes the pacing contract observable and the check immune to
-        scheduler noise: a deadline loop holds the period steady through a cheap
-        send and an expensive one alike, while a bare wait adds the whole send
-        duration to the period every time.  Both cost classes see the same
-        scheduling jitter, so comparing their means cancels it.
-
-        The cost is injected with ``time.sleep``, not a busy loop, because a
-        real blocked socket write releases the GIL.  Burning CPU here would
-        starve the telemetry reader and measure GIL contention rather than the
-        pacing logic.
+        Alternate short and long writes while the worker sends to the live bridge.
+        Sleep releases the GIL as a blocked socket write would.
         """
         spy = self
         previous = self.delegate
@@ -234,6 +198,42 @@ class TestDashboardControlStateMachine(unittest.TestCase):
     def setUp(self) -> None:
         self.client = SilDashboardClient(port=1)
         self.addCleanup(self.client.disconnect)
+
+    def test_control_worker_period_does_not_track_the_send_cost(self):
+        """The next send must start on its deadline for every write duration."""
+        now = 0.0
+        starts = []
+        costs = [0.004, 0.020] * 20
+
+        def send(pwms):
+            nonlocal now
+            starts.append(now)
+            now += costs[len(starts) - 1]
+
+        def wait(remaining):
+            nonlocal now
+            now += remaining
+            return False
+
+        stop = Mock()
+        stop.is_set.side_effect = [False] * len(costs) + [True]
+        stop.wait.side_effect = wait
+        with (
+            patch.object(sil_dashboard_client, "time") as clock,
+            patch.object(self.client, "connected", True),
+            patch.object(self.client, "sock", object()),
+            patch.object(self.client, "control_state", ControlState.RUNNING),
+            patch.object(self.client, "_last_command", [1600] * 8),
+            patch.object(self.client, "_send_thruster_frame", send),
+        ):
+            clock.monotonic.side_effect = lambda: now
+            self.client._control_loop(stop)
+
+        self.assertEqual(len(starts), len(costs))
+        self.assertEqual(stop.wait.call_count, len(costs))
+        for index, (stamp, cost) in enumerate(zip(starts, costs)):
+            self.assertAlmostEqual(stamp, index * CONTROL_PERIOD_S)
+            self.assertAlmostEqual(stop.wait.call_args_list[index].args[0], CONTROL_PERIOD_S - cost)
 
     def test_initial_state_is_disconnected(self):
         self.assertIs(self.client.control_state, ControlState.DISCONNECTED)
@@ -609,7 +609,7 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
             what="the thruster outputs to leave neutral",
         )
 
-        # Observe for longer than the 100 ms heartbeat window: a single-shot
+        # Observe for longer than the 250 ms heartbeat window: a single-shot
         # command would already have decayed back to neutral by now.
         self._wait_for(
             lambda: self.client.actual_pwms == [1650] * 8,
@@ -624,7 +624,7 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
         self.assertTrue(samples, "the sustained observation window must not be empty")
         self.assertTrue(
             all(min(sample) > NEUTRAL_US for sample in samples),
-            f"A single-shot command decays to neutral after 100 ms; "
+            f"A single-shot command decays to neutral after the heartbeat deadline. "
             f"minimum observed channel was {min(min(s) for s in samples)} us",
         )
         self.assertEqual(self.client.actual_pwms, [1650] * 8)
@@ -638,7 +638,7 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
         """
         Invariant: the worker is paced by a monotonic deadline, not by a bare
         sleep, so the observed rate stays at 20 Hz and no gap ever reaches the
-        100 ms firmware heartbeat window while the transport is loaded.
+        250 ms firmware heartbeat window while the transport is loaded.
 
         A NON-neutral command is used deliberately: 20 Hz resend is only correct
         while the operator is actually commanding thrust.  An all-neutral
@@ -646,15 +646,15 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
         ``test_all_neutral_command_arms_and_stops_the_worker`` pins.
         """
         window_s = 2.0
-        self.client.send_pwms([1600] * 8)
-        self.assertTrue(self.client.start_control_loop())
-        self.assertIs(self.client.control_state, ControlState.RUNNING)
+        with self.spy.inject_send_latency(0.004, 0.020):
+            self.client.send_pwms([1600] * 8)
+            self.assertTrue(self.client.start_control_loop())
+            self.assertIs(self.client.control_state, ControlState.RUNNING)
 
-        # Discard the first frame so the window measures the worker's own cadence.
-        self.assertTrue(self.spy.wait_for_count(1, timeout_s=1.0))
-        start = self.spy.snapshot()[0][-1]
-
-        time.sleep(window_s)
+            # Discard the immediate command and the worker's first tick.
+            self.assertTrue(self.spy.wait_for_count(3, timeout_s=1.0))
+            start = self.spy.snapshot()[0][-1]
+            time.sleep(window_s)
 
         times, _ = self.spy.snapshot()
         observed = [t for t in times if start < t <= start + window_s + CONTROL_PERIOD_S]
@@ -693,90 +693,6 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
             msg=(f"Mean gap drifted to {mean_gap * 1000:.2f} ms instead of "
                  f"{CONTROL_PERIOD_S * 1000:.0f} ms, which means the period accumulates "
                  f"the send duration every iteration. gaps={[round(g, 4) for g in gaps]}"),
-        )
-
-    def test_control_worker_period_does_not_track_the_send_cost(self):
-        """
-        Invariant: the 50 ms period is measured from a monotonic deadline, so a
-        slow send is absorbed by the remaining budget instead of being added to
-        every period.
-
-        This is the assertion that separates a real deadline loop from a bare
-        ``Event.wait(0.05)``.  The distinction is deliberately *not* the mean
-        rate: a bare wait self-corrects through its overrun branch, so both
-        implementations hold 20 Hz on average and a rate-only check passes for
-        either.  What separates them is that a bare wait pays the whole send
-        duration on top of the period, so its period grows with the send cost.
-
-        The send time therefore alternates between a cheap and an expensive
-        frame.  A deadline loop reports the same mean period for both; a bare
-        wait reports a period that is ~26 ms longer for the expensive frames.
-        Because both classes see the same scheduler jitter, comparing their
-        means cancels that noise, which keeps the check stable on a loaded
-        host instead of tripping on an unrelated garbage-collection pause.
-        """
-        cheap_s, expensive_s = 0.004, 0.020
-        window_s = 2.0
-
-        # Non-neutral on purpose: the 20 Hz resend is only correct while the
-        # operator is commanding thrust.
-        self.client.send_pwms([1600] * 8)
-        with self.spy.inject_send_latency(cheap_s, expensive_s):
-            self.assertTrue(self.client.start_control_loop())
-            # Discard the immediate send_pwms frame and the worker's first tick,
-            # which legitimately land on top of each other.
-            self.assertTrue(self.spy.wait_for_count(3, timeout_s=1.0))
-            start = self.spy.snapshot()[0][-1]
-            time.sleep(window_s)
-
-        entries = self.spy.completed_entries()
-
-        # Gap after each send, tagged with the measured cost of that send.
-        cheap_gaps, expensive_gaps, all_gaps = [], [], []
-        previous_time = start
-        for stamp, duration in entries:
-            if not start < stamp <= start + window_s + CONTROL_PERIOD_S:
-                continue
-            gap = stamp - previous_time
-            previous_time = stamp
-            all_gaps.append(gap)
-            if duration < (cheap_s + expensive_s) / 2.0:
-                cheap_gaps.append(gap)
-            else:
-                expensive_gaps.append(gap)
-
-        self.assertGreater(len(cheap_gaps), 5, "not enough cheap samples to judge the cadence")
-        self.assertGreater(len(expensive_gaps), 5, "not enough expensive samples to judge the cadence")
-
-        cheap_mean = sum(cheap_gaps) / len(cheap_gaps)
-        expensive_mean = sum(expensive_gaps) / len(expensive_gaps)
-        skew = expensive_mean - cheap_mean
-        self.assertLess(
-            abs(skew), 0.008,
-            f"The period tracks the send cost: {cheap_mean * 1000:.1f} ms after a "
-            f"{cheap_s * 1000:.0f} ms send but {expensive_mean * 1000:.1f} ms after a "
-            f"{expensive_s * 1000:.0f} ms send (skew {skew * 1000:.1f} ms). A deadline-paced "
-            f"loop waits only the budget the send left over; a bare Event.wait adds the "
-            f"whole send duration to every period. "
-            f"cheap={[round(g, 4) for g in cheap_gaps]} expensive={[round(g, 4) for g in expensive_gaps]}",
-        )
-        for label, mean in (("cheap", cheap_mean), ("expensive", expensive_mean)):
-            self.assertAlmostEqual(
-                mean, CONTROL_PERIOD_S, delta=0.006,
-                msg=f"Mean {label} period drifted to {mean * 1000:.2f} ms",
-            )
-        overall_mean = sum(all_gaps) / len(all_gaps)
-        self.assertLess(
-            overall_mean, SEMANTIC_MEAN_GAP_MAX_S,
-            f"Overall mean period {overall_mean * 1000:.1f} ms must fit inside the "
-            f"{HEARTBEAT_TIMEOUT_S * 1000:.0f} ms firmware watchdog budget with margin "
-            f"(limit {SEMANTIC_MEAN_GAP_MAX_S * 1000:.0f} ms). "
-            f"cheap={cheap_mean * 1000:.1f} ms expensive={expensive_mean * 1000:.1f} ms",
-        )
-        self.assertLessEqual(
-            max(all_gaps), HEARTBEAT_TIMEOUT_S,
-            f"A drifting period eventually crosses the 100 ms firmware heartbeat window; "
-            f"worst gap was {max(all_gaps) * 1000:.1f} ms.",
         )
 
     def test_all_neutral_command_arms_and_stops_the_worker(self):
@@ -894,7 +810,7 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
             timeout_s=2.0,
             what="the outputs to match the pilot allocation",
         )
-        time.sleep(0.40)  # > 100 ms heartbeat window
+        time.sleep(0.40)  # > 250 ms heartbeat window
         # Freshness first.  ``actual_pwms`` is filled by the client's reader
         # thread, so after a bare sleep the comparison below could be reading a
         # value that arrived before the sleep started -- and would then pass
@@ -903,7 +819,7 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
         self.assert_output_status_is_live()
         self.assertEqual(
             self.client.actual_pwms, self.client.pwms,
-            "The pilot command must persist past the 100 ms heartbeat window",
+            "The pilot command must persist past the 250 ms heartbeat window",
         )
 
     # ------------------------------------------------------------------
@@ -994,7 +910,7 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
     def test_disconnect_stops_transmission_and_the_watchdog_drops_to_neutral(self):
         """
         Invariant: after an explicit disconnect the worker stops transmitting,
-        and the firmware heartbeat watchdog forces neutral within 100 ms.
+        and the firmware heartbeat watchdog forces neutral on the first step past 250 ms.
 
         The reconnect is asserted exactly once, with no retry and no tolerance.
         That is not caution about flakiness, it is the point: a retry would turn

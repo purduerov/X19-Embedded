@@ -138,7 +138,7 @@ python tools/can_stimulus.py --mode sil --node2-arm
 |---|---|
 | `--node1-env` | `0x210` enclosure telemetry decodes, with leak flags clear |
 | `--node2-arm` | outputs held neutral for the first 3000 ms of sim time against a resent 1700 us command, then took effect and released |
-| `--node2-thruster N US` | channel `N` held `US` past the 100 ms watchdog with the other seven neutral, then released |
+| `--node2-thruster N US` | channel `N` held `US` past the 250 ms watchdog with the other seven neutral, then released |
 | `--node2-all US` | all eight channels held `US` past the watchdog, then released |
 | `--node2-solenoid MASK` | the mask energises one coil per valve, the board reports that mask back, then releases to `0x0000` |
 | `--node2-depth S` | `0x200` depth telemetry decodes at the design rate |
@@ -263,7 +263,7 @@ The host SIL suite comprises 36 `test_*` targets testing the test framework itse
 
 ### 7.1 The dashboard deadman
 
-The dashboard control worker ([`tests/sil_dashboard/sil_dashboard_client.py`](../tests/sil_dashboard/sil_dashboard_client.py)) resends the last accepted thruster command every **50 ms (20 Hz)**. The firmware heartbeat window is **100 ms** (`ROV_HEARTBEAT_TIMEOUT_MS` in [`shared/include/rov_parameters.h`](../shared/include/rov_parameters.h)), so a stalled worker, a dropped socket, or a closed browser tab takes the board below neutral **within 100 ms** — two missed resends.
+The [dashboard worker](../tests/sil_dashboard/sil_dashboard_client.py) resends the last accepted thrust command every **50 ms (20 Hz)**. On the first firmware step more than **250 ms** after the last valid command, Node 2 forces neutral and clears the solenoids. The [timeout constant](../shared/include/rov_parameters.h) also drives the Python checks. After the initial arming period, a fresh valid throttle command resumes ramping from neutral. An emergency break stays latched.
 
 | Operator action | Control state | 20 Hz worker |
 | :--- | :--- | :--- |
@@ -272,7 +272,7 @@ The dashboard control worker ([`tests/sil_dashboard/sil_dashboard_client.py`](..
 | **All Stop** button | `STOPPED` | stopped, after one confirming neutral frame |
 | **E-Stop** button | `ESTOP`, latched until reconnect | stopped; the authorized `0x001` `AA 55 01` frame is the next thing on the wire |
 
-**Holding neutral does not keep the link alive, and that is deliberate.** The firmware watchdog is what actually releases the pneumatics: `node2_force_neutral()` puts `bsp_solenoid_set(0)` inside itself ([`nodes/node2_control_board/Core/Src/app.c`](../nodes/node2_control_board/Core/Src/app.c) lines 49-52) and is called when `heartbeat_lost` goes true (lines 187-189). An operator who expected "hold neutral" to keep the heartbeat alive would be wrong in the dangerous direction: a continuously refreshed neutral heartbeat prevents the watchdog from ever firing, so the solenoid mask would stay energized indefinitely behind a dashboard that still claims to be running. So an all-neutral command lands in `ARMED` with **no** worker, the heartbeat lapses within 100 ms, and Node 2 zeroes the mask itself. The dashboard also gives each browser tab its own command baseline rather than reading a shared one, so opening a second tab cannot silently re-arm a held thrust.
+**All Stop sends neutral once and stops the worker.** Continuously resending neutral would keep the heartbeat alive and prevent the watchdog from releasing the solenoids. Each browser tab keeps its own command baseline so opening a second tab cannot silently resume held thrust.
 
 ### 7.2 Exit status of the stimulus tools
 

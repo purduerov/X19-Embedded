@@ -60,6 +60,7 @@ typedef SOCKET socket_t;
 #include <netinet/in.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 typedef int socket_t;
 #define INVALID_SOCKET       (-1)
@@ -92,6 +93,19 @@ static void set_nonblocking(socket_t sock) {
 #else
     int flags = fcntl(sock, F_GETFL, 0);
     fcntl(sock, F_SETFL, flags | O_NONBLOCK);
+#endif
+}
+
+static uint64_t monotonic_ms(void) {
+#ifdef _WIN32
+    LARGE_INTEGER ticks, frequency;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&ticks);
+    return (uint64_t)(1000.0 * (double)ticks.QuadPart / (double)frequency.QuadPart);
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
 #endif
 }
 
@@ -346,6 +360,7 @@ int main(int argc, char **argv) {
     static bool s_env_initial_sent = false;
     static bool s_pwr_initial_sent = false;
 
+    uint64_t next_tick_ms = monotonic_ms();
     bool running = true;
     while (running) {
         /* Check for new client connections */
@@ -534,9 +549,17 @@ int main(int argc, char **argv) {
             break;
         }
 
-        /* Sleep 10 ms to throttle host CPU to true 100 Hz wall clock (skipped in LOGICAL mode) */
+        /* Keep deadlines anchored to the monotonic clock. A relative 10 ms
+         * sleep per tick runs at ~64 Hz on Windows with a 15.6 ms timer.
+         * After a long pause, rebase instead of replaying a burst of ticks. */
         if (s_mode == SIL_MODE_REALTIME) {
-            platform_sleep_ms(10);
+            next_tick_ms += 10U;
+            uint64_t now = monotonic_ms();
+            if (now < next_tick_ms) {
+                platform_sleep_ms((uint32_t)(next_tick_ms - now));
+            } else if (now - next_tick_ms >= 100U) {
+                next_tick_ms = now;
+            }
         }
     }
 

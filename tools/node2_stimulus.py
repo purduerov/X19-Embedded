@@ -31,7 +31,7 @@ Behaviour changes an operator must know about. Every flag named in this section
 actuates part of the vehicle except where it says otherwise:
 
 * ``--test-thruster`` and ``--test-all`` now require the commanded pulse to HOLD
-  past the 100 ms watchdog with the other channels at 1500 us, then release to
+  past the heartbeat deadline with the other channels at 1500 us, then release to
   neutral, rather than drive for a fixed time and print whatever it liked. Both
   ACTUATE thrusters.
 * ``--test-emergency`` is no longer a monitor. The prototype spun thrusters at
@@ -115,7 +115,7 @@ LEGACY_FLAGS: Dict[str, str] = {
 LEGACY_NOTES: Dict[str, str] = {
     "--test-thruster": (
         "Drives one thruster channel to PULSE_US and requires it to HOLD past the "
-        "100 ms watchdog with the other seven at 1500 us, then releases to neutral. "
+        f"{can_stimulus.HEARTBEAT_TIMEOUT_S * 1000:.0f} ms watchdog with the other seven at 1500 us, then releases to neutral. "
         "ACTUATES A THRUSTER."
     ),
     "--test-all": (

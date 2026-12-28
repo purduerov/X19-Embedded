@@ -423,7 +423,7 @@ Target-only startup, pin, FDCAN, and hardware sensor integration blockers are tr
 | `test_driver_pmbus_brick` | Driver Layer | PMBus brick command, telemetry, and status decoding. |
 | `test_mock_physics` | SIL Plant Model | Buoyancy, motion, orientation, thruster load, and sensor synchronization. |
 | `test_node1_pi_shield` | Node 1 App | Sealed enclosure vacuum decay, humidity spike ($>80\%$), floor leak probe contact, 10 Hz telemetry, instant `0x001` E-Stop broadcast. |
-| `test_node2_control_board`| Node 2 App | 8x PWM slew ramping, 100 ms heartbeat timeout failsafe, `0x001` emergency break cutoff, 10-ch solenoids, 100 Hz nav telemetry stream. |
+| `test_node2_control_board`| Node 2 App | 8x PWM slew ramping, 250 ms heartbeat timeout and automatic recovery, `0x001` emergency break cutoff, 10-ch solenoids, 100 Hz nav telemetry stream. |
 | `test_node3_power_slab` | Node 3 App | 5-brick PMBus telemetry, 48V tether monitoring, 25A overcurrent trip, 85 C overtemp protection, `0x005` eFuse Fault Alert broadcast. |
 | `test_multi_node_bus` | Full Vehicle Stack | Concurrent multi-node simulation (Pi Core + Node 1 + Node 2 + Node 3) verifying pilot control, depth changes, leak event, and instant distributed cutoff. |
 | `test_sil_safety` | SIL Safety | Heartbeat watchdog shutdown, emergency-break latency, and solenoid interlocks across nodes. |
