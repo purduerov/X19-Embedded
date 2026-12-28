@@ -72,7 +72,15 @@ out of hardware configurations. The standalone [TPS25990 eFuse](https://www.ti.c
 uses PMBus DIRECT scaling (table 8-69 in SLVSGG4C). Its driver checks the
 model and requires the fitted IMON resistance in ohms. It reports input
 current. It is independent of the four LINEAR-format converters. No physical
-eFuse was tested. The IMU hardware transport is still missing.
+eFuse was tested.
+
+The target BMI270 and legacy LSM6DSOXTR entry points reject initialization
+until an SPI implementation exists. Node 2 skips acquisition on failure and
+sends IMU status zero. The host-only pose provider lives in
+`tests/mocks/mock_imu.c`. Both interfaces share gyro integration, tested with
+a one-second, 90-degree rotation. The legacy Madgwick function name remains
+for source compatibility. There is no accelerometer correction or sensor
+fusion. The separate hardware gate test links without the simulation objects.
 
 ## HIL watchdog observation
 

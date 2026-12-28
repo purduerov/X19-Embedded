@@ -2,6 +2,7 @@ add_library(rov_drivers STATIC
     src/tcan1044.c
     src/lsm6dsoxtr.c
     src/bmi270.c
+    src/imu_attitude.c
     src/ms5837.c
     src/bme280.c
     src/ina226.c

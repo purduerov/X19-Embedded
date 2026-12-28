@@ -3,7 +3,7 @@
  * @brief Node 2 (Control Board) Application Layer Logic.
  *
  * Handles 8-channel ESC PWM outputs, 1 kHz slew-rate ramping, 10-ch SMC solenoids,
- * ST LSM6DSOXTR IMU (SPI), MS5837 Depth (I2C), and 100 Hz Navigation Telemetry (CAN FD).
+ * BMI270 IMU (when available), MS5837 Depth (I2C), and 100 Hz Navigation Telemetry (CAN FD).
  * Pure application logic with zero vendor ST HAL calls.
  * @organization Purdue ROV
  */
@@ -36,6 +36,7 @@ static rov_thruster_cmd_t g_target_throttles;
 static rov_thruster_cmd_t g_active_throttles;
 static uint32_t g_slew_remainder_ms = 0U;
 static bmi270_dev_t g_imu_dev;
+static bool g_imu_ready;
 static ms5837_dev_t g_depth_dev;
 static uint32_t g_last_nav_time = 0;
 static uint32_t g_last_ramp_time = 0;
@@ -85,7 +86,7 @@ void node2_app_init(void) {
         return;
     }
 
-    bmi270_init(&g_imu_dev);
+    g_imu_ready = bmi270_init(&g_imu_dev) == ROV_OK;
     ms5837_init(&g_depth_dev, bsp_i2c_bus());
 
     g_last_nav_time = 0;
@@ -203,11 +204,9 @@ void node2_app_step(void) {
     if (current_time - g_last_nav_time >= (1000 / ROV_NAV_TELEMETRY_FREQ_HZ)) {
         g_last_nav_time = current_time;
 
-        rov_status_t imu_status = bmi270_read_raw(&g_imu_dev);
+        rov_status_t imu_status = g_imu_ready ? bmi270_read_raw(&g_imu_dev) : ROV_ERROR;
         rov_status_t depth_status = ms5837_read_pressure_depth(&g_depth_dev, 1000.0f);
-        if (imu_status == ROV_OK && (!isfinite(g_imu_dev.q_w) || !isfinite(g_imu_dev.q_x) || !isfinite(g_imu_dev.q_y) ||
-                                     !isfinite(g_imu_dev.q_z) || !isfinite(g_imu_dev.gyro_x_dps) ||
-                                     !isfinite(g_imu_dev.gyro_y_dps) || !isfinite(g_imu_dev.gyro_z_dps))) {
+        if (imu_status == ROV_OK && !imu_state_valid(&g_imu_dev)) {
             imu_status = ROV_ERROR;
         }
         /* Validate the retained sample on busy ticks too. */

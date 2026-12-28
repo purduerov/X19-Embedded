@@ -11,6 +11,7 @@ add_library(rov_mocks OBJECT
     mocks/mock_bsp.c
     mocks/mock_bme280.c
     mocks/mock_sensors.c
+    mocks/mock_imu.c
     mocks/mock_tmp1075.c
     mocks/mock_ina237.c
     mocks/mock_ina226.c
@@ -143,6 +144,12 @@ x19_add_node_test(NAME test_driver_tcan1044 SUITE driver
 
 x19_add_node_test(NAME test_driver_tps25990 SUITE driver
     SOURCES test_driver_tps25990.c
+    LIBS rov_drivers
+)
+
+# Keep the unconfigured target acquisition path visible independently of SIL.
+x19_add_node_test(NAME test_imu_hardware_gate SUITE driver
+    SOURCES test_imu_hardware_gate.c
     LIBS rov_drivers
 )
 

@@ -44,6 +44,24 @@ void test_bmi270_driver(void) {
     float norm = sqrtf(dev.q_w * dev.q_w + dev.q_x * dev.q_x + dev.q_y * dev.q_y + dev.q_z * dev.q_z);
     assert(fabsf(norm - 1.0f) < 1e-4f);
 
+    /* A one-second turn at 90 degrees per second must accumulate across
+     * 100 updates, even if the input source still holds the initial pose. */
+    imu_mock = (imu_data_t){.q_w = 1.0f, .gyro_z_dps = 90.0f, .status = 3U};
+    mock_sensors_set_imu(&imu_mock);
+    assert(bmi270_read_raw(&dev) == ROV_OK);
+    for (unsigned i = 0; i < 100U; ++i)
+        assert(bmi270_update_attitude(&dev, 0.01f) == ROV_OK);
+    assert(fabsf(dev.q_w - 0.707107f) < 0.0001f);
+    assert(fabsf(dev.q_z - 0.707107f) < 0.0001f);
+
+    float yaw_z = dev.q_z;
+    assert(bmi270_update_attitude(&dev, INFINITY) == ROV_ERR_INVALID_ARG);
+    imu_mock.q_w = 0.0f;
+    mock_sensors_set_imu(&imu_mock);
+    assert(bmi270_read_raw(&dev) == ROV_ERROR && dev.q_z == yaw_z);
+    dev.gyro_z_dps = NAN;
+    assert(bmi270_update_attitude(&dev, 0.01f) == ROV_ERROR && dev.q_z == yaw_z);
+
     printf("[PASS] test_bmi270_driver\n");
 }
 

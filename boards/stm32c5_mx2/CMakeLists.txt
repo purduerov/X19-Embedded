@@ -29,6 +29,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_safety.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_timesync.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/src/bmi270.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/src/imu_attitude.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/src/dshot.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/src/ms5837.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../services/src/actuator_service.c

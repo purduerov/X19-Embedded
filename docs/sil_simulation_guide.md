@@ -234,8 +234,8 @@ The host SIL suite comprises 36 `test_*` targets testing the test framework itse
 | 15 | `test_driver_ina226` | INA226 die-ID probe, bus/shunt register reads, conversion, and fault propagation |
 | 16 | `test_driver_tcan1044` | TCAN1044 CAN transceiver driver |
 | 17 | `test_driver_tps25990` | TPS25990 device identity, DIRECT scaling and incomplete transfers |
-| 18 | `test_driver_lsm6dsoxtr` | LSM6DSOXTR IMU driver |
-| 19 | `test_driver_bmi270` | BMI270 IMU driver |
+| 18 | `test_driver_lsm6dsoxtr` | Legacy LSM6DSOXTR pose adapter and gyro normalization |
+| 19 | `test_driver_bmi270` | BMI270 pose adapter and multi-step gyro integration |
 | 20 | `test_driver_ina237` | INA237 bus/shunt/die-temperature register reads, conversion, and fault propagation |
 | 21 | `test_driver_tmp1075` | TMP1075 temperature register read, sign extension, and fault propagation |
 | 22 | `test_driver_dshot` | DShot / BDShot ESC protocol and telemetry decoder driver |
@@ -256,6 +256,7 @@ The host SIL suite comprises 36 `test_*` targets testing the test framework itse
 | 37 | `test_pi_gateway_mix` | Pi Gateway 6-DOF thruster kinematics mixing and CAN FD gateway self-test |
 | 38 | `test_c542_outputs` | C542 GPIO routing, depth transfers, DShot bursts and injected failures with a fake HAL2 |
 | 39 | `test_g474_outputs` | G474 bench PWM, brake latch, UART and unmapped solenoids with a fake HAL |
+| 40 | `test_imu_hardware_gate` | Firmware without SPI acquisition rejects initialization and reads without linking the SIL provider |
 
 `tests/test_suite_manifest.py` and `tests/test_registry_consistency.py` are the two drift guards wired to CTest; the live CTest registry is the source of truth the guide enumerates above via `ctest --test-dir build-native -N`.
 
