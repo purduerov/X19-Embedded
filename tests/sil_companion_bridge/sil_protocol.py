@@ -1,294 +1,40 @@
-"""
-Purdue ROV Software-in-the-Loop (SIL) Protocol Definitions for Python.
-Matches the C framing used in rov_can_protocol.h and sil_bridge_server.c.
-"""
+"""Compatibility imports for existing companion and dashboard scripts."""
 
-import math
-import struct
 import sys
-from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
-from tools.rov_params import (  # noqa: E402
-    ROV_NUM_THRUSTERS,
-    ROV_PWM_STOP_US,
-    ROV_THROTTLE_MAX,
-    ROV_THROTTLE_MIN,
+
+from tools.rov_can.protocol import (  # noqa: E402,F401
+    CAN_ID_EMERGENCY_BREAK,
+    CAN_ID_EFUSE_FAULT_ALERT,
+    CAN_ID_TIME_SYNC_MASTER,
+    CAN_ID_TIME_SYNC_REQ,
+    CAN_ID_TIME_SYNC_RESP,
+    CAN_ID_THRUSTER_CMD,
+    CAN_ID_SOLENOID_CMD,
+    CAN_ID_NAV_TELEMETRY,
+    CAN_ID_ENV_TELEMETRY,
+    CAN_ID_POWER_TELEMETRY,
+    CAN_ID_USB_HUB_TELEMETRY,
+    CAN_ID_SIL_OUTPUT_STATUS,
+    SIL_MAGIC_HEADER,
+    SIL_MAGIC_HEADER_LEGACY,
+    SIL_PACKET_FMT,
+    SIL_PACKET_SIZE,
+    SIL_OUTPUT_STATUS_STRUCT,
+    unpack_sil_output_status,
+    TimeSyncMaster,
+    TimeSyncReq,
+    TimeSyncResp,
+    ThrusterCommand,
+    SolenoidCommand,
+    NavTelemetry,
+    EnvTelemetry,
+    PowerTelemetry,
+    pack_sil_can_frame,
+    unpack_sil_can_frame,
+    read_sil_frames,
 )
-
-# Arbitration CAN IDs
-CAN_ID_EMERGENCY_BREAK   = 0x001
-CAN_ID_EFUSE_FAULT_ALERT = 0x005
-CAN_ID_TIME_SYNC_MASTER  = 0x010
-CAN_ID_TIME_SYNC_REQ     = 0x011
-CAN_ID_TIME_SYNC_RESP    = 0x012
-CAN_ID_THRUSTER_CMD      = 0x100
-CAN_ID_SOLENOID_CMD      = 0x110
-CAN_ID_NAV_TELEMETRY     = 0x200
-CAN_ID_ENV_TELEMETRY     = 0x210
-CAN_ID_POWER_TELEMETRY   = 0x300
-CAN_ID_USB_HUB_TELEMETRY = 0x310
-CAN_ID_SIL_OUTPUT_STATUS = 0x7FE  # SIL-only mock BSP output snapshot, not a vehicle CAN message
-
-SIL_MAGIC_HEADER = 0x524F5643  # "ROVC"
-SIL_MAGIC_HEADER_LEGACY = 0x58313943  # "X19C"
-SIL_PACKET_FMT = "<IIB64s"
-SIL_PACKET_SIZE = struct.calcsize(SIL_PACKET_FMT)
-
-# Bolt Performance Optimization:
-# Precompiling struct formats into struct.Struct objects eliminates the overhead
-# of format string parsing (or internal LRU cache lookups) on every function call.
-# This yields a small but measurable CPU reduction (5-10%) in high-frequency
-# (100Hz+) CAN telemetry processing loops.
-_STRUCT_TIME_SYNC_MASTER = struct.Struct("<QIB3x")
-_STRUCT_TIME_SYNC_REQ = struct.Struct("<BBHIQ")
-_STRUCT_TIME_SYNC_RESP = struct.Struct("<BBHIQQQ")
-_STRUCT_8H = struct.Struct("<8H")
-_STRUCT_8h = struct.Struct("<8h")
-_STRUCT_H = struct.Struct("<H")
-_STRUCT_NAV_TS = struct.Struct("<Q8fB")
-_STRUCT_NAV_LEGACY = struct.Struct("<8fB")
-_STRUCT_ENV = struct.Struct("<3fBHH")
-_STRUCT_POWER = struct.Struct("<HHHH4HhH")
-_STRUCT_SIL_PACKET = struct.Struct(SIL_PACKET_FMT)
-_SIL_HEADERS = tuple(struct.pack('<I', magic) for magic in (SIL_MAGIC_HEADER, SIL_MAGIC_HEADER_LEGACY))
-SIL_OUTPUT_STATUS_STRUCT = struct.Struct("<8HBHI")
-
-def unpack_sil_output_status(data: bytes) -> Tuple[List[int], bool, int, int]:
-    """Decode the SIL-only mock BSP snapshot and virtual simulation time."""
-    if len(data) < SIL_OUTPUT_STATUS_STRUCT.size:
-        raise ValueError(f"SIL output status requires {SIL_OUTPUT_STATUS_STRUCT.size} bytes, got {len(data)}")
-    *pwms, brake_active, solenoids, sim_time_ms = SIL_OUTPUT_STATUS_STRUCT.unpack(
-        data[:SIL_OUTPUT_STATUS_STRUCT.size]
-    )
-    return list(pwms), bool(brake_active), solenoids, sim_time_ms
-
-@dataclass
-class TimeSyncMaster:
-    master_time_us: int
-    sync_seq: int
-    flags: int = 1
-
-    def pack(self) -> bytes:
-        return _STRUCT_TIME_SYNC_MASTER.pack(self.master_time_us, self.sync_seq, self.flags)
-
-    @classmethod
-    def unpack(cls, data: bytes) -> "TimeSyncMaster":
-        if len(data) < 16:
-            raise ValueError(f"TimeSyncMaster requires at least 16 bytes, got {len(data)}")
-        master_us, seq, flags = _STRUCT_TIME_SYNC_MASTER.unpack(data[:16])
-        return cls(master_time_us=master_us, sync_seq=seq, flags=flags)
-
-@dataclass
-class TimeSyncReq:
-    target_node_id: int
-    seq: int
-    flags: int
-    t1_us: int
-
-    def pack(self) -> bytes:
-        return _STRUCT_TIME_SYNC_REQ.pack(self.target_node_id, self.seq, 0, self.flags, self.t1_us)
-
-    @classmethod
-    def unpack(cls, data: bytes) -> "TimeSyncReq":
-        if len(data) < 16:
-            raise ValueError(f"TimeSyncReq requires at least 16 bytes, got {len(data)}")
-        target, seq, _, flags, t1 = _STRUCT_TIME_SYNC_REQ.unpack(data[:16])
-        return cls(target_node_id=target, seq=seq, flags=flags, t1_us=t1)
-
-@dataclass
-class TimeSyncResp:
-    responder_node_id: int
-    seq: int
-    status: int
-    t1_us: int
-    t2_us: int
-    t3_us: int
-
-    def pack(self) -> bytes:
-        return _STRUCT_TIME_SYNC_RESP.pack(self.responder_node_id, self.seq, 0, self.status, self.t1_us, self.t2_us, self.t3_us)
-
-    @classmethod
-    def unpack(cls, data: bytes) -> "TimeSyncResp":
-        if len(data) < 32:
-            raise ValueError(f"TimeSyncResp requires at least 32 bytes, got {len(data)}")
-        node_id, seq, _, status, t1, t2, t3 = _STRUCT_TIME_SYNC_RESP.unpack(data[:32])
-        return cls(responder_node_id=node_id, seq=seq, status=status, t1_us=t1, t2_us=t2, t3_us=t3)
-
-@dataclass
-class ThrusterCommand:
-    pwm_us: Optional[List[int]] = None  # Legacy 1000 - 2000 us view (mapped to -1000..+1000)
-    throttle: Optional[List[int]] = None  # Wire format: 8 channels signed (-1000..+1000, 0 = stop)
-
-    def __post_init__(self) -> None:
-        if self.throttle is None and self.pwm_us is not None:
-            self.throttle = [
-                max(ROV_THROTTLE_MIN, min(ROV_THROTTLE_MAX, (int(us) - ROV_PWM_STOP_US) * 2))
-                for us in self.pwm_us
-            ]
-        elif self.pwm_us is None and self.throttle is not None:
-            self.pwm_us = [ROV_PWM_STOP_US + (int(t) // 2) for t in self.throttle]
-
-    def pack(self) -> bytes:
-        values = self.throttle
-        if values is None or len(values) != ROV_NUM_THRUSTERS:
-            raise ValueError(f"ThrusterCommand requires exactly {ROV_NUM_THRUSTERS} throttle values")
-        return _STRUCT_8h.pack(*values)
-
-    @classmethod
-    def unpack(cls, data: bytes) -> "ThrusterCommand":
-        if len(data) < 16:
-            raise ValueError(f"ThrusterCommand requires at least 16 bytes, got {len(data)}")
-        throttles = list(_STRUCT_8h.unpack(data[:16]))
-        return cls(throttle=throttles)
-
-@dataclass
-class SolenoidCommand:
-    solenoid_mask: int  # 10 bits
-
-    def pack(self) -> bytes:
-        return _STRUCT_H.pack(self.solenoid_mask & 0x03FF)
-
-    @classmethod
-    def unpack(cls, data: bytes) -> "SolenoidCommand":
-        if len(data) < 2:
-            raise ValueError(f"SolenoidCommand requires at least 2 bytes, got {len(data)}")
-        (mask,) = _STRUCT_H.unpack(data[:2])
-        return cls(solenoid_mask=mask & 0x03FF)
-
-@dataclass
-class NavTelemetry:
-    q_w: float
-    q_x: float
-    q_y: float
-    q_z: float
-    gyro_x_rad_s: float
-    gyro_y_rad_s: float
-    gyro_z_rad_s: float
-    depth_meters: float
-    imu_status: int
-    timestamp_us: int = 0
-    depth_status: int = 0  # legacy (0), valid (1), pending (2), unavailable (3)
-
-    @property
-    def depth_available(self) -> bool:
-        return self.depth_status in (0, 1) and math.isfinite(self.depth_meters) and self.depth_meters >= 0.0
-
-    @property
-    def depth_label(self) -> str:
-        if self.depth_available:
-            return f"{self.depth_meters:.2f} m"
-        return "Pending" if self.depth_status == 2 else "Unavailable"
-
-    @classmethod
-    def unpack(cls, data: bytes) -> "NavTelemetry":
-        if len(data) in (41, 48):
-            ts_us, qw, qx, qy, qz, gx, gy, gz, depth, status = _STRUCT_NAV_TS.unpack(data[:41])
-            return cls(
-                q_w=qw, q_x=qx, q_y=qy, q_z=qz,
-                gyro_x_rad_s=gx, gyro_y_rad_s=gy, gyro_z_rad_s=gz,
-                depth_meters=depth, imu_status=status, timestamp_us=ts_us,
-                depth_status=data[41] if len(data) >= 48 else 0,
-            )
-        elif len(data) == 33:
-            qw, qx, qy, qz, gx, gy, gz, depth, status = _STRUCT_NAV_LEGACY.unpack(data[:33])
-            return cls(
-                q_w=qw, q_x=qx, q_y=qy, q_z=qz,
-                gyro_x_rad_s=gx, gyro_y_rad_s=gy, gyro_z_rad_s=gz,
-                depth_meters=depth, imu_status=status, timestamp_us=0
-            )
-        else:
-            raise ValueError(f"NavTelemetry requires 33, 41 or 48 bytes, got {len(data)}")
-
-@dataclass
-class EnvTelemetry:
-    pressure_hpa: float
-    humidity_pct: float
-    temperature_c: float
-    leak_flags: int
-    rail_voltage_mv: int
-    rail_current_ma: int
-
-    @classmethod
-    def unpack(cls, data: bytes) -> "EnvTelemetry":
-        if len(data) < 17:
-            raise ValueError(f"EnvTelemetry requires at least 17 bytes, got {len(data)}")
-        p, h, t, flags, rail_mv, rail_ma = _STRUCT_ENV.unpack(data[:17])
-        return cls(
-            pressure_hpa=p,
-            humidity_pct=h,
-            temperature_c=t,
-            leak_flags=flags,
-            rail_voltage_mv=rail_mv,
-            rail_current_ma=rail_ma,
-        )
-
-@dataclass
-class PowerTelemetry:
-    tether_voltage_mv: int
-    tether_current_ma: int
-    v5_voltage_mv: int
-    v5_current_ma: int
-    v12_current_ma: List[int]
-    pcb_temp_c_tenths: int
-    status_flags: int
-
-    @classmethod
-    def unpack(cls, data: bytes) -> "PowerTelemetry":
-        if len(data) < 20:
-            raise ValueError(f"PowerTelemetry requires at least 20 bytes, got {len(data)}")
-        tv, ti, v5v, v5i, b1, b2, b3, b4, temp, flags = _STRUCT_POWER.unpack(data[:20])
-        return cls(
-            tether_voltage_mv=tv, tether_current_ma=ti,
-            v5_voltage_mv=v5v, v5_current_ma=v5i,
-            v12_current_ma=[b1, b2, b3, b4],
-            pcb_temp_c_tenths=temp, status_flags=flags
-        )
-
-def pack_sil_can_frame(can_id: int, payload: bytes) -> bytes:
-    """Wraps a CAN FD frame into the SIL TCP stream format."""
-    if len(payload) > 64:
-        raise ValueError(f"CAN FD payload exceeds 64 bytes: {len(payload)}")
-    padded = payload.ljust(64, b"\x00")
-    return _STRUCT_SIL_PACKET.pack(SIL_MAGIC_HEADER, can_id, len(payload), padded)
-
-def unpack_sil_can_frame(chunk: bytes) -> Tuple[int, bytes]:
-    """Unpacks a SIL TCP frame into (can_id, payload_bytes)."""
-    if len(chunk) < SIL_PACKET_SIZE:
-        raise ValueError(f"SIL CAN frame requires at least {SIL_PACKET_SIZE} bytes, got {len(chunk)}")
-    magic, can_id, length, data = _STRUCT_SIL_PACKET.unpack(chunk[:SIL_PACKET_SIZE])
-    if magic != SIL_MAGIC_HEADER and magic != SIL_MAGIC_HEADER_LEGACY:
-        raise ValueError(f"Invalid magic header: {hex(magic)}")
-    if length > 64:
-        raise ValueError(f"Invalid payload length: {length} (exceeds 64)")
-    return can_id, data[:length]
-
-
-def read_sil_frames(buffer: bytearray, chunk: bytes) -> List[Tuple[int, bytes]]:
-    """Consume complete frames and retain at most one incomplete packet."""
-    limit = 65536
-    buffer.extend(chunk[-limit:])
-    if len(buffer) > limit:
-        del buffer[:-limit]
-    frames = []
-    offset = 0
-    # Discard noise immediately so a reader requesting one packet at a
-    # time can read more than a single byte on its next recv().
-    while len(buffer) - offset >= 4:
-        if not buffer.startswith(_SIL_HEADERS, offset):
-            offset += 1
-            continue
-        if len(buffer) - offset < SIL_PACKET_SIZE:
-            break
-        _, can_id, length, payload = _STRUCT_SIL_PACKET.unpack_from(buffer, offset)
-        if length > 64:
-            offset += 1
-            continue
-        frames.append((can_id, payload[:length]))
-        offset += SIL_PACKET_SIZE
-    del buffer[:offset]
-    return frames

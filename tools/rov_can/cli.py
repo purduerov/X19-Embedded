@@ -4,45 +4,26 @@ from __future__ import annotations
 
 import argparse
 import math
-import struct
 import sys
 import time
-import types
-from pathlib import Path
 from typing import List, Optional
 
-from .transport import _SIL_DIR, open_transport
-
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
-from tools.rov_params import (  # noqa: E402
+from . import protocol as P
+from .transport import open_transport
+from tools.rov_params import (
     ROV_NUM_THRUSTERS,
     ROV_THROTTLE_MAX,
     ROV_THROTTLE_MIN,
     ROV_THROTTLE_STOP,
 )
 
-if str(_SIL_DIR) not in sys.path:
-    sys.path.insert(0, str(_SIL_DIR))
-import sil_protocol as P  # noqa: E402
-
 THROTTLE_MIN, THROTTLE_STOP, THROTTLE_MAX = ROV_THROTTLE_MIN, ROV_THROTTLE_STOP, ROV_THROTTLE_MAX
 ESTOP_FRAME = b"\xAA\x55\x01"
 
 
-def _decoder():
-    """Reuse the sniffer's decoder when python-can is importable; else raw hex."""
-    try:
-        from tools import can_sniffer
-
-        return can_sniffer.decode_msg
-    except (ImportError, SystemExit):
-        return None
-
-
 def cmd_sniff(t, seconds: float) -> int:
-    decode = _decoder()
+    from tools.can_sniffer import decode_frame
+
     end = time.monotonic() + seconds if seconds > 0 else None
     n = 0
     print("sniffing" + (f" for {seconds:g}s" if end else " (Ctrl+C to stop)"))
@@ -53,10 +34,7 @@ def cmd_sniff(t, seconds: float) -> int:
                 continue
             n += 1
             can_id, data = frame
-            if decode:
-                decode(types.SimpleNamespace(arbitration_id=can_id, data=data, timestamp=time.time()))
-            else:
-                print(f"[0x{can_id:03X}] {len(data):2d}B {data.hex(' ')}")
+            decode_frame(can_id, data, time.time())
     except KeyboardInterrupt:
         pass
     print(f"{n} frame(s) seen")
@@ -71,9 +49,9 @@ def cmd_estop(t) -> int:
 
 def cmd_pwm(t, values: List[int], hz: float, seconds: float) -> int:
     if len(values) == 1:
-        values = values * 8
-    if len(values) != 8:
-        print("error: give 1 value (all channels) or 8 values", file=sys.stderr)
+        values = values * ROV_NUM_THRUSTERS
+    if len(values) != ROV_NUM_THRUSTERS:
+        print(f"error: give 1 value (all channels) or {ROV_NUM_THRUSTERS} values", file=sys.stderr)
         return 2
     bad = [v for v in values if not THROTTLE_MIN <= v <= THROTTLE_MAX]
     if bad:
@@ -85,7 +63,7 @@ def cmd_pwm(t, values: List[int], hz: float, seconds: float) -> int:
     if not math.isfinite(seconds) or seconds < 0:
         print("error: --seconds must be finite and non-negative", file=sys.stderr)
         return 2
-    payload = struct.pack("<8h", *values)
+    payload = P.ThrusterCommand(throttle=values).pack()
     period = 1.0 / hz
     end = time.monotonic() + seconds
     sent = 0
@@ -98,7 +76,7 @@ def cmd_pwm(t, values: List[int], hz: float, seconds: float) -> int:
             if elapsed < period:
                 time.sleep(period - elapsed)
     finally:
-        t.send_message(P.CAN_ID_THRUSTER_CMD, struct.pack("<8h", *([THROTTLE_STOP] * 8)))
+        t.send_message(P.CAN_ID_THRUSTER_CMD, P.ThrusterCommand(throttle=[THROTTLE_STOP] * ROV_NUM_THRUSTERS).pack())
     print(f"sent {sent} thruster frame(s) {values}, then returned all channels to {THROTTLE_STOP}")
     return 0
 

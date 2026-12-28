@@ -7,42 +7,33 @@ Purdue ROV 2026-2027.
 
 import sys
 import time
-import math
-import struct
 import argparse
+from pathlib import Path
 
-try:
-    import can
-except ImportError:
-    print("python-can is not installed. Run 'pip install python-can'")
-    sys.exit(1)
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-CAN_ID_EMERGENCY_BREAK   = 0x001
-CAN_ID_EFUSE_FAULT_ALERT = 0x005
-CAN_ID_TIME_SYNC_MASTER  = 0x010
-CAN_ID_TIME_SYNC_REQ     = 0x011
-CAN_ID_TIME_SYNC_RESP    = 0x012
-CAN_ID_THRUSTER_CMD      = 0x100
-CAN_ID_SOLENOID_CMD      = 0x110
-CAN_ID_NAV_TELEMETRY     = 0x200
-CAN_ID_ENV_TELEMETRY     = 0x210
-CAN_ID_POWER_TELEMETRY   = 0x300
-CAN_ID_USB_HUB_TELEMETRY = 0x310
-
-# Bolt Performance Optimization:
-# Precompiling struct formats into struct.Struct objects eliminates the overhead
-# of format string parsing (or internal LRU cache lookups) on every function call.
-# This yields a small but measurable CPU reduction (5-10%) in high-frequency
-# (100Hz+) CAN telemetry processing loops.
-_STRUCT_TIME_SYNC_MASTER = struct.Struct("<QIB3x")
-_STRUCT_TIME_SYNC_REQ    = struct.Struct("<BBHIQ")
-_STRUCT_TIME_SYNC_RESP   = struct.Struct("<BBHIQQQ")
-_STRUCT_8h               = struct.Struct("<8h")
-_STRUCT_H                = struct.Struct("<H")
-_STRUCT_NAV_TS           = struct.Struct("<QffffffffB")
-_STRUCT_NAV_LEGACY       = struct.Struct("<ffffffffB")
-_STRUCT_ENV              = struct.Struct("<fffBHH")
-_STRUCT_POWER            = struct.Struct("<HHHHHHHHhH")
+from tools.rov_can.protocol import (
+    CAN_ID_EMERGENCY_BREAK,
+    CAN_ID_EFUSE_FAULT_ALERT,
+    CAN_ID_TIME_SYNC_MASTER,
+    CAN_ID_TIME_SYNC_REQ,
+    CAN_ID_TIME_SYNC_RESP,
+    CAN_ID_THRUSTER_CMD,
+    CAN_ID_SOLENOID_CMD,
+    CAN_ID_NAV_TELEMETRY,
+    CAN_ID_ENV_TELEMETRY,
+    CAN_ID_POWER_TELEMETRY,
+    CAN_ID_USB_HUB_TELEMETRY,
+    EnvTelemetry,
+    NavTelemetry,
+    PowerTelemetry,
+    SolenoidCommand,
+    ThrusterCommand,
+    TimeSyncMaster,
+    TimeSyncReq,
+    TimeSyncResp,
+)
 
 _last_sec = None
 _last_ts_str = ""
@@ -58,10 +49,13 @@ def _format_timestamp(timestamp: float) -> str:
     return _last_ts_str
 
 
-def decode_msg(msg: can.Message):
-    ts = _format_timestamp(msg.timestamp)
-    msg_id = msg.arbitration_id
-    data = msg.data
+def decode_msg(msg):
+    decode_frame(msg.arbitration_id, msg.data, msg.timestamp)
+
+
+def decode_frame(msg_id: int, data: bytes, timestamp: float) -> None:
+    """Decode SocketCAN and SIL frames without requiring a physical bus."""
+    ts = _format_timestamp(timestamp)
 
     if msg_id == CAN_ID_EMERGENCY_BREAK:
         if len(data) >= 2 and data[0] == 0xAA and data[1] == 0x55:
@@ -78,28 +72,28 @@ def decode_msg(msg: can.Message):
 
     elif msg_id == CAN_ID_TIME_SYNC_MASTER:
         if len(data) >= 16:
-            master_us, seq, flags = _STRUCT_TIME_SYNC_MASTER.unpack(data[:16])
-            print(f"[{ts}] [CAN 0x010] TimeSync Master -> MasterTime={master_us}us | Seq={seq} | Flags=0x{flags:02X}")
+            master = TimeSyncMaster.unpack(data)
+            print(f"[{ts}] [CAN 0x010] TimeSync Master -> MasterTime={master.master_time_us}us | Seq={master.sync_seq} | Flags=0x{master.flags:02X}")
         else:
             print(f"[{ts}] [CAN 0x010] WARNING: Malformed TimeSync Master packet (len={len(data)}, expected 16)")
 
     elif msg_id == CAN_ID_TIME_SYNC_REQ:
         if len(data) >= 16:
-            target, seq, _, flags, t1 = _STRUCT_TIME_SYNC_REQ.unpack(data[:16])
-            print(f"[{ts}] [CAN 0x011] TimeSync Req -> Target Node {target} | Seq={seq} | t1={t1}us")
+            req = TimeSyncReq.unpack(data)
+            print(f"[{ts}] [CAN 0x011] TimeSync Req -> Target Node {req.target_node_id} | Seq={req.seq} | t1={req.t1_us}us")
         else:
             print(f"[{ts}] [CAN 0x011] WARNING: Malformed TimeSync Req packet (len={len(data)}, expected 16)")
 
     elif msg_id == CAN_ID_TIME_SYNC_RESP:
         if len(data) >= 32:
-            resp_node, seq, _, status, t1, t2, t3 = _STRUCT_TIME_SYNC_RESP.unpack(data[:32])
-            print(f"[{ts}] [CAN 0x012] TimeSync Resp -> Node {resp_node} | Seq={seq} | t1={t1}us | t2={t2}us | t3={t3}us")
+            reply = TimeSyncResp.unpack(data)
+            print(f"[{ts}] [CAN 0x012] TimeSync Resp -> Node {reply.responder_node_id} | Seq={reply.seq} | t1={reply.t1_us}us | t2={reply.t2_us}us | t3={reply.t3_us}us")
         else:
             print(f"[{ts}] [CAN 0x012] WARNING: Malformed TimeSync Resp packet (len={len(data)}, expected 32)")
 
     elif msg_id == CAN_ID_THRUSTER_CMD:
         if len(data) == 16:
-            throttles = _STRUCT_8h.unpack(data[:16])
+            throttles = ThrusterCommand.unpack(data).throttle
             thr_str = " ".join(f"T{i+1}:{throttles[i]:+d}" for i in range(8))
             print(f"[{ts}] [CAN 0x100] Thruster Throttles -> {thr_str}")
         else:
@@ -107,43 +101,60 @@ def decode_msg(msg: can.Message):
 
     elif msg_id == CAN_ID_SOLENOID_CMD:
         if len(data) == 2:
-            mask = _STRUCT_H.unpack(data[:2])[0]
+            mask = SolenoidCommand.unpack(data).solenoid_mask
             active = [f"V{i+1}" for i in range(10) if (mask & (1 << i))]
             print(f"[{ts}] [CAN 0x110] Solenoids -> Active: {active if active else 'None'}")
         else:
             print(f"[{ts}] [CAN 0x110] WARNING: Malformed Solenoid CMD packet (len={len(data)}, expected 2)")
 
     elif msg_id == CAN_ID_NAV_TELEMETRY:
-        if len(data) in (41, 48):
-            ts_us, qw, qx, qy, qz, gx, gy, gz, depth, status = _STRUCT_NAV_TS.unpack(data[:41])
-            depth_status = data[41] if len(data) == 48 else 0
-            depth_text = "pending" if depth_status == 2 else "unavailable"
-            if depth_status in (0, 1) and math.isfinite(depth) and depth >= 0:
-                depth_text = f"{depth:5.2f}m"
-            print(f"[{ts}] [CAN 0x200] Nav [ts={ts_us}us]: Depth={depth_text} | Gyro=({gx:+.2f}, {gy:+.2f}, {gz:+.2f}) | Quat=({qw:.2f}, {qx:.2f}, {qy:.2f}, {qz:.2f}) | Cal={status}")
-        elif len(data) == 33:
-            qw, qx, qy, qz, gx, gy, gz, depth, status = _STRUCT_NAV_LEGACY.unpack(data[:33])
-            print(f"[{ts}] [CAN 0x200] Nav (Legacy 33B): Depth={depth:5.2f}m | Gyro=({gx:+.2f}, {gy:+.2f}, {gz:+.2f}) | Quat=({qw:.2f}, {qx:.2f}, {qy:.2f}, {qz:.2f}) | Cal={status}")
+        if len(data) in (33, 41, 48):
+            nav = NavTelemetry.unpack(data)
+            label = " (Legacy 33B)" if len(data) == 33 else f" [ts={nav.timestamp_us}us]"
+            depth = f"{nav.depth_meters:.2f}m" if nav.depth_available else nav.depth_label.lower()
+            print(
+                f"[{ts}] [CAN 0x200] Nav{label}: Depth={depth} | "
+                f"Gyro=({nav.gyro_x_rad_s:+.2f}, {nav.gyro_y_rad_s:+.2f}, {nav.gyro_z_rad_s:+.2f}) | "
+                f"Quat=({nav.q_w:.2f}, {nav.q_x:.2f}, {nav.q_y:.2f}, {nav.q_z:.2f}) | Cal={nav.imu_status}"
+            )
         else:
             print(f"[{ts}] [CAN 0x200] WARNING: Malformed Nav Telemetry packet (len={len(data)}, expected 48, 41 or 33)")
 
     elif msg_id == CAN_ID_ENV_TELEMETRY:
         if len(data) in (17, 20):
-            press, hum, temp, leak, rail_mv, rail_ma = _STRUCT_ENV.unpack(data[:17])
-            leak_str = "LEAK ALERT!" if leak != 0 else "OK"
-            print(f"[{ts}] [CAN 0x210] Env: P={press:6.1f}hPa | Hum={hum:4.1f}% | Temp={temp:4.1f}C | Rail={rail_mv/1000.0:4.2f}V @ {rail_ma}mA | Status={leak_str}")
+            env = EnvTelemetry.unpack(data)
+            leak_str = "LEAK ALERT!" if env.leak_flags else "OK"
+            print(
+                f"[{ts}] [CAN 0x210] Env: P={env.pressure_hpa:6.1f}hPa | Hum={env.humidity_pct:4.1f}% | "
+                f"Temp={env.temperature_c:4.1f}C | Rail={env.rail_voltage_mv/1000.0:4.2f}V "
+                f"@ {env.rail_current_ma}mA | Status={leak_str}"
+            )
         else:
             print(f"[{ts}] [CAN 0x210] WARNING: Malformed Env Telemetry packet (len={len(data)}, expected 20 or 17)")
 
     elif msg_id == CAN_ID_POWER_TELEMETRY:
         if len(data) == 20:
-            v_tether, i_tether, v5, i5, b1, b2, b3, b4, temp, status = _STRUCT_POWER.unpack(data[:20])
-            print(f"[{ts}] [CAN 0x300] Power: Tether={v_tether/1000.0:4.1f}V @ {i_tether/1000.0:4.1f}A | 5V Rail={v5/1000.0:4.2f}V | Bricks=[{b1}mA, {b2}mA, {b3}mA, {b4}mA] | Temp={temp/10.0:.1f}C")
+            power = PowerTelemetry.unpack(data)
+            bricks = ", ".join(f"{current}mA" for current in power.v12_current_ma)
+            print(
+                f"[{ts}] [CAN 0x300] Power: Tether={power.tether_voltage_mv/1000.0:4.1f}V "
+                f"@ {power.tether_current_ma/1000.0:4.1f}A | 5V Rail={power.v5_voltage_mv/1000.0:4.2f}V | "
+                f"Bricks=[{bricks}] | Temp={power.pcb_temp_c_tenths/10.0:.1f}C | Flags=0x{power.status_flags:04X}"
+            )
         else:
             print(f"[{ts}] [CAN 0x300] WARNING: Malformed Power Telemetry packet (len={len(data)}, expected 20)")
 
+    else:
+        print(f"[{ts}] [CAN 0x{msg_id:03X}] {len(data)}B {data.hex(' ')}")
+
 
 def main() -> int:
+    try:
+        import can
+    except ImportError:
+        print("Install python-can to listen on SocketCAN.", file=sys.stderr)
+        return 1
+
     parser = argparse.ArgumentParser(description="Purdue ROV CAN FD Telemetry Sniffer")
     parser.add_argument("--interface", default="can0", help="CAN interface (default: can0 or vcan0)")
     args = parser.parse_args()

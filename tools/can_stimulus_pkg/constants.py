@@ -23,7 +23,7 @@ from tools.rov_params import (  # noqa: E402
     ROV_PWM_STOP_US,
 )
 
-from sil_protocol import (
+from tools.rov_can.protocol import (
     CAN_ID_EFUSE_FAULT_ALERT,
     CAN_ID_EMERGENCY_BREAK,
     CAN_ID_ENV_TELEMETRY,

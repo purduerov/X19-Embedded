@@ -23,7 +23,7 @@ for _path in (SIL_STIMULUS_DIR, SIL_BRIDGE_DIR, SIL_DASHBOARD_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from sil_protocol import CAN_ID_SIL_OUTPUT_STATUS, pack_sil_can_frame
+from tools.rov_can.protocol import CAN_ID_SIL_OUTPUT_STATUS, pack_sil_can_frame
 from sil_test_support import (
     SERVER_SHUTDOWN_TIMEOUT_S,
     SERVER_START_TIMEOUT_S,

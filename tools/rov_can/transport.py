@@ -10,11 +10,9 @@ import socket
 import sys
 import time
 from abc import ABC, abstractmethod
-from pathlib import Path
 from typing import Optional, Tuple
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_SIL_DIR = _REPO_ROOT / "tests" / "sil_companion_bridge"
+from . import protocol
 
 MAX_FD_PAYLOAD = 64
 DEFAULT_SIL_PORT = 8765
@@ -102,12 +100,6 @@ class SilTcpTransport(CanTransport):
     """TCP link to the host SIL bridge (sil_bridge_server)."""
 
     def __init__(self, host: str = "127.0.0.1", port: int = DEFAULT_SIL_PORT, connect_timeout_s: float = 2.0) -> None:
-        if str(_SIL_DIR) not in sys.path:
-            sys.path.insert(0, str(_SIL_DIR))
-        import sil_protocol
-
-        self._proto = sil_protocol
-        self._size = sil_protocol.SIL_PACKET_SIZE
         self._buf = bytearray()
         try:
             self._sock = socket.create_connection((host, port), timeout=connect_timeout_s)
@@ -116,19 +108,19 @@ class SilTcpTransport(CanTransport):
 
     def send_message(self, can_id: int, payload: bytes) -> None:
         payload = _check(can_id, payload)
-        self._sock.sendall(self._proto.pack_sil_can_frame(can_id, payload))
+        self._sock.sendall(protocol.pack_sil_can_frame(can_id, payload))
 
     def receive_message(self, timeout_s: float = 1.0) -> Optional[Frame]:
         deadline = time.monotonic() + max(0.0, timeout_s)
         while True:
             self._sock.settimeout(max(0.0, deadline - time.monotonic()))
             try:
-                chunk = self._sock.recv(self._size - len(self._buf))
+                chunk = self._sock.recv(protocol.SIL_PACKET_SIZE - len(self._buf))
             except (socket.timeout, BlockingIOError):
                 return None
             if not chunk:
                 raise ConnectionError("SIL bridge closed the connection")
-            frames = self._proto.read_sil_frames(self._buf, chunk)
+            frames = protocol.read_sil_frames(self._buf, chunk)
             if frames:
                 return frames[0]
             if time.monotonic() >= deadline:

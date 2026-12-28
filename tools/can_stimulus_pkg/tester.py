@@ -20,7 +20,7 @@ for _path in (SIL_STIMULUS_DIR, SIL_BRIDGE_DIR, SIL_DASHBOARD_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from sil_protocol import (
+from tools.rov_can.protocol import (
     CAN_ID_EMERGENCY_BREAK,
     CAN_ID_ENV_TELEMETRY,
     CAN_ID_NAV_TELEMETRY,

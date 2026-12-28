@@ -2,18 +2,9 @@
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from typing import List, NamedTuple, Sequence, Tuple
 
-# Path setup to ensure sil_protocol is reachable
-TOOLS_DIR = Path(__file__).resolve().parent.parent
-REPO_ROOT = TOOLS_DIR.parent
-SIL_BRIDGE_DIR = REPO_ROOT / "tests" / "sil_companion_bridge"
-if str(SIL_BRIDGE_DIR) not in sys.path:
-    sys.path.insert(0, str(SIL_BRIDGE_DIR))
-
-from sil_protocol import unpack_sil_output_status
+from tools.rov_can.protocol import unpack_sil_output_status
 
 from .constants import SOLENOID_VALVES
 
