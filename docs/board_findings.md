@@ -1,5 +1,10 @@
 # Hardware Reality Check — 2026-09-28
 
+> **Updated 2026-12-28.** Treat the four 12 V outputs as potentially live.
+> See the [Power Slab wiring review](#x19-power-slab-board-node-3).
+> For Node 2 use the [newer control-board map](node2_control_board_pinout.md).
+> The September findings below refer to the earlier schematic revision.
+
 Audit of the three KiCad boards in `KiCad/Boards/` against the pin assignments
 the firmware assumes. This document exists because the answer is not what the
 issue tracker implies, and because getting it wrong produces firmware that
@@ -7,7 +12,7 @@ compiles, passes its tests, and drives nothing.
 
 ## Summary
 
-**No board in this project has a layout.** All three `.kicad_pcb` files are
+**At the time of the September review, no board had a layout.** All three `.kicad_pcb` files are
 empty stubs with zero footprints placed. Every board is schematic-only.
 
 The pin assignments that firmware and the `target_bsp_*` acceptance tests rely
@@ -28,7 +33,7 @@ All three boards use an **STM32C542CCT6** (Cortex-M33, 144 MHz, LQFP-48, dual FD
 
 Relevant to the fake header: this part has **no PC0–PC12 pins** and **no
 PF0/PF1**. `PC13` is its only PC pin. Therefore `GPIOC PIN_10`, which the
-`target_bsp_node1` and `target_bsp_node2` contracts require, refers to a pin
+legacy Node 1 test uses, refers to a pin
 that cannot be bonded out. No amount of firmware work can satisfy it on real
 silicon.
 
@@ -49,7 +54,9 @@ silicon.
 - `.kicad_pcb` holds 6 footprints: 3 mounting holes, 2 Molex, 1 Pi header. No
   MCU placed.
 
-### X19-Control-Board (Node 2)
+### X19-Control-Board (Node 2, September revision)
+
+See the [revised control board pinout](node2_control_board_pinout.md) before using these historical findings.
 
 > **Updated (KiCad commit `22fabc2`):** The Control Board was revised and fabricated; see [node2_control_board_pinout.md](node2_control_board_pinout.md) for the current 48-pin `STM32C542CCT6` (`U2`) pin map, peripheral summary, and hardware verification checklist (superseding the 2026-09-28 schematic-only notes below).
 
@@ -82,63 +89,52 @@ silicon.
   - **I2C1 on PB6 (SCL) / PB7 (SDA)** — correct for this part.
   - **FDCAN1 on PA11 (RX) / PA12 (TX)** — correct for this part.
   - SWD on PA13 / PA14 — correct.
-- **No brick-enable net exists.** The four Murata E48SC12030 converters have
-  their `ON/OFF` pin hard-tied to `VIN(-)`. As drawn, all four 12 V converters
-  are permanently held off and are not under MCU control.
-- **No LM74700 exists in the design.** The ideal-diode part referenced by the
-  node 3 BSP contract is absent; the closest part is a PKU5511 current-sense
-  amplifier.
-- `.kicad_pcb` has zero footprints.
 
-## Consequences for the BSP
+#### Power and telemetry review, 2026-12-28
 
-The `target_bsp_node1/2/3` contract tests are useful and worth keeping. They
-specify real behaviour precisely: active-LOW leak probes with an
-invalid-index fail-safe, deasserted-at-boot emergency cutoff, PWM neutral at
-1500 us, brake trip clearing all PWM and solenoids, and a `can_init()` call from
-every `bsp_init()`.
+Checked a KiCad 10 XML netlist exported from the Power Slab project
+(`power.kicad_sch` at `2c4c000`). These are schematic findings.
+No voltages, timing or fitted parts were verified on a live board.
 
-What they validate is **BSP logic**, because `tests/hardware/fakes/main.h`
-supplies the pins. Making them pass means writing code that calls the HAL in
-the right order. It cannot mean the code drives real hardware, because the pins
-it drives do not exist on the boards.
+**Treat the 12 V outputs as potentially live whenever the input is powered.**
+PS1 through PS4 tie pin 2 (ON/OFF) to pin 3 (VIN negative). The N option on
+[Delta E48SC12030NRFH](https://www.mouser.com/datasheet/2/632/DS_E48SC12030-3106325.pdf)
+selects negative logic, so a low primary enable requests ON. The MCU has
+no independent enable nets. A software fault latch cannot prove isolation
+or control inrush. The board also lacks the LM74700 status signal.
+See [issue 326](https://github.com/purduerov/X19-Embedded/issues/326).
 
-This is the recurring failure pattern in this repo: correct-looking code, green
-tests, absent behaviour. Making these contracts green would hide the real
-blocker rather than fix it.
+| Part | Netlist evidence | Consequence |
+|---|---|---|
+| PS1–PS4, Delta | ADDR1 is grounded on all four. ADDR0 goes to ground directly or through 10, 22 and 33 kΩ respectively. | The [module address formula and exclusions](https://www.mouser.com/datasheet/2/632/DS_E48SC12030-3106325.pdf) use two octal digits. The proposed 0x40 through 0x43 exceed that range. Review the straps and reserved addresses before assigning a device map. |
+| U1, Flex | Only power, control and trim pins exist on the [PKU5511ESI](https://www.mouser.com/datasheet/2/138/FPM_TechSpec_PKU5500E_RevH_2023_06_07_124416_avtf-3104536.pdf). | The logic converter has no PMBus interface. There is no voltage or current reading at 0x44. |
+| U3, TI | The [INA237](https://www.ti.com/lit/ds/symlink/ina237.pdf) has A0 and A1 grounded (0x40). VBUS connects to +48 V and R6 is a 1 mΩ input shunt. | This measures the tether. Feeding that voltage to the logic stability check would accept an unmeasured 5.2 V rail. A separate logic monitor is needed. |
+| U4, TI | [TMP1075N](https://www.ti.com/lit/ds/symlink/tmp1075.pdf) has A0 grounded (0x48). | Read board temperature independently of the converter temperatures. |
 
-## What is actually unblocked
+The [address review](https://github.com/purduerov/X19-Embedded/issues/327)
+is open pending a corrected board map. On the Delta modules `VOUT_MODE`
+uses a one-byte reply and a LINEAR16 exponent of −12. Telemetry and
+`STATUS_WORD` use low-byte-first words. A simulated transaction cannot
+verify a physical address.
 
-Very little firmware work depends on pin assignment:
+## Firmware verification
 
-- **Calling `can_init()` from every `bsp_init()`.** All three contracts require
-  it and nodes 1 and 3 do not call it. FDCAN1 is correctly routed on the Power
-  Slab, so this is real.
-- **Startup ordering** — `HAL_Init` → `SystemClock_Config` → `MX_GPIO_Init` →
-  `MX_FDCAN1_Init` → `MX_I2C1_Init` → `app_main`, plus `MX_TIM1_Init` /
-  `MX_TIM8_Init` for node 2. This is pin-independent and already enforced by
-  `check_node2_startup.cmake` and `test_target_startup.c`.
+The applications own CAN initialization. Startup checks cover call ordering.
+Separate G474 and C542 tests compile the platform output code against fake
+HALs. The G474 drives PWM on TIM1/TIM8. The C542 uses DShot on TIM1/TIM2
+and drives ten solenoid outputs. Its independent hardware cutoff is unverified.
 
-Everything else is downstream of hardware that does not yet exist.
+The Node 1 and 3 test pins are hypothetical. Their hardware contracts stay
+open until real pin assignments and generated board support exist.
 
-## Real critical path
+## Remaining board work
 
-Ordered by what unblocks the most downstream work:
-
-1. Decide the solenoid strategy on the Control Board. It is drawn for
-   bit-banged GPIO, and `GATE10` on `VCAP` will damage the part. Fix this
-   before layout.
-2. Route the Power Slab bricks' `ON/OFF` to the MCU. They are hard-tied off.
-3. Fix `GATE10` off `VCAP` and `PWM_B1` off `PH2-BOOT0` on the Control Board.
-4. Uncross Control Board CAN; tie the transceiver `STB` low; land `VSS` pin 23
-   and the `VREF` pins.
-5. Decide whether the Pi Shield gets leak probes and an emergency cutoff at
-   all, and route them. Fix `SWCLK` off `VSS_2` and `GPIO_ALERT` off `VREF+`.
-6. Produce layouts for all three boards.
-7. Only then: generate CubeMX projects from real netlists, replace
-   `fakes/main.h` with genuine generated headers, and re-point the contracts at
-   them.
-8. Only then: bench-verify with a scope.
+1. Resolve independent hardware cutoff for both Node 2 timer banks.
+2. Verify converter polarity, isolation, startup state and independent shutdown
+   on the Power Slab. Resolve converter addressing and logic-rail sensing.
+3. Route and verify the Pi Shield probes, cutoff and debug pins.
+4. Verify each board revision against the routed PCB and generated pin map.
+   Confirm all outputs on an isolated bench before vehicle use.
 
 ## How to keep the contracts honest
 
@@ -153,8 +149,7 @@ Ordered by what unblocks the most downstream work:
 
 ## Method and confidence
 
-Netlists were derived by hand from the KiCad S-expression text, since no
-`.net` or netlist export exists anywhere in the workspace. Connectivity is by
+The original September netlists were derived by hand from the KiCad S-expression text, before the December Power Slab export. Connectivity is by
 `(global_label ...)`; both designs are hierarchical with no sheet pins, so
 sheet structure does not affect net names.
 

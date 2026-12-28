@@ -5,6 +5,13 @@ failures. It does not claim that the custom STM32C542 node images are ready to
 flash. The following target-only gaps remain intentionally unresolved because
 the required generated hardware integration is not present in this checkout.
 
+## Power Slab electrical limits
+
+**Treat the 12 V rails as potentially live on power-up.** The primary enables
+are strapped active. The board has no independent MCU cutoff and no logic
+rail monitor. Its INA237 measures the 48 V tether. See the
+[Power Slab wiring and datasheet review](board_findings.md#x19-power-slab-board-node-3).
+
 ## Missing generated startup and board configuration
 
 `nodes/node1_pi_shield/Core/Src/main.c` and
@@ -56,9 +63,9 @@ validate arguments only. On target, each driver still needs a board
 `bsp_i2c_bus()` implementation and, for INA237, a configured I2C peripheral.
 The SIL MS5837 model answers commands with raw PROM/ADC data. PMBus
 supplies simulated command words and the production converter driver decodes
-them. The physical bus still needs board wiring and validation. The software
-map assigns 12 V converters to 0x40 through 0x43 and the 5.2 V logic rail to
-0x44. Confirm those addresses on the slab. The BMI270/LSM6DSOXTR (SPI) and
+them. The physical bus still needs board wiring and validation. The old five-address
+map conflicts with the module specifications. Keep simulation addresses
+out of hardware configurations. The BMI270/LSM6DSOXTR (SPI) and
 standalone TPS25990 drivers still rely on synthetic readings in host tests.
 
 ## HIL watchdog observation

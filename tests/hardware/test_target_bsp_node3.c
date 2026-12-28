@@ -18,14 +18,9 @@ int main(void) {
     bsp_init();
 
     CHECK(fake_hal_can_init_count() == 0U, "The application owns CAN initialization");
-    /*
-     * Node 3 sources the logic voltage and PCB temperature from INA237 and
-     * TMP1075. Both drivers now read the injected I2C bus, but node 3's BSP has
-     * no bus (no MX_I2C*_Init and no C542 HAL in this checkout), so it still
-     * returns nominal constants and these two checks stay red. When node 3's
-     * bus lands, stage the two readings through the I2C register file.
-     */
-    CHECK(bsp_get_logic_voltage_mv() == 5070U, "Logic voltage must come from INA237 data, not a nominal constant");
+    /* U3 is on the 48 V input. Only an independent source can qualify
+     * the 5.2 V rail. This board currently returns zero for unavailable. */
+    CHECK(bsp_get_logic_voltage_mv() == 5070U, "Missing independent logic-rail monitor for a 5070 mV test input");
     CHECK(fabsf(bsp_get_pcb_temperature_c() - 37.5f) < 0.1f,
           "PCB temperature must come from TMP1075 data, not a nominal constant");
     CHECK(fake_hal_gpio_was_configured(GPIOB, BRICK1_EN_Pin, GPIO_MODE_OUTPUT_PP, GPIO_NOPULL),
@@ -36,12 +31,12 @@ int main(void) {
     const uint16_t brick_pins[4] = {BRICK1_EN_Pin, BRICK2_EN_Pin, BRICK3_EN_Pin, BRICK4_EN_Pin};
     for (uint8_t brick = 0; brick < 4U; brick++) {
         bsp_power_brick_enable(brick);
-        CHECK(fake_hal_get_output(GPIOB, brick_pins[brick]) == GPIO_PIN_SET,
+        CHECK(fake_hal_get_output(GPIOB, brick_pins[brick]) == BRICK_EN_ACTIVE_STATE,
               "Each converter enable command must reach its mapped GPIO");
     }
     bsp_power_brick_disable_all();
     for (uint8_t brick = 0; brick < 4U; brick++) {
-        CHECK(fake_hal_get_output(GPIOB, brick_pins[brick]) == GPIO_PIN_RESET,
+        CHECK(fake_hal_get_output(GPIOB, brick_pins[brick]) != BRICK_EN_ACTIVE_STATE,
               "Global converter shutdown must de-energize every enable pin");
     }
 

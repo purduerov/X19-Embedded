@@ -26,7 +26,7 @@ void bsp_power_brick_enable(uint8_t brick_idx);
 void bsp_power_brick_disable_all(void);
 
 /**
- * @brief Get 5.2V logic rail voltage in millivolts (measured via INA237).
+ * @brief Read the 5.2 V logic rail in millivolts. Return zero if unavailable.
  * @return Voltage in millivolts.
  */
 uint32_t bsp_get_logic_voltage_mv(void);

@@ -66,11 +66,10 @@
 >   own note reads "<-Tie to Ground").
 > - **Control Board: `VSS` pin 23 is completely unconnected**, and `VREF+` /
 >   `VREF-` are unconnected.
-> - **Power Slab: the four Murata E48SC12030 bricks have their `ON/OFF` pin
->   hard-tied to `VIN(-)`.** They are not routed to the MCU, so as drawn all four
->   12 V converters are permanently held off. There is no brick-enable net.
-> - **Power Slab: no LM74700 exists in the design.** Issue #86's diode is not on
->   the board; the closest part is a PKU5511 current-sense amplifier.
+> - **Treat all four Power Slab outputs as potentially live.** The specified
+>   Delta N variant uses active-low enable and the inputs are tied to VIN(−).
+>   The MCU has no independent enable pins or LM74700 status input. See the
+>   [updated netlist and converter review](board_findings.md#x19-power-slab-board-node-3).
 > - **Pi Shield: `SWCLK` is wired to `VSS_2` (pin 35)**, a ground pin, and
 >   `GPIO_ALERT` is wired to `VREF+` (pin 9). `PA14`, the real SWCLK pin, has no
 >   wire.

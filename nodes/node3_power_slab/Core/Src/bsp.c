@@ -4,8 +4,8 @@
  * @author Purdue ROV Embedded Team
  *
  * Implements low-level hardware routines for Node 3:
- * - 4x DC-DC converter brick GPIO enable control (PB0, PB1, PB2, PB4)
- * - 5.2V logic rail monitoring via INA237
+ * - Converter control only when a verified enable interface is present
+ * - Logic rail monitoring remains unavailable on the current schematic
  * - TI LM74700-Q1 ideal diode status check
  * - TMP1075 PCB temperature reading
  * - System timers & diagnostic LED
@@ -65,26 +65,21 @@ void led_set(bool state) {
 }
 
 void bsp_power_brick_enable(uint8_t brick_idx) {
-    /*
-     * VCB4812 DC-DC converter enable pins:
-     * Brick 0 -> PB0
-     * Brick 1 -> PB1
-     * Brick 2 -> PB2
-     * Brick 3 -> PB4
-     */
+    /* The current slab has no MCU enable wires. A future isolated control
+     * interface must specify its MCU-side active level explicitly. */
 #if defined(BRICK1_EN_GPIO_Port) && defined(BRICK1_EN_Pin)
     switch (brick_idx) {
     case 0:
-        HAL_GPIO_WritePin(BRICK1_EN_GPIO_Port, BRICK1_EN_Pin, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(BRICK1_EN_GPIO_Port, BRICK1_EN_Pin, BRICK_EN_ACTIVE_STATE);
         break;
     case 1:
-        HAL_GPIO_WritePin(BRICK2_EN_GPIO_Port, BRICK2_EN_Pin, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(BRICK2_EN_GPIO_Port, BRICK2_EN_Pin, BRICK_EN_ACTIVE_STATE);
         break;
     case 2:
-        HAL_GPIO_WritePin(BRICK3_EN_GPIO_Port, BRICK3_EN_Pin, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(BRICK3_EN_GPIO_Port, BRICK3_EN_Pin, BRICK_EN_ACTIVE_STATE);
         break;
     case 3:
-        HAL_GPIO_WritePin(BRICK4_EN_GPIO_Port, BRICK4_EN_Pin, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(BRICK4_EN_GPIO_Port, BRICK4_EN_Pin, BRICK_EN_ACTIVE_STATE);
         break;
     default:
         break;
@@ -96,15 +91,16 @@ void bsp_power_brick_enable(uint8_t brick_idx) {
 
 void bsp_power_brick_disable_all(void) {
 #if defined(BRICK1_EN_GPIO_Port) && defined(BRICK1_EN_Pin)
-    HAL_GPIO_WritePin(BRICK1_EN_GPIO_Port, BRICK1_EN_Pin, GPIO_PIN_RESET);
-    HAL_GPIO_WritePin(BRICK2_EN_GPIO_Port, BRICK2_EN_Pin, GPIO_PIN_RESET);
-    HAL_GPIO_WritePin(BRICK3_EN_GPIO_Port, BRICK3_EN_Pin, GPIO_PIN_RESET);
-    HAL_GPIO_WritePin(BRICK4_EN_GPIO_Port, BRICK4_EN_Pin, GPIO_PIN_RESET);
+    const uint32_t inactive = BRICK_EN_ACTIVE_STATE == GPIO_PIN_SET ? GPIO_PIN_RESET : GPIO_PIN_SET;
+    HAL_GPIO_WritePin(BRICK1_EN_GPIO_Port, BRICK1_EN_Pin, inactive);
+    HAL_GPIO_WritePin(BRICK2_EN_GPIO_Port, BRICK2_EN_Pin, inactive);
+    HAL_GPIO_WritePin(BRICK3_EN_GPIO_Port, BRICK3_EN_Pin, inactive);
+    HAL_GPIO_WritePin(BRICK4_EN_GPIO_Port, BRICK4_EN_Pin, inactive);
 #endif
 }
 
 uint32_t bsp_get_logic_voltage_mv(void) {
-    /* Fail closed until INA237 hardware driver is wired on target */
+    /* U3 measures the tether. No 5.2 V monitor is routed. */
     return 0U;
 }
 

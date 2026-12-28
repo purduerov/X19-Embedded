@@ -21,9 +21,9 @@
  *     This pin cannot physically be bonded out.
  *   - The Pi Shield has no leak-probe net and no emergency-cutoff net at all.
  *     PA4 and PA5 are unconnected on that board.
- *   - The Power Slab has no brick-enable net. Its four Murata E48SC12030
- *     converters have `ON/OFF` hard-tied to `VIN(-)`, so as drawn they are all
- *     held off. It also contains no LM74700.
+ *   - The Power Slab has no brick-enable net. Its four Delta E48SC12030NRFH
+ *     converters tie active-low ON/OFF to VIN(-). Treat their outputs as
+ *     potentially live. There is no LM74700. See docs/board_findings.md.
  *   - `LED_STATUS` and `LED_HEARTBEAT` are both defined on `GPIOC PIN_13`, so
  *     they collide with each other. No board has a GPIO LED at all; the three
  *     Control Board LEDs are rail indicators.
@@ -110,6 +110,8 @@ extern TIM_HandleTypeDef fake_htim8;
 #define LED_HEARTBEAT_GPIO_Port    GPIOC
 #define LED_HEARTBEAT_Pin          PIN_13
 
+/* Hypothetical isolated control interface, independent of module polarity. */
+#define BRICK_EN_ACTIVE_STATE  GPIO_PIN_SET
 #define BRICK1_EN_GPIO_Port    GPIOB
 #define BRICK1_EN_Pin          PIN_0
 #define BRICK2_EN_GPIO_Port    GPIOB
