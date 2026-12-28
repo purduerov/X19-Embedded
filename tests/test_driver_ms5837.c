@@ -26,6 +26,7 @@ void test_ms5837_driver(void) {
     mock_sensors_reset();
     mock_sensors_set_ms5837(1013.25f, 18.0f);
     assert(ms5837_init(&dev) == ROV_OK);
+    assert(dev.initialized && !dev.is_model_02ba && dev.cal_coeffs[1] != 0U);
     assert(ms5837_read_pressure_depth(&dev, 0.0f) == ROV_ERR_INVALID_ARG);
     assert(ms5837_read_pressure_depth(&dev, -10.0f) == ROV_ERR_INVALID_ARG);
     assert(ms5837_read_pressure_depth(&dev, NAN) == ROV_ERR_INVALID_ARG);
@@ -51,6 +52,23 @@ void test_ms5837_driver(void) {
     mock_bsp_advance_time_ms(20);
     assert(ms5837_read_pressure_depth(&dev, 1000.0f) == ROV_OK);
     assert(dev.depth_meters > 9.99f && dev.depth_meters < 10.01f);
+
+    assert(dev.raw_pressure != 0U && dev.raw_temperature != 0U);
+    assert(fabsf(dev.temperature_c - 15.0f) < 0.02f);
+
+    /* Exercise a failed ADC transaction, then a full sync conversion. */
+    assert(ms5837_read_pressure_depth(&dev, 1000.0f) == ROV_BUSY);
+    mock_bsp_advance_time_ms(19U);
+    assert(ms5837_read_pressure_depth(&dev, 1000.0f) == ROV_BUSY);
+    mock_bsp_advance_time_ms(1U);
+    mock_bsp_i2c_set_fault(ROV_ERROR);
+    assert(ms5837_read_pressure_depth(&dev, 1000.0f) == ROV_ERROR);
+    assert(dev.state == MS5837_STATE_IDLE);
+    mock_bsp_i2c_set_fault(ROV_OK);
+    mock_sensors_set_ms5837(1100.0f, 30.0f);
+    assert(ms5837_read_sync(&dev, 1000.0f) == ROV_OK);
+    assert(fabsf(dev.temperature_c - 30.0f) < 0.02f);
+    assert(fabsf(dev.pressure_mbar - 1100.0f) < 0.11f);
 
     printf("[PASS] test_ms5837_driver\n");
 }

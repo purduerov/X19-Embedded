@@ -22,12 +22,6 @@
 #define MS5837_ATMOSPHERIC_MBAR 1013.25f
 #define MS5837_GRAVITY_M_S2     9.80665f
 
-__attribute__((weak)) bool mock_sensors_get_ms5837(float *pressure_mbar, float *temp_c) {
-    (void)pressure_mbar;
-    (void)temp_c;
-    return false;
-}
-
 static bool ms5837_write_command(uint8_t command) {
     return bsp_i2c_write(MS5837_I2C_ADDR, &command, 1U);
 }
@@ -200,14 +194,6 @@ rov_status_t ms5837_init(ms5837_dev_t *dev) {
     dev->cached_fluid_density = -1.0f;
     dev->state = MS5837_STATE_IDLE;
 
-    float mock_pressure;
-    float mock_temperature;
-
-    if (mock_sensors_get_ms5837(&mock_pressure, &mock_temperature)) {
-        dev->initialized = true;
-        return ROV_OK;
-    }
-
     if (!ms5837_write_command(MS5837_CMD_RESET)) {
         return ROV_ERROR;
     }
@@ -253,33 +239,6 @@ rov_status_t ms5837_init(ms5837_dev_t *dev) {
 rov_status_t ms5837_read_pressure_depth(ms5837_dev_t *dev, float fluid_density_kg_m3) {
     if (!dev || !isfinite(fluid_density_kg_m3) || fluid_density_kg_m3 <= 0.0f) {
         return ROV_ERR_INVALID_ARG;
-    }
-
-    if (mock_sensors_get_ms5837(&dev->pressure_mbar, &dev->temperature_c)) {
-        uint32_t now = time_get_ms();
-        switch (dev->state) {
-        case MS5837_STATE_IDLE:
-            dev->conversion_start_ms = now;
-            dev->state = MS5837_STATE_WAIT_D1;
-            return ROV_BUSY;
-        case MS5837_STATE_WAIT_D1:
-            if ((uint32_t)(now - dev->conversion_start_ms) < MS5837_CONVERSION_TIME_MS) {
-                return ROV_BUSY;
-            }
-            dev->conversion_start_ms = now;
-            dev->state = MS5837_STATE_WAIT_D2;
-            return ROV_BUSY;
-        case MS5837_STATE_WAIT_D2:
-            if ((uint32_t)(now - dev->conversion_start_ms) < MS5837_CONVERSION_TIME_MS) {
-                return ROV_BUSY;
-            }
-            ms5837_calculate_depth(dev, fluid_density_kg_m3);
-            dev->state = MS5837_STATE_IDLE;
-            return ROV_OK;
-        default:
-            dev->state = MS5837_STATE_IDLE;
-            return ROV_ERROR;
-        }
     }
 
     if (!dev->initialized) {
@@ -342,11 +301,6 @@ rov_status_t ms5837_read_pressure_depth(ms5837_dev_t *dev, float fluid_density_k
 rov_status_t ms5837_read_sync(ms5837_dev_t *dev, float fluid_density_kg_m3) {
     if (!dev || !isfinite(fluid_density_kg_m3) || fluid_density_kg_m3 <= 0.0f) {
         return ROV_ERR_INVALID_ARG;
-    }
-
-    if (mock_sensors_get_ms5837(&dev->pressure_mbar, &dev->temperature_c)) {
-        ms5837_calculate_depth(dev, fluid_density_kg_m3);
-        return ROV_OK;
     }
 
     if (!dev->initialized) {

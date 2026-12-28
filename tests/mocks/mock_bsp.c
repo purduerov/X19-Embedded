@@ -472,22 +472,12 @@ const rov_i2c_bus_t *bsp_i2c_bus(void) {
 }
 
 bool bsp_i2c_write(uint8_t addr, const uint8_t *data, uint16_t len) {
-    (void)addr;
-    (void)data;
-    (void)len;
-    return true;
+    return g_mock_i2c_fault == ROV_OK && addr == 0x76U && data != NULL && len == 1U &&
+           mock_ms5837_command(data[0], time_get_ms());
 }
 
 bool bsp_i2c_read(uint8_t addr, uint8_t *data, uint16_t len) {
-    (void)addr;
-    if (!data || len == 0U) {
-        return false;
-    }
-
-    for (uint16_t i = 0; i < len; i++) {
-        data[i] = 0U;
-    }
-    return true;
+    return g_mock_i2c_fault == ROV_OK && addr == 0x76U && mock_ms5837_read(data, len, time_get_ms());
 }
 
 bool bsp_i2c_probe(uint8_t addr) {

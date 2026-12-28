@@ -45,8 +45,12 @@ register file, and no driver carries a value hook. INA226 validates its
 manufacturer and die ID; TMP1075N and INA237 have no usable ID register and
 validate arguments only. On target, each driver still needs a board
 `bsp_i2c_bus()` implementation and, for INA237, a configured I2C peripheral.
-The BMI270/LSM6DSOXTR (SPI), MS5837 (command-addressed), and PMBus paths remain
-on their existing hooks and are out of scope here.
+The SIL MS5837 model answers commands with raw PROM/ADC data. PMBus
+supplies simulated command words and the production converter driver decodes
+them. The physical bus still needs board wiring and validation. The software
+map assigns 12 V converters to 0x40 through 0x43 and the 5.2 V logic rail to
+0x44. Confirm those addresses on the slab. The BMI270/LSM6DSOXTR (SPI) and
+standalone TPS25990 drivers still rely on synthetic readings in host tests.
 
 ## HIL watchdog observation
 

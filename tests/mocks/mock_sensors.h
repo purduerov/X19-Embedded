@@ -31,6 +31,8 @@ void mock_sensors_reset(void);
 void mock_sensors_set_ms5837(float pressure_mbar, float temp_c);
 void mock_sensors_set_ms5837_valid(bool valid);
 bool mock_sensors_get_ms5837(float *pressure_mbar, float *temp_c);
+bool mock_ms5837_command(uint8_t command, uint32_t now_ms);
+bool mock_ms5837_read(uint8_t *data, uint16_t len, uint32_t now_ms);
 
 /**
  * @brief Inject LSM6DSOXTR / BMI270 6-axis IMU quaternion, gyro rates, and status.
