@@ -227,19 +227,36 @@ class CanPacketRecord:
     decoded_summary: str
 
 
-def stream_age_label(client: "SilDashboardClient", can_id: int) -> str:
-    """Return packet age for a compact stream freshness indicator."""
+def _stream_age(client: "SilDashboardClient", can_id: int) -> Optional[float]:
     received_at = client.last_rx_monotonic.get(can_id)
-    if received_at is None:
-        return "waiting"
-    age = max(0.0, time.monotonic() - received_at)
-    threshold = {
+    return None if received_at is None else max(0.0, time.monotonic() - received_at)
+
+
+def _stale_after(can_id: int) -> float:
+    return {
         CAN_ID_NAV_TELEMETRY: 0.5,
         CAN_ID_ENV_TELEMETRY: 2.5,
         CAN_ID_POWER_TELEMETRY: 2.5,
         CAN_ID_SIL_OUTPUT_STATUS: 0.5,
     }.get(can_id, 2.0)
-    return f"{'STALE' if age > threshold else 'LIVE'} · {age:.2f}s"
+
+
+def stream_age_label(client: "SilDashboardClient", can_id: int) -> str:
+    """Time since the last successfully decoded sample on this connection."""
+    age = _stream_age(client, can_id)
+    if age is None:
+        return "waiting"
+    stale = age > _stale_after(can_id) or not client.connected
+    return f"{'STALE' if stale else 'LIVE'} · {age:.2f}s"
+
+
+def environment_available(client: "SilDashboardClient", env: Optional[EnvTelemetry]) -> bool:
+    age = _stream_age(client, CAN_ID_ENV_TELEMETRY)
+    return (
+        env is not None and env.measurement_available
+        and age is not None and age <= _stale_after(CAN_ID_ENV_TELEMETRY) and client.connected
+    )
+
 
 def compute_thrust_allocation(surge: float, sway: float, heave: float, yaw: float, pitch: float = 0.0, roll: float = 0.0) -> List[int]:
     """
@@ -340,7 +357,7 @@ class SilDashboardClient:
         self.pipeline_core_to_surface: Dict[str, Any] = {
             "timestamp_us": int(time.time() * 1e6),
             "depth": None,
-            "temp": 22.5,
+            "temp": None,
             "gyro_x": 0.0,
             "gyro_y": 0.0,
             "gyro_z": 0.0,
@@ -426,6 +443,9 @@ class SilDashboardClient:
                 s.connect((self.host, self.port))
                 s.setblocking(False)
                 self.sock = s
+                self.last_rx_monotonic.clear()
+                self.output_status_received_monotonic = None
+                self.nav_data = self.env_data = self.power_data = None
                 self.connected = True
                 self.running = True
                 # A genuinely new transport is the operator explicitly
@@ -939,7 +959,6 @@ class SilDashboardClient:
                     break
                 for can_id, payload in read_sil_frames(buf, chunk):
                     self.frame_count += 1
-                    self.last_rx_monotonic[can_id] = time.monotonic()
                     summary = ""
 
                     if can_id == CAN_ID_SIL_OUTPUT_STATUS:
@@ -976,11 +995,12 @@ class SilDashboardClient:
                         raw_bytes = b""
                         raw_hex = ""
                         depth_val = nav.depth_meters if nav.depth_available else None
-                        temp_val = self.env_data.temperature_c if self.env_data else 22.5
+                        env = self.env_data
+                        temp_val = env.temperature_c if environment_available(self, env) else None
                         gx, gy, gz = nav.gyro_x_rad_s, nav.gyro_y_rad_s, nav.gyro_z_rad_s
                         ts_us = int(time.time() * 1e6)
 
-                        if nav.depth_available and HAVE_PROTOBUF and telemetry_pb2:
+                        if nav.depth_available and temp_val is not None and HAVE_PROTOBUF and telemetry_pb2:
                             try:
                                 sdata = telemetry_pb2.SensorData(
                                     timestamp_us=ts_us,
@@ -1027,6 +1047,7 @@ class SilDashboardClient:
                     elif can_id == CAN_ID_EMERGENCY_BREAK:
                         summary = "EMERGENCY BREAK LATCHED"
 
+                    self.last_rx_monotonic[can_id] = time.monotonic()
                     self._record_packet("STM32 -> Core", can_id, payload, summary)
 
             except Exception:

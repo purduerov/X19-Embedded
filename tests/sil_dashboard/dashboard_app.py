@@ -31,6 +31,7 @@ from sil_dashboard_client import (
     CAN_ID_SIL_OUTPUT_STATUS,
     ControlState,
     SilDashboardClient,
+    environment_available,
     stream_age_label,
 )
 
@@ -708,14 +709,15 @@ UPLINK (mock sensors to dashboard views):
 
             nav = client.nav_data
             env = client.env_data
+            env_ready = environment_available(client, env)
             pwr = client.power_data
 
             sensor_rows = [
                 {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "MS5837 Depth", "Live Value": nav.depth_label if nav else "No sample"},
                 {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Gyro Z", "Live Value": f"{nav.gyro_z_rad_s:.3f} rad/s" if nav else "No sample"},
                 {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Quaternion", "Live Value": f"({nav.q_w:.2f}, {nav.q_x:.2f}, {nav.q_y:.2f}, {nav.q_z:.2f})" if nav else "No sample"},
-                {"Node & Board": "Node 1: Pi Shield", "CAN ID": "0x210 (Env)", "Sensor": "BME280 Pressure", "Live Value": f"{env.pressure_hpa:.1f} hPa" if env else "No sample"},
-                {"Node & Board": "Node 1: Pi Shield", "CAN ID": "0x210 (Env)", "Sensor": "Leak Probes", "Live Value": f"0x{env.leak_flags:02X} ({'INGRESS' if env and env.leak_flags else 'DRY/OK'})" if env else "No sample"},
+                {"Node & Board": "Node 1: Pi Shield", "CAN ID": "0x210 (Env)", "Sensor": "BME280 Pressure", "Live Value": f"{env.pressure_hpa:.1f} hPa" if env_ready else "Unavailable"},
+                {"Node & Board": "Node 1: Pi Shield", "CAN ID": "0x210 (Env)", "Sensor": "Leak Probes", "Live Value": env.enclosure_status if env and (env_ready or env.leak_flags) else "Unavailable"},
                 {"Node & Board": "Node 3: Power Slab", "CAN ID": "0x300 (Pwr)", "Sensor": "Tether Rail", "Live Value": f"{pwr.tether_voltage_mv/1000:.1f} V @ {pwr.tether_current_ma/1000:.1f} A" if pwr else "No sample"},
             ]
             st.dataframe(sensor_rows, width="stretch", hide_index=True)
@@ -735,7 +737,7 @@ UPLINK (mock sensors to dashboard views):
             st.dataframe(
                 [
                     {"Field": "depth", "Decoded Value": f"{p_srf['depth']:.2f} meters" if p_srf['depth'] is not None else "Unavailable", "Role on Pilot Heads-Up Display (HUD)": "Vertical depth tape & auto-depth PID target"},
-                    {"Field": "temperature", "Decoded Value": f"{p_srf['temp']:.1f} °C", "Role on Pilot Heads-Up Display (HUD)": "Hull overheating alarm indicator"},
+                    {"Field": "temperature", "Decoded Value": f"{p_srf['temp']:.1f} °C" if p_srf["temp"] is not None and env_ready else "Unavailable", "Role on Pilot Heads-Up Display (HUD)": "Hull overheating alarm indicator"},
                     {"Field": "angular_velocity", "Decoded Value": f"X:{p_srf['gyro_x']:.2f}, Y:{p_srf['gyro_y']:.2f}, Z:{p_srf['gyro_z']:.2f} rad/s", "Role on Pilot Heads-Up Display (HUD)": "Rate-of-turn indicator & gyro stabilization"},
                     {"Field": "acceleration", "Decoded Value": f"X:{p_srf['accel_x']:.2f}, Y:{p_srf['accel_y']:.2f}, Z:{p_srf['accel_z']:.2f} m/s²", "Role on Pilot Heads-Up Display (HUD)": "Fixed SIL placeholder; not measured IMU data"},
                     {"Field": "timestamp_us", "Decoded Value": f"{p_srf['timestamp_us']}", "Role on Pilot Heads-Up Display (HUD)": "Tether latency & packet freshness heartbeat"},
@@ -875,17 +877,17 @@ UPLINK (mock sensors to dashboard views):
         st.caption(f"Stream freshness: {stream_age_label(client, CAN_ID_ENV_TELEMETRY)}")
         env = client.env_data
         if env:
-            col_env1, col_env2, col_env3 = st.columns(3)
-            col_env1.metric("Internal Pressure (BME280)", f"{env.pressure_hpa:.1f} hPa")
-            col_env2.metric("Relative Humidity", f"{env.humidity_pct:.1f} %")
-            col_env3.metric("Enclosure Temperature", f"{env.temperature_c:.1f} °C")
-
-            st.markdown("#### Vacuum Leak Decay & Probe Contact Sensors")
-            leak_active = (env.leak_flags != 0)
-            if leak_active:
+            if env.leak_flags:
                 st.error(f"LEAK DETECTED ON NODE 1 (Flags: 0x{env.leak_flags:02X})")
+            if environment_available(client, env):
+                col_env1, col_env2, col_env3 = st.columns(3)
+                col_env1.metric("Internal Pressure (BME280)", f"{env.pressure_hpa:.1f} hPa")
+                col_env2.metric("Relative Humidity", f"{env.humidity_pct:.1f} %")
+                col_env3.metric("Enclosure Temperature", f"{env.temperature_c:.1f} °C")
+                if not env.leak_flags:
+                    st.success("No ingress reported in the latest sample.")
             else:
-                st.success("Sealed Enclosure Normal: No Ingress Detected (Floor Probes Dry, Humidity < 80%)")
+                st.warning("BME280 unavailable or stale. Enclosure conditions are unknown.")
         else:
             st.info("Waiting for Environmental Telemetry from Pi Shield (Node 1)...")
 

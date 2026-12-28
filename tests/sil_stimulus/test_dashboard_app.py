@@ -2263,6 +2263,18 @@ class TestDashboardClientStreamResync(unittest.TestCase):
             "either dropped one or split the stream somewhere",
         )
 
+    def test_bad_payload_cannot_renew_the_previous_sample(self):
+        old = time.monotonic() - 10
+        for can_id in (0x200, 0x210, 0x300, 0x7FE):
+            self.client.last_rx_monotonic[can_id] = old
+            self.board_side.sendall(pack_sil_can_frame(can_id, b"\x00"))
+        self.board_side.sendall(pack_sil_can_frame(CAN_ID_ENV_TELEMETRY, bytes(19)))
+        self.board_side.shutdown(socket.SHUT_WR)
+        self.rx.join(timeout=2)
+        self.assertFalse(self.rx.is_alive())
+        self.assertEqual(self.client.frame_count, 5)
+        self.assertTrue(all(t == old for t in self.client.last_rx_monotonic.values()))
+
     def test_an_undecodable_payload_is_dropped_and_the_next_frame_survives(self) -> None:
         """
         A frame with a valid header but a payload too short to decode must be
@@ -2800,6 +2812,24 @@ class TestDashboardUiThroughStreamlit(unittest.TestCase):
         warnings = " ".join(element.value for element in self.at.warning)
         self.assertIn("both coils of valve 0", warnings)
         self.assertIn("0x110 not sent", warnings)
+
+    def test_enclosure_health_requires_fresh_measurements_and_preserves_wet_probes(self):
+        self._run()
+        self._disable_auto_refresh()
+        self.client.engage(ControlState.ARMED)
+
+        def render(pressure, flags=0, age=0):
+            self.client.env_data = sil_protocol.EnvTelemetry(pressure, 40.0, 0.0, flags, 5200, 300)
+            self.client.last_rx_monotonic[CAN_ID_ENV_TELEMETRY] = time.monotonic() - age
+            self._run()
+            return " ".join(e.value for e in self.at.success)
+
+        self.assertNotIn("No ingress", render(0))
+        self.assertIn("BME280 unavailable", " ".join(e.value for e in self.at.warning))
+        self.assertNotIn("No ingress", render(0, flags=2))
+        self.assertIn("LEAK DETECTED", " ".join(e.value for e in self.at.error))
+        self.assertNotIn("No ingress", render(1013, age=4))
+        self.assertIn("No ingress", render(1013))
 
     def test_a_valid_solenoid_mask_still_shows_no_refusal(self):
         self._run()

@@ -123,11 +123,10 @@ def decode_frame(msg_id: int, data: bytes, timestamp: float) -> None:
     elif msg_id == CAN_ID_ENV_TELEMETRY:
         if len(data) in (17, 20):
             env = EnvTelemetry.unpack(data)
-            leak_str = "LEAK ALERT!" if env.leak_flags else "OK"
             print(
                 f"[{ts}] [CAN 0x210] Env: P={env.pressure_hpa:6.1f}hPa | Hum={env.humidity_pct:4.1f}% | "
                 f"Temp={env.temperature_c:4.1f}C | Rail={env.rail_voltage_mv/1000.0:4.2f}V "
-                f"@ {env.rail_current_ma}mA | Status={leak_str}"
+                f"@ {env.rail_current_ma}mA | Status={env.enclosure_status}"
             )
         else:
             print(f"[{ts}] [CAN 0x210] WARNING: Malformed Env Telemetry packet (len={len(data)}, expected 20 or 17)")

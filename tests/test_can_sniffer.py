@@ -87,6 +87,22 @@ class TestCanSniffer(unittest.TestCase):
                 sniffer.decode_msg(can.Message(arbitration_id=arb_id, data=packet))
                 self.assertIn(text, out.getvalue())
 
+    def test_enclosure_distinguishes_invalid_readings_from_freezing_temperature(self):
+        for p, h, t, flags, expected in (
+            (0, 0, 0, 0, "BME280 unavailable"),
+            (1013, float("nan"), 23, 0, "BME280 unavailable"),
+            (float("inf"), 44, 21, 0, "BME280 unavailable"),
+            (0, 0, 0, 4, "LEAK ALERT!"),
+            (1013, 37, 0, 0, "Status=OK"),
+        ):
+            for padding in (0, 3):
+                data = struct.pack("<3fBHH", p, h, t, flags, 5200, 300) + bytes(padding)
+                with self.subTest(data=data), redirect_stdout(io.StringIO()) as out:
+                    sniffer.decode_frame(0x210, data, 0)
+                    self.assertIn(expected, out.getvalue())
+                    if expected != "Status=OK":
+                        self.assertNotIn("Status=OK", out.getvalue())
+
     def test_open_failure_returns_nonzero_and_reports_interface(self):
         with (
             patch.object(sys, "argv", ["sniffer", "--interface", "missing"]),

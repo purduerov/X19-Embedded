@@ -238,6 +238,19 @@ class TestDashboardControlStateMachine(unittest.TestCase):
     def test_initial_state_is_disconnected(self):
         self.assertIs(self.client.control_state, ControlState.DISCONNECTED)
 
+    def test_connect_discards_timestamps_and_sensor_data_from_old_socket(self):
+        self.client.last_rx_monotonic[0x210] = time.monotonic()
+        self.client.output_status_received_monotonic = time.monotonic()
+        self.client.env_data = self.client.nav_data = self.client.power_data = object()
+        with patch("sil_dashboard_client.socket.socket"), patch.object(self.client, "_rx_loop"):
+            self.assertTrue(self.client.connect())
+            self.client.worker_thread.join(timeout=1)
+            self.assertEqual(self.client.last_rx_monotonic, {})
+            self.assertIsNone(self.client.output_status_received_monotonic)
+            self.assertIsNone(self.client.env_data)
+            self.assertIsNone(self.client.nav_data)
+            self.assertIsNone(self.client.power_data)
+
     def test_connect_failure_leaves_state_disconnected(self):
         # Port 1 is not served; connect() must fail closed.
         self.assertFalse(self.client.connect())

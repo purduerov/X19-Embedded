@@ -202,10 +202,25 @@ class EnvTelemetry:
     rail_voltage_mv: int
     rail_current_ma: int
 
+    @property
+    def measurement_available(self) -> bool:
+        # Node 1 sends zero pressure on failure. Zero humidity or temperature
+        # can be real, so those fields cannot identify missing samples alone.
+        return (
+            math.isfinite(self.pressure_hpa) and self.pressure_hpa > 0
+            and 0 <= self.humidity_pct <= 100 and math.isfinite(self.temperature_c)
+        )
+
+    @property
+    def enclosure_status(self) -> str:
+        if self.leak_flags:
+            return "LEAK ALERT!"
+        return "OK" if self.measurement_available else "BME280 unavailable"
+
     @classmethod
     def unpack(cls, data: bytes) -> "EnvTelemetry":
-        if len(data) < 17:
-            raise ValueError(f"EnvTelemetry requires at least 17 bytes, got {len(data)}")
+        if len(data) not in (17, 20):
+            raise ValueError(f"EnvTelemetry requires 17 or 20 bytes, got {len(data)}")
         p, h, t, flags, rail_mv, rail_ma = _STRUCT_ENV.unpack(data[:17])
         return cls(
             pressure_hpa=p,
