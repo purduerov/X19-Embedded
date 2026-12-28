@@ -464,10 +464,28 @@ void test_node2_dshot_init_fails_closed(void) {
     printf("[PASS] test_node2_dshot_init_fails_closed\n");
 }
 
+static void test_node2_dshot_runtime_failure_latches(void) {
+    setup();
+    node2_app_init();
+    complete_esc_arming();
+    mock_bsp_set_dshot_init_ok(false);
+    node2_app_step();
+    assert(mock_bsp_is_emergency_brake_tripped());
+    mock_bsp_set_dshot_init_ok(true);
+    mock_bsp_advance_time_ms(3500U);
+    uint8_t frame[16] = {100U};
+    mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, frame, sizeof(frame));
+    node2_app_step();
+    assert(mock_bsp_is_emergency_brake_tripped());
+    assert(mock_bsp_get_pwm_us(0U) == ROV_PWM_STOP_US);
+    assert(mock_bsp_get_solenoid_mask() == 0U);
+}
+
 int main(void) {
     printf("Running Node 2 (Control Board) SIL Unit Tests...\n");
     test_node2_boot_state();
     test_node2_dshot_init_fails_closed();
+    test_node2_dshot_runtime_failure_latches();
     test_node2_esc_arming();
     test_node2_thruster_ramping();
     test_node2_1ms_slew_accumulator_and_reverse();

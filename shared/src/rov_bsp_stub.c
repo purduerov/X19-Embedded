@@ -87,6 +87,10 @@ __attribute__((weak)) bool bsp_dshot_init(void) {
     return false;
 }
 
+__attribute__((weak)) bool bsp_dshot_service(void) {
+    return false;
+}
+
 __attribute__((weak)) void bsp_dshot_set_frame(uint8_t channel, uint16_t frame_16) {
     (void)channel;
     (void)frame_16;

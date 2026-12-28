@@ -22,7 +22,7 @@ typedef struct {
     uint32_t pin;
 } solenoid_pin_t;
 
-static const solenoid_pin_t k_solenoid_pins[10] = {
+static const solenoid_pin_t k_solenoid_pins[] = {
     {HAL_GPIOA, HAL_GPIO_PIN_7},  /* bit 0: SOL1A (Q1) */
     {HAL_GPIOB, HAL_GPIO_PIN_0},  /* bit 1: SOL1B (Q2) */
     {HAL_GPIOB, HAL_GPIO_PIN_1},  /* bit 2: SOL2A (Q3) */
@@ -34,6 +34,9 @@ static const solenoid_pin_t k_solenoid_pins[10] = {
     {HAL_GPIOB, HAL_GPIO_PIN_13}, /* bit 8: SOL5A (Q9) */
     {HAL_GPIOB, HAL_GPIO_PIN_12}, /* bit 9: SOL5B (Q10) */
 };
+
+_Static_assert(sizeof(k_solenoid_pins) / sizeof(k_solenoid_pins[0]) == ROV_NUM_SOLENOID_CHANNELS,
+               "One pin per solenoid channel is required");
 
 static volatile bool g_emergency_tripped = false;
 static uint16_t g_pwm_shadow_us[ROV_NUM_THRUSTERS] = {
@@ -49,18 +52,21 @@ void bsp_init(void) {
     HAL_RCC_GPIOA_EnableClock();
     HAL_RCC_GPIOB_EnableClock();
 
-    hal_gpio_config_t sol_cfg;
+    hal_gpio_config_t sol_cfg = {0};
     sol_cfg.mode = HAL_GPIO_MODE_OUTPUT;
     sol_cfg.output_type = HAL_GPIO_OUTPUT_PUSHPULL;
     sol_cfg.pull = HAL_GPIO_PULL_NO;
     sol_cfg.speed = HAL_GPIO_SPEED_FREQ_LOW;
     sol_cfg.init_state = HAL_GPIO_PIN_RESET;
 
-    (void)HAL_GPIO_Init(HAL_GPIOA, HAL_GPIO_PIN_7 | HAL_GPIO_PIN_15, &sol_cfg);
-    (void)HAL_GPIO_Init(HAL_GPIOB,
-                        HAL_GPIO_PIN_0 | HAL_GPIO_PIN_1 | HAL_GPIO_PIN_2 | HAL_GPIO_PIN_3 | HAL_GPIO_PIN_12 |
-                            HAL_GPIO_PIN_13 | HAL_GPIO_PIN_14 | HAL_GPIO_PIN_15,
-                        &sol_cfg);
+    for (unsigned i = 0; i < ROV_NUM_SOLENOID_CHANNELS; i++) {
+        if (HAL_GPIO_Init(k_solenoid_pins[i].port, k_solenoid_pins[i].pin, &sol_cfg) != HAL_OK) {
+            g_emergency_tripped = true;
+        }
+    }
+    for (unsigned i = 0; i < ROV_NUM_THRUSTERS; i++) {
+        g_pwm_shadow_us[i] = ROV_PWM_STOP_US;
+    }
 
     bsp_solenoid_set(0U);
     HAL_GPIO_WritePin(HAL_GPIOB, HAL_GPIO_PIN_9, HAL_GPIO_PIN_RESET);
@@ -110,7 +116,7 @@ void led_set(bool state) {
 
 void bsp_pwm_set_us(uint8_t channel, uint16_t pulse_us) {
     if (channel < ROV_NUM_THRUSTERS) {
-        g_pwm_shadow_us[channel] = pulse_us;
+        g_pwm_shadow_us[channel] = g_emergency_tripped || pulse_us == 0U ? ROV_PWM_STOP_US : pulse_us;
     }
 }
 
@@ -128,7 +134,7 @@ void bsp_solenoid_set(uint16_t mask) {
     }
     g_solenoid_mask = clamped;
 
-    for (uint32_t i = 0U; i < 10U; i++) {
+    for (uint32_t i = 0U; i < ROV_NUM_SOLENOID_CHANNELS; i++) {
         hal_gpio_pin_state_t state = ((clamped & (1U << i)) != 0U) ? HAL_GPIO_PIN_SET : HAL_GPIO_PIN_RESET;
         HAL_GPIO_WritePin(k_solenoid_pins[i].port, k_solenoid_pins[i].pin, state);
     }
@@ -145,8 +151,11 @@ bool bsp_leak_probe_read(uint8_t probe_idx) {
 
 void bsp_emergency_brake_trip(void) {
     g_emergency_tripped = true;
-    bsp_solenoid_set(0U);
     platform_dshot_emergency_stop();
+    bsp_solenoid_set(0U);
+    for (unsigned i = 0; i < ROV_NUM_THRUSTERS; i++) {
+        g_pwm_shadow_us[i] = ROV_PWM_STOP_US;
+    }
 }
 
 bool bsp_is_emergency_brake_tripped(void) {
@@ -182,5 +191,4 @@ void bsp_watchdog_kick(void) {
 #if defined(IWDG)
     IWDG->KR = 0xAAAAU;
 #endif
-    platform_dshot_service_1khz();
 }

@@ -20,6 +20,10 @@ extern "C" {
  */
 bool bsp_dshot_init(void);
 
+/** Submit pending frames after applying command and heartbeat interlocks.
+ * A false result is an output fault and requires a latched stop. */
+bool bsp_dshot_service(void);
+
 /**
  * @brief Output a prepared 16-bit DShot frame to an ESC channel (0 to 7).
  * @param channel ESC index (0 to 7).

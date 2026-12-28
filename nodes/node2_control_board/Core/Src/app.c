@@ -56,6 +56,13 @@ static void node2_force_neutral(void) {
     solenoid_set_mask(0);
 }
 
+static void node2_latch_emergency(void) {
+    rov_safety_trigger_emergency_break(&g_safety_state);
+    safety_emergency_trip();
+    g_esc_state = ESC_STATE_DISARMED;
+    node2_force_neutral();
+}
+
 void node2_app_init(void) {
     bsp_init();
     safety_service_init();
@@ -74,10 +81,7 @@ void node2_app_init(void) {
     g_esc_state = ESC_STATE_ARMING;
 
     if (!g_can_ready || !g_dshot_ready) {
-        g_esc_state = ESC_STATE_DISARMED;
-        g_safety_state.emergency_break_active = true;
-        node2_force_neutral();
-        safety_emergency_trip();
+        node2_latch_emergency();
         return;
     }
 
@@ -118,23 +122,9 @@ void node2_app_step(void) {
     uint8_t rx_len;
 
     for (uint32_t frame_budget = 0; frame_budget < 32U && can_receive(&rx_id, rx_data, &rx_len); frame_budget++) {
-        if (rx_id == ROV_CAN_ID_EMERGENCY_BREAK) {
-            /* Emergency break received: verify magic signature (0xAA, 0x55) for authorization */
-            if (rx_len >= 2 && rx_data[0] == 0xAA && rx_data[1] == 0x55) {
-                /* Instant hardware and software shutdown */
-                rov_safety_trigger_emergency_break(&g_safety_state);
-                safety_emergency_trip();
-                g_esc_state = ESC_STATE_DISARMED;
-
-                node2_force_neutral();
-            }
-        } else if (rx_id == ROV_CAN_ID_EFUSE_FAULT_ALERT) {
-            if (rx_len >= 2 && rx_data[0] == 0xEF && rx_data[1] == 0x01) {
-                node2_force_neutral();
-                safety_emergency_trip();
-                g_esc_state = ESC_STATE_DISARMED;
-                rov_safety_trigger_emergency_break(&g_safety_state);
-            }
+        if (rx_len >= 2U && ((rx_id == ROV_CAN_ID_EMERGENCY_BREAK && rx_data[0] == 0xAA && rx_data[1] == 0x55) ||
+                             (rx_id == ROV_CAN_ID_EFUSE_FAULT_ALERT && rx_data[0] == 0xEF && rx_data[1] == 0x01))) {
+            node2_latch_emergency();
         } else if (rx_id == ROV_CAN_ID_THRUSTER_CMD) {
             /* Thruster commands are accepted only after ESC arming completes */
             if ((g_esc_state == ESC_STATE_ACTIVE) && (!g_safety_state.emergency_break_active)) {
@@ -202,6 +192,11 @@ void node2_app_step(void) {
                 rov_throttle_step_ramp(g_active_throttles.throttle[i], g_target_throttles.throttle[i], max_step);
             thruster_set_throttle((uint8_t)i, g_active_throttles.throttle[i]);
         }
+    }
+
+    /* Consume stops and expire stale commands before launching another burst. */
+    if (g_esc_state != ESC_STATE_DISARMED && !bsp_dshot_service()) {
+        node2_latch_emergency();
     }
 
     /* 100 Hz Navigation Telemetry Stream (0x200) */

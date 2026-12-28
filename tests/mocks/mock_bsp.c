@@ -252,6 +252,10 @@ bool bsp_dshot_init(void) {
     return g_mock_dshot_init_ok;
 }
 
+bool bsp_dshot_service(void) {
+    return g_mock_dshot_init_ok;
+}
+
 void bsp_dshot_set_frame(uint8_t channel, uint16_t frame_16) {
     if (channel < ROV_NUM_THRUSTERS) {
         if (g_mock_emergency_brake_tripped) {

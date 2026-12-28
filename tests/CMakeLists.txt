@@ -311,6 +311,16 @@ x19_add_node_test(NAME test_sil_bridge_logical SUITE integration
     LIBS rov_unity rov_mocks
 )
 
+set(C542_BOARD "${PROJECT_SOURCE_DIR}/boards/stm32c5_mx2")
+x19_add_node_test(NAME test_c542_outputs SUITE bsp
+    SOURCES hardware/test_c542_outputs.c
+        ${C542_BOARD}/platform/platform_bsp.c
+        ${C542_BOARD}/platform/platform_dshot.c
+    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/hardware/fakes/c542
+        ${C542_BOARD}/generated/hal
+        ${PROJECT_SOURCE_DIR}/shared/include
+)
+
 # Target-readiness acceptance checks compile the real board BSPs and startup
 # entrypoints against a strict fake HAL. They are expected to expose missing
 # hardware integration until each target is fully implemented.

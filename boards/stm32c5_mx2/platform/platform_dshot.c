@@ -16,6 +16,7 @@
 
 #include "platform_dshot.h"
 #include "bsp_actuator.h"
+#include "bsp_safety.h"
 #include "mx_tim1.h"
 #include "mx_tim2.h"
 #include "rov_parameters.h"
@@ -35,7 +36,7 @@
 static hal_tim_handle_t *g_htim1 = NULL;
 static hal_tim_handle_t *g_htim2 = NULL;
 static bool g_dshot_initialized = false;
-static bool g_dshot_tripped = false;
+static volatile bool g_dma_error;
 static uint32_t g_last_frame_ms = 0U;
 
 static uint16_t g_latest_frames[ROV_NUM_THRUSTERS];
@@ -110,9 +111,11 @@ static bool dma_burst_idle(const hal_tim_handle_t *htim) {
 }
 
 bool bsp_dshot_init(void) {
+    g_dshot_initialized = false;
+    g_dma_error = false;
     g_htim1 = mx_tim1_gethandle();
     g_htim2 = mx_tim2_gethandle();
-    if (g_htim1 == NULL || g_htim2 == NULL) {
+    if (bsp_is_emergency_brake_tripped() || g_htim1 == NULL || g_htim2 == NULL) {
         return false;
     }
     if (g_htim1->hdma[HAL_TIM_DMA_ID_UPD] == NULL || g_htim2->hdma[HAL_TIM_DMA_ID_UPD] == NULL) {
@@ -122,7 +125,6 @@ bool bsp_dshot_init(void) {
     for (uint32_t i = 0U; i < ROV_NUM_THRUSTERS; i++) {
         g_latest_frames[i] = 0U;
     }
-    g_dshot_tripped = false;
     pack_burst_buffers();
 
     zero_all_compare_units(g_htim1);
@@ -149,48 +151,69 @@ void bsp_dshot_set_frame(uint8_t channel, uint16_t frame_16) {
     if (channel >= ROV_NUM_THRUSTERS) {
         return;
     }
-    if (g_dshot_tripped) {
+    if (bsp_is_emergency_brake_tripped()) {
         g_latest_frames[channel] = 0U;
         return;
     }
     g_latest_frames[channel] = frame_16;
 }
 
-void platform_dshot_service_1khz(void) {
-    if (!g_dshot_initialized || g_dshot_tripped) {
-        return;
+/* HAL2 calls this from the DMA IRQ. Leave HAL shutdown to the main loop. */
+void HAL_TIM_ErrorCallback(hal_tim_handle_t *htim) {
+    if (htim == g_htim1 || htim == g_htim2) {
+        g_dma_error = true;
+    }
+}
+
+static bool submit_frames(void) {
+    if (!g_dshot_initialized || g_dma_error || bsp_is_emergency_brake_tripped()) {
+        return false;
+    }
+    uint32_t now_ms = HAL_GetTick();
+    uint32_t elapsed = now_ms - g_last_frame_ms;
+    if (elapsed == 0U) {
+        return true;
     }
 
-    uint32_t now_ms = HAL_GetTick();
-    if ((uint32_t)(now_ms - g_last_frame_ms) == 0U) {
-        return;
-    }
+    /* An 18-bit burst lasts 60 us. It can straddle one millisecond tick. */
     if (!dma_burst_idle(g_htim1) || !dma_burst_idle(g_htim2)) {
-        return;
+        return elapsed == 1U;
     }
 
     g_last_frame_ms = now_ms;
     pack_burst_buffers();
+    return HAL_TIM_StartDMABurst(g_htim1, HAL_TIM_DMABURST_WRITE, (const uint8_t *)g_tim1_burst_buf,
+                                 sizeof(g_tim1_burst_buf)) == HAL_OK &&
+           !g_dma_error &&
+           HAL_TIM_StartDMABurst(g_htim2, HAL_TIM_DMABURST_WRITE, (const uint8_t *)g_tim2_burst_buf,
+                                 sizeof(g_tim2_burst_buf)) == HAL_OK &&
+           !g_dma_error;
+}
 
-    (void)HAL_TIM_StartDMABurst(g_htim1, HAL_TIM_DMABURST_WRITE, (const uint8_t *)g_tim1_burst_buf,
-                                (uint32_t)sizeof(g_tim1_burst_buf));
-    (void)HAL_TIM_StartDMABurst(g_htim2, HAL_TIM_DMABURST_WRITE, (const uint8_t *)g_tim2_burst_buf,
-                                (uint32_t)sizeof(g_tim2_burst_buf));
+bool bsp_dshot_service(void) {
+    if (submit_frames()) {
+        return true;
+    }
+    bsp_emergency_brake_trip();
+    return false;
 }
 
 void platform_dshot_emergency_stop(void) {
-    g_dshot_tripped = true;
     for (uint32_t i = 0U; i < ROV_NUM_THRUSTERS; i++) {
         g_latest_frames[i] = 0U;
     }
 
     if (g_htim1 != NULL) {
-        (void)HAL_TIM_StopDMABurst(g_htim1);
+        if (g_htim1->hdma[HAL_TIM_DMA_ID_UPD] != NULL) {
+            (void)HAL_TIM_StopDMABurst(g_htim1);
+        }
         (void)HAL_TIM_BREAK_DisableMainOutput(g_htim1);
         zero_all_compare_units(g_htim1);
     }
     if (g_htim2 != NULL) {
-        (void)HAL_TIM_StopDMABurst(g_htim2);
+        if (g_htim2->hdma[HAL_TIM_DMA_ID_UPD] != NULL) {
+            (void)HAL_TIM_StopDMABurst(g_htim2);
+        }
         zero_all_compare_units(g_htim2);
     }
 }
@@ -200,10 +223,10 @@ bool platform_dshot_reset(void) {
         g_latest_frames[i] = 0U;
     }
 
-    if (!g_dshot_initialized || g_htim1 == NULL || g_htim2 == NULL) {
-        g_dshot_tripped = false;
-        return true;
+    if (!g_dshot_initialized || !dma_burst_idle(g_htim1) || !dma_burst_idle(g_htim2)) {
+        return false;
     }
+    g_dma_error = false;
 
     zero_all_compare_units(g_htim1);
     zero_all_compare_units(g_htim2);
@@ -213,6 +236,5 @@ bool platform_dshot_reset(void) {
     }
 
     g_last_frame_ms = HAL_GetTick();
-    g_dshot_tripped = false;
-    return true;
+    return !g_dma_error;
 }
