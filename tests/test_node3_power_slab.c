@@ -402,6 +402,35 @@ static void test_received_stop(void) {
     }
 }
 
+static void test_pmbus_dropped_reads(void) {
+    for (uint8_t addr = PMBUS_BRICK_ADDR_12V_0; addr <= PMBUS_BRICK_ADDR_5V2; ++addr) {
+        setup();
+        node3_app_init();
+        mock_bsp_pmbus_fail_reads(addr, 1U);
+        mock_bsp_advance_time_ms(50U);
+        node3_app_step();
+        assert(power_sequence_get_state() != PWR_SEQ_FAULT);
+        assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 0);
+
+        mock_bsp_pmbus_fail_reads(addr, 2U);
+        mock_bsp_advance_time_ms(50U);
+        node3_app_step();
+        assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+        assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 1);
+
+        uint8_t data[64], len;
+        rov_power_telemetry_t pwr;
+        assert(mock_can_find_latest_tx(ROV_CAN_ID_POWER_TELEMETRY, data, &len));
+        assert(rov_can_unpack_power_telemetry(data, len, &pwr) == ROV_OK);
+        assert(pwr.tether_voltage_mv == 48000U);
+        assert(pwr.v5_voltage_mv == (addr == PMBUS_BRICK_ADDR_5V2 ? 0U : 5200U));
+        assert(pwr.v5_current_ma == (addr == PMBUS_BRICK_ADDR_5V2 ? 0U : 2000U));
+        for (uint8_t i = 0; i < 4; ++i) {
+            assert(pwr.v12_current_ma[i] == (addr == PMBUS_BRICK_ADDR_12V_0 + i ? 0U : 2000U));
+        }
+    }
+}
+
 static void test_temperature_limits(void) {
     setup();
     for (uint8_t i = 0; i < 5; ++i) {
@@ -428,6 +457,7 @@ static void test_temperature_limits(void) {
 int main(void) {
     test_received_stop();
     test_temperature_limits();
+    test_pmbus_dropped_reads();
     printf("Running Node 3 (Power Slab) SIL Unit Tests...\n");
     test_node3_nominal_telemetry();
     test_node3_overcurrent_fault_alert();

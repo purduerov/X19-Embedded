@@ -36,7 +36,7 @@ static bool node3_i16_value_valid(float value) {
 }
 
 static uint16_t node3_to_u16(float value) {
-    return node3_u16_value_valid(value) ? (uint16_t)value : 0U;
+    return node3_u16_value_valid(value) ? (uint16_t)lroundf(value) : 0U;
 }
 
 static int16_t node3_to_i16(float value) {
@@ -108,6 +108,11 @@ void node3_app_step(void) {
 
         for (uint8_t i = 0; i < PMBUS_BRICK_COUNT; ++i) {
             rov_status_t status = pmbus_brick_read_telemetry(&g_pmbus_bricks[i]);
+            /* Retry a lost transaction once within this sample. A persistent
+             * read error or a real fault word still trips on the same tick. */
+            if (status == ROV_ERROR) {
+                status = pmbus_brick_read_telemetry(&g_pmbus_bricks[i]);
+            }
             if (status != ROV_OK || !isfinite(g_pmbus_bricks[i].input_voltage_v) ||
                 !isfinite(g_pmbus_bricks[i].output_voltage_v) || !isfinite(g_pmbus_bricks[i].output_current_a) ||
                 !isfinite(g_pmbus_bricks[i].temperature_c)) {

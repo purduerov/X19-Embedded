@@ -10,26 +10,10 @@
 #include <stdbool.h>
 #include <string.h>
 
-__attribute__((weak)) bool mock_sensors_get_tps25990(uint8_t index, float *v_in, float *v_out, float *i_out,
-                                                     float *temp_c, uint16_t *status) {
-    (void)index;
-    (void)v_in;
-    (void)v_out;
-    (void)i_out;
-    (void)temp_c;
-    (void)status;
-    return false;
-}
-
 float pmbus_linear11_to_float(uint16_t raw_value) {
     int16_t exponent = (int16_t)((int8_t)((raw_value >> 11) & 0x1F));
     if (exponent > 15) {
         exponent -= 32;
-    }
-    if (exponent < -16) {
-        exponent = -16;
-    } else if (exponent > 15) {
-        exponent = 15;
     }
     int16_t mantissa = (int16_t)(raw_value & 0x07FF);
     if (mantissa > 1023) {
@@ -64,20 +48,6 @@ rov_status_t pmbus_brick_read_telemetry(pmbus_brick_dev_t *dev) {
         return ROV_ERR_INVALID_ARG;
     }
 
-    uint8_t idx = (uint8_t)(dev->pmbus_addr - PMBUS_BRICK_ADDR_12V_0);
-
-    /*
-     * Host SIL path.
-     * If mock telemetry is available, use it and avoid hardware I2C.
-     */
-    if (mock_sensors_get_tps25990(idx, &dev->input_voltage_v, &dev->output_voltage_v, &dev->output_current_a,
-                                  &dev->temperature_c, &dev->status_word)) {
-        return ROV_OK;
-    }
-
-    /*
-     * Hardware PMBus path.
-     */
     uint16_t raw_vout_mode = 0U;
     uint16_t raw_vin = 0U;
     uint16_t raw_vout = 0U;

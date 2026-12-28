@@ -8,8 +8,10 @@
 #include "../harness/sil_clock.h"
 #include "actuator_service.h"
 #include "mock_physics.h"
+#include "mock_sensors.h"
 #include "rov_parameters.h"
 #include "safety_service.h"
+#include <math.h>
 #include <string.h>
 
 #define MOCK_I2C_NUM_ADDRS 128
@@ -20,6 +22,7 @@ static uint16_t g_mock_i2c_words[MOCK_I2C_NUM_ADDRS][MOCK_I2C_NUM_REGS];
 static bool g_mock_i2c_word_addressed[MOCK_I2C_NUM_ADDRS];
 static uint8_t g_mock_i2c_ptr[MOCK_I2C_NUM_ADDRS];
 static rov_status_t g_mock_i2c_fault = ROV_OK;
+static uint8_t g_pmbus_fault_address, g_pmbus_reads_to_drop;
 static bool g_mock_i2c_present[MOCK_I2C_NUM_ADDRS];
 static bool g_mock_led_state = false;
 static uint32_t g_mock_led_toggle_count = 0;
@@ -48,6 +51,7 @@ void mock_bsp_reset(void) {
     memset(g_mock_i2c_ptr, 0, sizeof(g_mock_i2c_ptr));
     memset(g_mock_i2c_present, 0, sizeof(g_mock_i2c_present));
     g_mock_i2c_fault = ROV_OK;
+    g_pmbus_reads_to_drop = 0U;
 
     for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
         g_mock_pwm_us[i] = ROV_PWM_STOP_US;
@@ -332,13 +336,6 @@ float bsp_get_pcb_temperature_c(void) {
     return g_mock_pcb_temperature_c;
 }
 
-bool mock_bsp_is_brick_enabled(uint8_t brick_idx) {
-    if (brick_idx < 4) {
-        return g_mock_brick_enabled[brick_idx];
-    }
-    return false;
-}
-
 void mock_bsp_set_logic_voltage_mv(uint32_t mv) {
     g_mock_logic_voltage_mv = mv;
 }
@@ -514,31 +511,63 @@ bool mock_bsp_is_power_brick_enabled(uint8_t brick_idx) {
     return g_mock_brick_enabled[brick_idx];
 }
 
-/*
- * PMBus word read, as the register-oriented drivers use it.
- *
- * A PMBus slave is write-addressed: the master sends the command code, then the
- * slave answers with a 16-bit word. There is no register pointer, so this mock
- * keys off the command code and reports zero for everything.
- *
- * Reporting success with a zero word is deliberate rather than convenient.
- * pmbus_brick_read_telemetry() takes the mock path first and only falls through
- * to this when no mock telemetry is staged, so a zero word here is what a test
- * gets when it has not set up brick data -- and the resulting 0 V / 0 A reading
- * is what the node's sanitizers and overcurrent checks are supposed to react
- * to. Returning false instead would short-circuit the read and hide that.
- */
-bool bsp_pmbus_read_word(uint8_t pmbus_addr, uint8_t command, uint16_t *raw_word) {
-    (void)pmbus_addr;
-    (void)command;
+void mock_bsp_pmbus_fail_reads(uint8_t address, uint8_t count) {
+    g_pmbus_fault_address = address;
+    g_pmbus_reads_to_drop = count;
+}
 
-    if (raw_word == NULL) {
+/* Represent the sample at the highest precision the signed 11-bit mantissa allows. */
+static bool mock_linear11(float value, uint16_t *word) {
+    if (!isfinite(value)) {
         return false;
     }
+    for (int exponent = -16; exponent <= 15; ++exponent) {
+        float mantissa = roundf(ldexpf(value, -exponent));
+        if (mantissa >= -1024.0f && mantissa <= 1023.0f) {
+            *word = (uint16_t)((((uint32_t)exponent & 31U) << 11U) | ((uint16_t)(int16_t)mantissa & 0x7FFU));
+            return true;
+        }
+    }
+    return false;
+}
 
-    *raw_word = 0U;
-
-    return true;
+bool bsp_pmbus_read_word(uint8_t addr, uint8_t command, uint16_t *raw_word) {
+    if (raw_word == NULL || addr < PMBUS_BRICK_ADDR_12V_0 || addr > PMBUS_BRICK_ADDR_5V2) {
+        return false;
+    }
+    if (g_pmbus_reads_to_drop > 0U && addr == g_pmbus_fault_address) {
+        --g_pmbus_reads_to_drop;
+        return false;
+    }
+    float vin, vout, iout, temp;
+    uint16_t status;
+    if (!mock_sensors_get_tps25990((uint8_t)(addr - PMBUS_BRICK_ADDR_12V_0), &vin, &vout, &iout, &temp, &status)) {
+        return false;
+    }
+    switch (command) {
+    case PMBUS_CMD_VOUT_MODE:
+        *raw_word = 0x14U; /* LINEAR16, exponent -12 */
+        return true;
+    case PMBUS_CMD_READ_VOUT: {
+        float counts = roundf(ldexpf(vout, 12));
+        if (!isfinite(counts) || counts < 0.0f || counts > UINT16_MAX) {
+            return false;
+        }
+        *raw_word = (uint16_t)counts;
+        return true;
+    }
+    case PMBUS_CMD_READ_VIN:
+        return mock_linear11(vin, raw_word);
+    case PMBUS_CMD_READ_IOUT:
+        return mock_linear11(iout, raw_word);
+    case PMBUS_CMD_READ_TEMPERATURE1:
+        return mock_linear11(temp, raw_word);
+    case PMBUS_CMD_STATUS_WORD:
+        *raw_word = status;
+        return true;
+    default:
+        return false;
+    }
 }
 
 void bsp_watchdog_init(uint32_t timeout_ms) {

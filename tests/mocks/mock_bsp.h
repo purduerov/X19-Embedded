@@ -87,9 +87,9 @@ void mock_bsp_set_auto_advance_delay(bool enable);
 bool mock_bsp_is_emergency_brake_tripped(void);
 
 /**
- * @brief Check if a specific Power Slab converter brick is enabled.
+ * @brief Drop the next count PMBus word reads from a specific slave.
  */
-bool mock_bsp_is_brick_enabled(uint8_t brick_idx);
+void mock_bsp_pmbus_fail_reads(uint8_t address, uint8_t count);
 
 /**
  * @brief Set the simulated 5.2V logic rail voltage in millivolts.
