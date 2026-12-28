@@ -53,14 +53,14 @@ def test_nav_telemetry_fidelity():
     db = cantools.database.load_file(str(DBC_PATH))
     msg = db.get_message_by_name("NAV_TELEMETRY")
 
-    # C struct: uint64_t ts, 4x float quat, 3x float gyro, 1x float depth, uint8_t status, 7B pad (<Q8fB7x)
+    # C struct: uint64_t ts, 4x float quat, 3x float gyro, 1x float depth, uint8_t IMU + depth status, 6B pad (<Q8fBB6x)
     ts_us = 123456789
     qw, qx, qy, qz = 1.0, 0.0, 0.0, 0.0
     gx, gy, gz = 0.05, -0.02, 0.15
     depth = 2.45
     status = 3
 
-    c_raw = struct.pack("<Q8fB7x", ts_us, qw, qx, qy, qz, gx, gy, gz, depth, status)
+    c_raw = struct.pack("<Q8fBB6x", ts_us, qw, qx, qy, qz, gx, gy, gz, depth, status, 1)
     decoded = msg.decode(c_raw)
 
     assert decoded["timestamp_us"] == ts_us
@@ -68,6 +68,8 @@ def test_nav_telemetry_fidelity():
     assert math.isclose(decoded["gyro_x_rad_s"], gx, abs_tol=1e-5)
     assert math.isclose(decoded["depth_meters"], depth, abs_tol=1e-3)
     assert decoded["imu_status"] == status
+    assert decoded["depth_status"] == 1
+    assert msg.decode(c_raw[:41] + bytes(7))["depth_status"] == 0
 
 
 def test_env_telemetry_fidelity():

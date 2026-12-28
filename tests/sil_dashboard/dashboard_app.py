@@ -711,7 +711,7 @@ UPLINK (mock sensors to dashboard views):
             pwr = client.power_data
 
             sensor_rows = [
-                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "MS5837 Depth", "Live Value": f"{nav.depth_meters:.2f} m" if nav else "No sample"},
+                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "MS5837 Depth", "Live Value": nav.depth_label if nav else "No sample"},
                 {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Gyro Z", "Live Value": f"{nav.gyro_z_rad_s:.3f} rad/s" if nav else "No sample"},
                 {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Quaternion", "Live Value": f"({nav.q_w:.2f}, {nav.q_x:.2f}, {nav.q_y:.2f}, {nav.q_z:.2f})" if nav else "No sample"},
                 {"Node & Board": "Node 1: Pi Shield", "CAN ID": "0x210 (Env)", "Sensor": "BME280 Pressure", "Live Value": f"{env.pressure_hpa:.1f} hPa" if env else "No sample"},
@@ -734,7 +734,7 @@ UPLINK (mock sensors to dashboard views):
             p_srf = client.pipeline_core_to_surface
             st.dataframe(
                 [
-                    {"Field": "depth", "Decoded Value": f"{p_srf['depth']:.2f} meters", "Role on Pilot Heads-Up Display (HUD)": "Vertical depth tape & auto-depth PID target"},
+                    {"Field": "depth", "Decoded Value": f"{p_srf['depth']:.2f} meters" if p_srf['depth'] is not None else "Unavailable", "Role on Pilot Heads-Up Display (HUD)": "Vertical depth tape & auto-depth PID target"},
                     {"Field": "temperature", "Decoded Value": f"{p_srf['temp']:.1f} °C", "Role on Pilot Heads-Up Display (HUD)": "Hull overheating alarm indicator"},
                     {"Field": "angular_velocity", "Decoded Value": f"X:{p_srf['gyro_x']:.2f}, Y:{p_srf['gyro_y']:.2f}, Z:{p_srf['gyro_z']:.2f} rad/s", "Role on Pilot Heads-Up Display (HUD)": "Rate-of-turn indicator & gyro stabilization"},
                     {"Field": "acceleration", "Decoded Value": f"X:{p_srf['accel_x']:.2f}, Y:{p_srf['accel_y']:.2f}, Z:{p_srf['accel_z']:.2f} m/s²", "Role on Pilot Heads-Up Display (HUD)": "Fixed SIL placeholder; not measured IMU data"},
@@ -744,7 +744,7 @@ UPLINK (mock sensors to dashboard views):
                 hide_index=True
             )
             st.markdown("**Protobuf Wire Serialization (Hex):**")
-            st.code(p_srf.get("raw_hex", "08 00 1D 00 00 00 00 25 00 00 B4 41"), language="text")
+            st.code(p_srf.get("raw_hex") or "No serialized sample", language="text")
 
     # =========================================================================
     # TAB 2: DIRECT THRUSTERS & SOLENOIDS
@@ -847,7 +847,7 @@ UPLINK (mock sensors to dashboard views):
         nav = client.nav_data
         if nav:
             col_nav1, col_nav2, col_nav3, col_nav4 = st.columns(4)
-            col_nav1.metric("Depth (Hydrostatic)", f"{nav.depth_meters:.2f} m")
+            col_nav1.metric("Depth (Hydrostatic)", nav.depth_label)
             col_nav2.metric("Angular Rate (Yaw)", f"{nav.gyro_z_rad_s:.3f} rad/s")
             col_nav3.metric("IMU Status", f"State {nav.imu_status} (High Precision)" if nav.imu_status == 3 else f"State {nav.imu_status}")
             col_nav4.metric("Attitude Norm", f"{(nav.q_w**2 + nav.q_x**2 + nav.q_y**2 + nav.q_z**2)**0.5:.3f}")

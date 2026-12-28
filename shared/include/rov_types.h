@@ -108,6 +108,9 @@ typedef struct __attribute__((packed)) {
     uint64_t t3_us;            /**< Responder local reply transmit timestamp */
 } rov_time_sync_resp_t;
 
+/* Byte 41 was zero padding in earlier navigation frames. */
+enum { ROV_DEPTH_LEGACY = 0, ROV_DEPTH_VALID = 1, ROV_DEPTH_PENDING = 2, ROV_DEPTH_UNAVAILABLE = 3 };
+
 /**
  * @brief 100 Hz Navigation Telemetry Payload from Control Board (Packed, 48 bytes).
  */
@@ -122,7 +125,8 @@ typedef struct __attribute__((packed)) {
     float gyro_z_rad_s;    /**< Angular Velocity Z (rad/s) */
     float depth_meters;    /**< Hydrostatic depth in meters (from MS5837) */
     uint8_t imu_status;    /**< IMU calibration & health flags (0 = Uncalibrated, 3 = High Precision) */
-    uint8_t reserved[7];   /**< CAN FD DLC=48 zero padding */
+    uint8_t depth_status;  /**< ROV_DEPTH_* status of the retained sample */
+    uint8_t reserved[6];   /**< CAN FD DLC=48 zero padding */
 } rov_nav_telemetry_t;
 
 /**

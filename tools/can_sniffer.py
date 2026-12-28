@@ -7,6 +7,7 @@ Purdue ROV 2026-2027.
 
 import sys
 import time
+import math
 import struct
 import argparse
 
@@ -115,7 +116,11 @@ def decode_msg(msg: can.Message):
     elif msg_id == CAN_ID_NAV_TELEMETRY:
         if len(data) in (41, 48):
             ts_us, qw, qx, qy, qz, gx, gy, gz, depth, status = _STRUCT_NAV_TS.unpack(data[:41])
-            print(f"[{ts}] [CAN 0x200] Nav [ts={ts_us}us]: Depth={depth:5.2f}m | Gyro=({gx:+.2f}, {gy:+.2f}, {gz:+.2f}) | Quat=({qw:.2f}, {qx:.2f}, {qy:.2f}, {qz:.2f}) | Cal={status}")
+            depth_status = data[41] if len(data) == 48 else 0
+            depth_text = "pending" if depth_status == 2 else "unavailable"
+            if depth_status in (0, 1) and math.isfinite(depth) and depth >= 0:
+                depth_text = f"{depth:5.2f}m"
+            print(f"[{ts}] [CAN 0x200] Nav [ts={ts_us}us]: Depth={depth_text} | Gyro=({gx:+.2f}, {gy:+.2f}, {gz:+.2f}) | Quat=({qw:.2f}, {qx:.2f}, {qy:.2f}, {qz:.2f}) | Cal={status}")
         elif len(data) == 33:
             qw, qx, qy, qz, gx, gy, gz, depth, status = _STRUCT_NAV_LEGACY.unpack(data[:33])
             print(f"[{ts}] [CAN 0x200] Nav (Legacy 33B): Depth={depth:5.2f}m | Gyro=({gx:+.2f}, {gy:+.2f}, {gz:+.2f}) | Quat=({qw:.2f}, {qx:.2f}, {qy:.2f}, {qz:.2f}) | Cal={status}")

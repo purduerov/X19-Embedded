@@ -13,6 +13,7 @@ import os
 import sys
 import time
 import socket
+import struct
 import select
 from typing import Optional
 
@@ -100,7 +101,7 @@ class PiCoreSilBridge:
         self.nav_count = 0
         self.env_count = 0
         self.power_count = 0
-        self.latest_depth = 0.0
+        self.latest_depth = None
         self.latest_temp = 0.0
         self.latest_env: Optional[EnvTelemetry] = None
         self.latest_power: Optional[PowerTelemetry] = None
@@ -223,7 +224,7 @@ class PiCoreSilBridge:
             except (ValueError, struct.error):
                 return
             self.nav_count += 1
-            self.latest_depth = nav.depth_meters
+            self.latest_depth = nav.depth_meters if nav.depth_available else None
 
             # Compute transport latency and propagate synchronized timestamp
             pi_now_us = int(time.time() * 1e6)
@@ -231,17 +232,19 @@ class PiCoreSilBridge:
             latency_us = pi_now_us - nav.timestamp_us if nav.timestamp_us > 0 else 0
             self.latest_latency_us = latency_us
 
-            # Repackage into X19-Core Protobuf SensorData message and publish over ZMQ
-            msg = telemetry_pb2.SensorData(
-                timestamp_us=ts_us,
-                acceleration=telemetry_pb2.Vector3D(x=0.0, y=0.0, z=-9.81),
-                angular_velocity=telemetry_pb2.Vector3D(
-                    x=nav.gyro_x_rad_s, y=nav.gyro_y_rad_s, z=nav.gyro_z_rad_s
-                ),
-                depth=nav.depth_meters,
-                temperature=self.latest_temp,
-            )
-            self.telemetry_pub.publish(msg)
+            # SensorData has no validity field. Skip the depth-bearing message
+            # until there is a measurement. The IMU topic remains independent.
+            if nav.depth_available:
+                msg = telemetry_pb2.SensorData(
+                    timestamp_us=ts_us,
+                    acceleration=telemetry_pb2.Vector3D(x=0.0, y=0.0, z=-9.81),
+                    angular_velocity=telemetry_pb2.Vector3D(
+                        x=nav.gyro_x_rad_s, y=nav.gyro_y_rad_s, z=nav.gyro_z_rad_s
+                    ),
+                    depth=nav.depth_meters,
+                    temperature=self.latest_temp,
+                )
+                self.telemetry_pub.publish(msg)
 
             # If ImuData protobuf message is supported, also publish to "imu" topic
             if self.imu_pub is not None:

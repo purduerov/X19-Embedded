@@ -3,6 +3,7 @@ Purdue ROV Software-in-the-Loop (SIL) Protocol Definitions for Python.
 Matches the C framing used in rov_can_protocol.h and sil_bridge_server.c.
 """
 
+import math
 import struct
 import sys
 from dataclasses import dataclass
@@ -171,17 +172,29 @@ class NavTelemetry:
     depth_meters: float
     imu_status: int
     timestamp_us: int = 0
+    depth_status: int = 0  # legacy (0), valid (1), pending (2), unavailable (3)
+
+    @property
+    def depth_available(self) -> bool:
+        return self.depth_status in (0, 1) and math.isfinite(self.depth_meters) and self.depth_meters >= 0.0
+
+    @property
+    def depth_label(self) -> str:
+        if self.depth_available:
+            return f"{self.depth_meters:.2f} m"
+        return "Pending" if self.depth_status == 2 else "Unavailable"
 
     @classmethod
     def unpack(cls, data: bytes) -> "NavTelemetry":
-        if len(data) >= 41:
+        if len(data) in (41, 48):
             ts_us, qw, qx, qy, qz, gx, gy, gz, depth, status = _STRUCT_NAV_TS.unpack(data[:41])
             return cls(
                 q_w=qw, q_x=qx, q_y=qy, q_z=qz,
                 gyro_x_rad_s=gx, gyro_y_rad_s=gy, gyro_z_rad_s=gz,
-                depth_meters=depth, imu_status=status, timestamp_us=ts_us
+                depth_meters=depth, imu_status=status, timestamp_us=ts_us,
+                depth_status=data[41] if len(data) >= 48 else 0,
             )
-        elif len(data) >= 33:
+        elif len(data) == 33:
             qw, qx, qy, qz, gx, gy, gz, depth, status = _STRUCT_NAV_LEGACY.unpack(data[:33])
             return cls(
                 q_w=qw, q_x=qx, q_y=qy, q_z=qz,
@@ -189,7 +202,7 @@ class NavTelemetry:
                 depth_meters=depth, imu_status=status, timestamp_us=0
             )
         else:
-            raise ValueError(f"NavTelemetry requires at least 33 bytes, got {len(data)}")
+            raise ValueError(f"NavTelemetry requires 33, 41 or 48 bytes, got {len(data)}")
 
 @dataclass
 class EnvTelemetry:

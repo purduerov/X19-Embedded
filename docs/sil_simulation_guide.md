@@ -5,6 +5,29 @@
 
 ---
 
+## Navigation depth status
+
+Navigation frame `0x200` remains 48 bytes. Byte 41 (zero-based) was reserved
+and now carries `depth_status`. All other field offsets are unchanged.
+
+| Value | Meaning | Consumer behavior |
+|---|---|---|
+| 0 | Legacy sender, status unknown | Accept plausible readings for compatibility. Zero may also mean sensor failure. |
+| 1 | Measured | Zero is a valid surface measurement. |
+| 2 | Waiting for first measurement | Wait for a completed pressure and temperature conversion. |
+| 3 | Sensor unavailable | Ignore the placeholder depth until a good measurement arrives. |
+
+Python clients also read older 33- and 41-byte records as legacy. They
+discard truncated frames and treat unknown status codes as unavailable.
+The stimulus check fails on unavailable data or a stream that ends while
+pending. A failed startup is retried every five seconds. A busy conversion
+retains the previous status.
+
+The companion bridge withholds `SensorData` while depth is invalid because
+its scalar depth field has no presence or validity bit. This also pauses
+the angular velocity in that message. A separate IMU topic continues when
+the companion schema supplies it. Consumers must detect stale samples.
+
 ## 1. Overview
 
 The X19 SIL framework enables testing **100% of subsea STM32 microcontroller firmware state machines**, CAN FD protocol serialization, and companion computer communications on host machines (Windows, macOS, Linux/WSL2, and CI).
@@ -141,7 +164,7 @@ python tools/can_stimulus.py --mode sil --node2-arm
 | `--node2-thruster N US` | channel `N` held `US` past the 250 ms watchdog with the other seven neutral, then released |
 | `--node2-all US` | all eight channels held `US` past the watchdog, then released |
 | `--node2-solenoid MASK` | the mask energises one coil per valve, the board reports that mask back, then releases to `0x0000` |
-| `--node2-depth S` | `0x200` depth telemetry decodes at the design rate |
+| `--node2-depth S` | `0x200` meets the design rate and ends with usable depth |
 | `--node3-power` | `0x300` power telemetry decodes, with status flags clear |
 | `--emergency-break` | the authorized `AA 55 01` frame latches the brake, an unauthorized `AA 56 01` is ignored, and a later 1800 us command does not resume thrust |
 | `--raw-send ID:HEX` | the write reached the transport; asserts nothing about the vehicle |

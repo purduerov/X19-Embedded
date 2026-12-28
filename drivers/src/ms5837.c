@@ -16,6 +16,8 @@
 #define MS5837_CMD_CONVERT_D1       0x48U
 #define MS5837_CMD_CONVERT_D2       0x58U
 #define MS5837_CMD_PROM_BASE        0xA0U
+#define MS5837_RESET_TIME_MS        10U
+#define MS5837_RETRY_MS             5000U
 #define MS5837_CONVERSION_TIME_MS   20U
 #define MS5837_02BA_30BA_SEPARATION 37000U
 
@@ -176,35 +178,25 @@ static void ms5837_compensate(ms5837_dev_t *dev) {
     }
 }
 
-rov_status_t ms5837_init(ms5837_dev_t *dev, const rov_i2c_bus_t *bus) {
-    if (!dev) {
-        return ROV_ERR_INVALID_ARG;
-    }
-
-    memset(dev, 0, sizeof(*dev));
-
-    if (!bus || !bus->write || !bus->read) {
-        return ROV_ERR_INVALID_ARG;
-    }
-    dev->bus = bus;
-    dev->cached_fluid_density = -1.0f;
+static bool start_reset(ms5837_dev_t *dev) {
+    dev->conversion_start_ms = time_get_ms();
+    dev->prom_index = 0U;
     dev->state = MS5837_STATE_IDLE;
+    if (!ms5837_write_command(dev, MS5837_CMD_RESET))
+        return false;
+    dev->state = MS5837_STATE_READ_PROM;
+    return true;
+}
 
-    if (!ms5837_write_command(dev, MS5837_CMD_RESET)) {
+static rov_status_t read_prom_step(ms5837_dev_t *dev) {
+    uint8_t index = dev->prom_index;
+    if (index >= 7U || !ms5837_read_prom_word(dev, index, &dev->cal_coeffs[index])) {
+        dev->state = MS5837_STATE_IDLE;
         return ROV_ERROR;
     }
-
-    /*
-     * Reset is only performed during initialization.
-     * D1/D2 conversions below remain nonblocking.
-     */
-    delay_ms(10U);
-
-    for (uint8_t i = 0U; i < 7U; i++) {
-        if (!ms5837_read_prom_word(dev, i, &dev->cal_coeffs[i])) {
-            return ROV_ERROR;
-        }
-    }
+    if (++dev->prom_index < 7U)
+        return ROV_BUSY;
+    dev->state = MS5837_STATE_IDLE;
 
     bool prom_all_zero = true;
     for (uint8_t i = 0U; i < 7U; i++) {
@@ -232,16 +224,49 @@ rov_status_t ms5837_init(ms5837_dev_t *dev, const rov_i2c_bus_t *bus) {
     return ROV_OK;
 }
 
+rov_status_t ms5837_init(ms5837_dev_t *dev, const rov_i2c_bus_t *bus) {
+    if (!dev)
+        return ROV_ERR_INVALID_ARG;
+    memset(dev, 0, sizeof(*dev));
+    if (!bus || !bus->write || !bus->read)
+        return ROV_ERR_INVALID_ARG;
+    dev->bus = bus;
+    dev->cached_fluid_density = -1.0f;
+    if (!start_reset(dev))
+        return ROV_ERROR;
+
+    /* Synchronous first bring-up before arming. Running retries below read
+     * at most one PROM word per poll and never delay the actuator loop. */
+    delay_ms(MS5837_RESET_TIME_MS);
+    rov_status_t status;
+    do {
+        status = read_prom_step(dev);
+    } while (status == ROV_BUSY);
+    return status;
+}
+
+static rov_status_t retry_init(ms5837_dev_t *dev, uint32_t now) {
+    uint32_t elapsed = now - dev->conversion_start_ms;
+    if (dev->state != MS5837_STATE_READ_PROM) {
+        if (!dev->bus || elapsed < MS5837_RETRY_MS || !start_reset(dev))
+            return ROV_ERROR;
+        return ROV_BUSY;
+    }
+    if (elapsed < MS5837_RESET_TIME_MS)
+        return ROV_BUSY;
+    rov_status_t status = read_prom_step(dev);
+    /* A valid PROM is not yet a completed depth conversion. */
+    return status == ROV_OK ? ROV_BUSY : status;
+}
+
 rov_status_t ms5837_read_pressure_depth(ms5837_dev_t *dev, float fluid_density_kg_m3) {
     if (!dev || !isfinite(fluid_density_kg_m3) || fluid_density_kg_m3 <= 0.0f) {
         return ROV_ERR_INVALID_ARG;
     }
 
-    if (!dev->initialized) {
-        return ROV_ERROR;
-    }
-
     uint32_t now = time_get_ms();
+    if (!dev->initialized)
+        return retry_init(dev, now);
 
     switch (dev->state) {
     case MS5837_STATE_IDLE:

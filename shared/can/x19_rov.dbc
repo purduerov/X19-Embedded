@@ -104,6 +104,7 @@ BO_ 512 NAV_TELEMETRY: 48 CONTROL_BOARD
  SG_ gyro_z_rad_s : 256|32@1- (1,0) [-100|100] "rad/s" PI_CORE
  SG_ depth_meters : 288|32@1- (1,0) [-1|100] "m" PI_CORE
  SG_ imu_status : 320|8@1+ (1,0) [0|255] "" PI_CORE
+ SG_ depth_status : 328|8@1+ (1,0) [0|3] "" PI_CORE
 
 BO_ 528 ENV_TELEMETRY: 20 PI_SHIELD
  SG_ pressure_hpa : 0|32@1- (1,0) [0|2000] "hPa" PI_CORE
@@ -177,6 +178,8 @@ BA_ "VFrameFormat" BO_ 768 14;
 BA_ "VFrameFormat" BO_ 784 14;
 BA_ "VFrameFormat" BO_ 1792 14;
 BA_ "VFrameFormat" BO_ 1793 14;
+
+CM_ SG_ 512 depth_status "0 legacy, 1 measured, 2 pending, 3 unavailable. Ignore depth for any other code.";
 
 SIG_VALTYPE_ 512 q_w : 1;
 SIG_VALTYPE_ 512 q_x : 1;

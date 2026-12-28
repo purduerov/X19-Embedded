@@ -41,9 +41,11 @@ The G474 and F4 bench targets lack a DShot transmitter. The normal Node 2
 application stays disarmed if DShot initialization fails. The C542 CubeMX2
 build links DShot and HAL2 I2C1. The depth sensor uses PB10 for SCL and PA12
 for SDA at 100 kHz, as specified in the [control board pinout](node2_control_board_pinout.md).
-Verify the physical sensor, PROM CRC and depth on the bench. A zero depth
-can still indicate an unavailable sensor. The link check only confirms that
-the transfer functions are present.
+Verify the physical sensor, PROM CRC and depth on the bench. The link check
+only confirms that the transfer functions are present. After a startup
+failure the MS5837 driver retries reset and calibration every five seconds,
+reading one PROM word per poll. Check the [navigation depth status](sil_simulation_guide.md#navigation-depth-status)
+before using the depth value. Older firmware can report zero on failure.
 
 The host tests compile each active platform against a separate fake HAL.
 The G474 explicitly leaves LED and solenoid controls inactive. PA5 belongs

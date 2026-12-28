@@ -21,6 +21,34 @@ void test_ms5837_driver(void) {
     mock_sensors_set_ms5837_valid(false);
     assert(ms5837_init(&dev, bsp_i2c_bus()) == ROV_ERR_CRC_MISMATCH);
 
+    /* A late sensor must recover without another blocking delay, even if
+     * a PROM word fails after the first reset and the clock wraps. */
+    mock_bsp_set_time_ms(UINT32_MAX - 100U);
+    mock_bsp_i2c_set_fault(ROV_TIMEOUT);
+    assert(ms5837_init(&dev, bsp_i2c_bus()) == ROV_ERROR);
+    mock_bsp_i2c_set_fault(ROV_OK);
+    mock_sensors_set_ms5837_valid(true);
+    mock_bsp_advance_time_ms(4999U);
+    assert(ms5837_read_pressure_depth(&dev, 1000.0f) == ROV_ERROR);
+    mock_bsp_advance_time_ms(1U);
+    uint32_t before = time_get_ms();
+    assert(ms5837_read_pressure_depth(&dev, 1000.0f) == ROV_BUSY);
+    assert(time_get_ms() == before && !dev.initialized);
+    mock_bsp_advance_time_ms(9U);
+    assert(ms5837_read_pressure_depth(&dev, 1000.0f) == ROV_BUSY && dev.prom_index == 0U);
+    mock_bsp_advance_time_ms(1U);
+    mock_bsp_i2c_set_fault(ROV_TIMEOUT);
+    assert(ms5837_read_pressure_depth(&dev, 1000.0f) == ROV_ERROR);
+    mock_bsp_i2c_set_fault(ROV_OK);
+    mock_bsp_advance_time_ms(4990U);
+    assert(ms5837_read_pressure_depth(&dev, 1000.0f) == ROV_BUSY);
+    mock_bsp_advance_time_ms(10U);
+    for (uint8_t word = 0; word < 7U; ++word) {
+        assert(ms5837_read_pressure_depth(&dev, 1000.0f) == ROV_BUSY);
+        assert(dev.prom_index == word + 1U);
+    }
+    assert(dev.initialized);
+
     /* Negative test: NULL pointer and invalid density */
     assert(ms5837_init(NULL, bsp_i2c_bus()) == ROV_ERR_INVALID_ARG);
     assert(ms5837_init(&dev, NULL) == ROV_ERR_INVALID_ARG);

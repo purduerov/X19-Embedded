@@ -2833,6 +2833,15 @@ class TestStimulusVehicleCheckFailures(unittest.TestCase):
         self.assertFalse(result.passed)
         self.assertIn("could not be decoded as NavTelemetry", result.detail)
 
+    def test_node2_depth_distinguishes_surface_from_sensor_loss(self):
+        for code, expected in [(0, True), (1, True), (2, False), (3, False), (255, False)]:
+            with self.subTest(depth_status=code):
+                packet = nav_payload(depth_meters=0.0) + bytes([code]) + bytes(6)
+                result = self._telemetry_tester(
+                    CAN_ID_NAV_TELEMETRY, packet
+                ).monitor_node2_depth(duration_s=0.05)
+                self.assertEqual(result.passed, expected, result.detail)
+
     def test_node2_depth_fails_on_a_negative_depth(self):
         result = self._telemetry_tester(
             CAN_ID_NAV_TELEMETRY, nav_payload(depth_meters=-1.0)

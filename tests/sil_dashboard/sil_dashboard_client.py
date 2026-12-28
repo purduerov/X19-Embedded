@@ -349,7 +349,7 @@ class SilDashboardClient:
         self.pipeline_core_can_hex: str = "DC 05 DC 05 DC 05 DC 05 DC 05 DC 05 DC 05 DC 05"
         self.pipeline_core_to_surface: Dict[str, Any] = {
             "timestamp_us": int(time.time() * 1e6),
-            "depth": 0.0,
+            "depth": None,
             "temp": 22.5,
             "gyro_x": 0.0,
             "gyro_y": 0.0,
@@ -357,7 +357,7 @@ class SilDashboardClient:
             "accel_x": 0.0,
             "accel_y": 0.0,
             "accel_z": 9.81,
-            "raw_hex": "08 00 1D 00 00 00 00 25 00 00 B4 41",
+            "raw_hex": "",
         }
 
     def start_server_process(self) -> bool:
@@ -986,22 +986,23 @@ class SilDashboardClient:
                         except ValueError:
                             continue
                         self.nav_data = nav
-                        summary = f"Depth: {nav.depth_meters:.2f}m, YawRate: {nav.gyro_z_rad_s:.3f}rad/s, Q:({nav.q_w:.2f},{nav.q_x:.2f},{nav.q_y:.2f},{nav.q_z:.2f})"
-                        self.history_depth.append(nav.depth_meters)
-                        self.history_time.append(time.time())
-                        if len(self.history_depth) > 100:
-                            self.history_depth.pop(0)
-                            self.history_time.pop(0)
+                        summary = f"Depth: {nav.depth_label}, YawRate: {nav.gyro_z_rad_s:.3f}rad/s, Q:({nav.q_w:.2f},{nav.q_x:.2f},{nav.q_y:.2f},{nav.q_z:.2f})"
+                        if nav.depth_available:
+                            self.history_depth.append(nav.depth_meters)
+                            self.history_time.append(time.time())
+                            if len(self.history_depth) > 100:
+                                self.history_depth.pop(0)
+                                self.history_time.pop(0)
 
                         # Update pipeline Core -> Surface translation
                         raw_bytes = b""
                         raw_hex = ""
-                        depth_val = nav.depth_meters
+                        depth_val = nav.depth_meters if nav.depth_available else None
                         temp_val = self.env_data.temperature_c if self.env_data else 22.5
                         gx, gy, gz = nav.gyro_x_rad_s, nav.gyro_y_rad_s, nav.gyro_z_rad_s
                         ts_us = int(time.time() * 1e6)
 
-                        if HAVE_PROTOBUF and telemetry_pb2:
+                        if nav.depth_available and HAVE_PROTOBUF and telemetry_pb2:
                             try:
                                 sdata = telemetry_pb2.SensorData(
                                     timestamp_us=ts_us,
@@ -1026,7 +1027,7 @@ class SilDashboardClient:
                                 "accel_x": 0.0,
                                 "accel_y": 0.0,
                                 "accel_z": 9.81,
-                                "raw_hex": raw_hex or "08 00 1D 00 00 00 00 25 00 00 B4 41",
+                                "raw_hex": raw_hex,
                                 "raw_bytes": raw_bytes,
                             }
 

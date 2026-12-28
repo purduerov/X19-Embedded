@@ -38,6 +38,7 @@ static uint32_t g_slew_remainder_ms = 0U;
 static bmi270_dev_t g_imu_dev;
 static bool g_imu_ready;
 static ms5837_dev_t g_depth_dev;
+static uint8_t g_depth_status;
 static uint32_t g_last_nav_time = 0;
 static uint32_t g_last_ramp_time = 0;
 static bool g_can_ready = false;
@@ -87,7 +88,7 @@ void node2_app_init(void) {
     }
 
     g_imu_ready = bmi270_init(&g_imu_dev) == ROV_OK;
-    ms5837_init(&g_depth_dev, bsp_i2c_bus());
+    g_depth_status = ms5837_init(&g_depth_dev, bsp_i2c_bus()) == ROV_OK ? ROV_DEPTH_PENDING : ROV_DEPTH_UNAVAILABLE;
 
     g_last_nav_time = 0;
     g_last_ramp_time = 0;
@@ -213,6 +214,9 @@ void node2_app_step(void) {
         if ((depth_status != ROV_OK && depth_status != ROV_BUSY) || !isfinite(g_depth_dev.depth_meters) ||
             g_depth_dev.depth_meters < 0.0f) {
             g_depth_dev.depth_meters = 0.0f;
+            g_depth_status = ROV_DEPTH_UNAVAILABLE;
+        } else if (depth_status == ROV_OK) {
+            g_depth_status = ROV_DEPTH_VALID;
         }
 
         rov_nav_telemetry_t nav = {0};
@@ -235,6 +239,7 @@ void node2_app_step(void) {
             nav.gyro_z_rad_s = 0.0f;
         }
         nav.depth_meters = g_depth_dev.depth_meters;
+        nav.depth_status = g_depth_status;
         nav.imu_status = imu_status == ROV_OK ? g_imu_dev.status_flags : 0U;
 
         uint8_t tx_buf[64];

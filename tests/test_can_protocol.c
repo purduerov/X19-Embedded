@@ -44,7 +44,8 @@ void test_nav_telemetry_pack_unpack(void) {
                                     .gyro_y_rad_s = -0.12f,
                                     .gyro_z_rad_s = 0.01f,
                                     .depth_meters = 12.45f,
-                                    .imu_status = 3};
+                                    .imu_status = 3,
+                                    .depth_status = ROV_DEPTH_VALID};
 
     uint8_t buffer[64];
     size_t len = 0;
@@ -59,6 +60,7 @@ void test_nav_telemetry_pack_unpack(void) {
     assert(decoded.timestamp_us == original.timestamp_us);
     assert(decoded.depth_meters == original.depth_meters);
     assert(decoded.imu_status == 3);
+    assert(buffer[41] == 1U && decoded.depth_status == ROV_DEPTH_VALID);
     (void)status;
     (void)len;
     (void)decoded;

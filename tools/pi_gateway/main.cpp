@@ -503,13 +503,20 @@ class PiGateway {
         } else if (frame.id == ROV_CAN_ID_NAV_TELEMETRY) {
             if (rov_can_unpack_nav_telemetry(frame.data, frame.len, &latest_nav) == ROV_OK) {
                 if (verbose) {
-                    std::printf(
-                        "[NAV 0x200] Depth: %5.2fm | Gyro: (%+5.2f, %+5.2f, %+5.2f) | Quat: (%4.2f, %4.2f, %4.2f, "
-                        "%4.2f)\n",
-                        static_cast<double>(latest_nav.depth_meters), static_cast<double>(latest_nav.gyro_x_rad_s),
-                        static_cast<double>(latest_nav.gyro_y_rad_s), static_cast<double>(latest_nav.gyro_z_rad_s),
-                        static_cast<double>(latest_nav.q_w), static_cast<double>(latest_nav.q_x),
-                        static_cast<double>(latest_nav.q_y), static_cast<double>(latest_nav.q_z));
+                    if ((latest_nav.depth_status == ROV_DEPTH_VALID || latest_nav.depth_status == ROV_DEPTH_LEGACY) &&
+                        std::isfinite(latest_nav.depth_meters) && latest_nav.depth_meters >= 0.0f) {
+                        std::printf("[NAV 0x200] Depth: %5.2fm", static_cast<double>(latest_nav.depth_meters));
+                    } else {
+                        std::printf("[NAV 0x200] Depth: %s",
+                                    latest_nav.depth_status == ROV_DEPTH_PENDING ? "pending" : "unavailable");
+                    }
+                    std::printf(" | Gyro: (%+5.2f, %+5.2f, %+5.2f) | Quat: (%4.2f, %4.2f, %4.2f, "
+                                "%4.2f)\n",
+                                static_cast<double>(latest_nav.gyro_x_rad_s),
+                                static_cast<double>(latest_nav.gyro_y_rad_s),
+                                static_cast<double>(latest_nav.gyro_z_rad_s), static_cast<double>(latest_nav.q_w),
+                                static_cast<double>(latest_nav.q_x), static_cast<double>(latest_nav.q_y),
+                                static_cast<double>(latest_nav.q_z));
                 }
             }
         } else if (frame.id == ROV_CAN_ID_ENV_TELEMETRY) {

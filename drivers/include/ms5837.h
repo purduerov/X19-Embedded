@@ -16,7 +16,12 @@
 extern "C" {
 #endif
 
-typedef enum { MS5837_STATE_IDLE = 0, MS5837_STATE_WAIT_D1, MS5837_STATE_WAIT_D2 } ms5837_state_t;
+typedef enum {
+    MS5837_STATE_IDLE = 0,
+    MS5837_STATE_WAIT_D1,
+    MS5837_STATE_WAIT_D2,
+    MS5837_STATE_READ_PROM
+} ms5837_state_t;
 
 typedef struct {
     const rov_i2c_bus_t *bus;
@@ -31,6 +36,7 @@ typedef struct {
     uint32_t conversion_start_ms;
 
     ms5837_state_t state;
+    uint8_t prom_index;
     bool initialized;
     bool is_model_02ba;
 
@@ -39,6 +45,7 @@ typedef struct {
 } ms5837_dev_t;
 
 rov_status_t ms5837_init(ms5837_dev_t *dev, const rov_i2c_bus_t *bus);
+/** Poll conversions and retry a failed initialization without waiting in the caller. */
 rov_status_t ms5837_read_pressure_depth(ms5837_dev_t *dev, float fluid_density_kg_m3);
 rov_status_t ms5837_read_sync(ms5837_dev_t *dev, float fluid_density_kg_m3);
 

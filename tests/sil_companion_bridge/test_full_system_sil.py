@@ -14,6 +14,8 @@ Tests:
 import math
 import os
 import socket
+import struct
+from unittest.mock import Mock, patch
 import sys
 import time
 import subprocess
@@ -82,6 +84,53 @@ def find_server_binary() -> str:
             return c
     # Fallback to default
     return candidates[0]
+
+class TestTelemetryBridge(unittest.TestCase):
+    def setUp(self):
+        # Use Core's real SensorData schema without opening any ZMQ sockets.
+        with patch("pi_core_sil_bridge.Publisher", side_effect=lambda **kwargs: Mock()), \
+             patch("pi_core_sil_bridge.Subscriber"):
+            self.bridge = PiCoreSilBridge()
+        self.addCleanup(self.bridge.close)
+
+    @staticmethod
+    def nav_frame(status):
+        return struct.pack("<Q8fBB6x", 100, 1, 0, 0, 0, 0, 0, 0, 0, 1, status)
+
+    def test_truncated_telemetry_does_not_stop_next_publication(self):
+        bridge = self.bridge
+        for can_id, size in ((0x200, 32), (0x200, 40), (0x200, 47), (0x210, 16), (0x300, 19)):
+            with self.subTest(can_id=can_id, size=size):
+                bridge._process_can_frame(can_id, bytes(size))
+        self.assertEqual((bridge.nav_count, bridge.env_count, bridge.power_count), (0, 0, 0))
+        self.assertIsNone(bridge.latest_depth)
+        self.assertIsNone(bridge.latest_env)
+        self.assertIsNone(bridge.latest_power)
+        bridge.telemetry_pub.publish.assert_not_called()
+        bridge._process_can_frame(0x200, self.nav_frame(1))
+        bridge.telemetry_pub.publish.assert_called_once()
+
+    def test_depth_dropout_does_not_publish_a_false_surface_reading(self):
+        bridge = self.bridge
+        # Some versions of Core also provide a dedicated IMU topic.
+        bridge.imu_pub = Mock()
+        with patch.object(core_telemetry_pb2, "ImuData", create=True), \
+             patch.object(core_telemetry_pb2, "Quaternion", create=True):
+            for status in (2, 3, 255):
+                bridge._process_can_frame(0x200, self.nav_frame(status))
+                self.assertIsNone(bridge.latest_depth)
+            bridge.telemetry_pub.publish.assert_not_called()
+            self.assertEqual(bridge.imu_pub.publish.call_count, 3)
+            bridge._process_can_frame(0x200, self.nav_frame(1))
+            self.assertEqual(bridge.latest_depth, 0.0)
+            self.assertEqual(bridge.telemetry_pub.publish.call_args.args[0].depth, 0.0)
+            bridge._process_can_frame(0x200, self.nav_frame(3))
+            self.assertIsNone(bridge.latest_depth)
+            bridge.telemetry_pub.publish.assert_called_once()
+            for packet in (self.nav_frame(0), self.nav_frame(0)[:41], self.nav_frame(0)[8:41]):
+                bridge._process_can_frame(0x200, packet)
+            self.assertEqual(bridge.telemetry_pub.publish.call_count, 4)
+
 
 class TestJoystickMixer(unittest.TestCase):
     def test_axis_allocation_matches_plant_geometry(self):

@@ -75,6 +75,9 @@ class TestCanSniffer(unittest.TestCase):
         for packet, arb_id, text in (
             (nav, 0x200, "ts=1234567us"),
             (nav[:41], 0x200, "Depth=12.25m"),
+            (nav[:41] + bytes([1]) + bytes(6), 0x200, "Depth=12.25m"),
+            (nav[:41] + bytes([2]) + bytes(6), 0x200, "Depth=pending"),
+            (nav[:41] + bytes([3]) + bytes(6), 0x200, "Depth=unavailable"),
             (nav[:40], 0x200, "Malformed"),
             (env, 0x210, "5.20V @ 2500mA"),
             (env[:17], 0x210, "5.20V @ 2500mA"),

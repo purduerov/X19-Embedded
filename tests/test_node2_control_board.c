@@ -350,6 +350,7 @@ void test_node2_nav_telemetry_stream(void) {
     assert(rov_can_unpack_nav_telemetry(tx_data, tx_len, &nav) == ROV_OK);
     assert(nav.q_w > 0.70f && nav.q_w < 0.71f);
     assert(nav.gyro_z_rad_s > 0.09f && nav.gyro_z_rad_s < 0.11f);
+    assert(nav.depth_status == ROV_DEPTH_VALID);
     assert(nav.depth_meters > 12.0f && nav.depth_meters < 13.0f);
     assert(nav.imu_status == 3);
 
@@ -359,6 +360,7 @@ void test_node2_nav_telemetry_stream(void) {
     assert(mock_can_find_latest_tx(ROV_CAN_ID_NAV_TELEMETRY, tx_data, &tx_len));
     assert(rov_can_unpack_nav_telemetry(tx_data, tx_len, &nav) == ROV_OK);
     /* Depth must be preserved from previous reading (~12.5m), NOT 0.0m! */
+    assert(nav.depth_status == ROV_DEPTH_VALID);
     assert(nav.depth_meters > 12.0f && nav.depth_meters < 13.0f);
 
     for (size_t i = 0; i < sizeof(nav.reserved); ++i) {
@@ -372,10 +374,45 @@ void test_node2_nav_telemetry_stream(void) {
         node2_app_step(); /* Invalid conversion, then ROV_BUSY */
         assert(mock_can_find_latest_tx(ROV_CAN_ID_NAV_TELEMETRY, tx_data, &tx_len));
         assert(rov_can_unpack_nav_telemetry(tx_data, tx_len, &nav) == ROV_OK);
-        assert(nav.depth_meters == 0.0f);
+        assert(nav.depth_status == ROV_DEPTH_UNAVAILABLE && nav.depth_meters == 0.0f);
     }
 
     printf("[PASS] test_node2_nav_telemetry_stream\n");
+}
+
+static rov_nav_telemetry_t read_nav_after(uint32_t elapsed_ms) {
+    mock_bsp_advance_time_ms(elapsed_ms);
+    uint32_t now = time_get_ms();
+    node2_app_step();
+    assert(time_get_ms() == now);
+    uint8_t buf[64], len;
+    rov_nav_telemetry_t nav;
+    assert(mock_can_find_latest_tx(ROV_CAN_ID_NAV_TELEMETRY, buf, &len));
+    assert(rov_can_unpack_nav_telemetry(buf, len, &nav) == ROV_OK);
+    return nav;
+}
+
+static void test_depth_at_surface_and_after_late_start(void) {
+    setup();
+    node2_app_init();
+    assert(read_nav_after(10U).depth_status == ROV_DEPTH_PENDING);
+    assert(read_nav_after(20U).depth_status == ROV_DEPTH_PENDING);
+    rov_nav_telemetry_t nav = read_nav_after(20U);
+    assert(nav.depth_status == ROV_DEPTH_VALID && nav.depth_meters == 0.0f);
+
+    setup();
+    mock_sensors_set_ms5837_valid(false);
+    node2_app_init();
+    mock_bsp_set_auto_advance_delay(true);
+    nav = read_nav_after(10U);
+    assert(nav.depth_status == ROV_DEPTH_UNAVAILABLE && nav.depth_meters == 0.0f);
+    mock_sensors_set_ms5837(1993.915f, 15.0f);
+    assert(read_nav_after(4990U).depth_status == ROV_DEPTH_UNAVAILABLE);
+    for (unsigned i = 0; i < 8; ++i)
+        assert(read_nav_after(10U).depth_status == ROV_DEPTH_UNAVAILABLE);
+    assert(read_nav_after(20U).depth_status == ROV_DEPTH_UNAVAILABLE);
+    nav = read_nav_after(20U);
+    assert(nav.depth_status == ROV_DEPTH_VALID && fabsf(nav.depth_meters - 10.0f) < 0.01f);
 }
 
 void test_node2_time_sync_and_latency_response(void) {
@@ -493,6 +530,7 @@ int main(void) {
     test_node2_emergency_break_cutoff();
     test_node2_solenoid_command();
     test_node2_nav_telemetry_stream();
+    test_depth_at_surface_and_after_late_start();
     test_node2_time_sync_and_latency_response();
     printf("All Node 2 SIL Tests Passed Successfully!\n");
     return 0;

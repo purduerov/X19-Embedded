@@ -861,6 +861,8 @@ class VehicleStimulusTester:
                 name, False, f"0x200 frame could not be decoded as NavTelemetry: {exc}"
             )
         for index, record in enumerate(records):
+            if record.depth_status not in (0, 1, 2):
+                return CheckResult(name, False, f"0x200 frame {index} reports depth unavailable")
             values = {
                 "q_w": record.q_w,
                 "q_x": record.q_x,
@@ -892,6 +894,8 @@ class VehicleStimulusTester:
                     "planned dive",
                 )
         last = records[-1]
+        if not last.depth_available:
+            return CheckResult(name, False, "0x200 stream ended without a usable depth sample")
         if sim_hz is None:
             rate_text = (
                 f"{len(records)} frame(s) at {wall_hz:.0f} Hz wall in {duration_s:.1f} s; the "
