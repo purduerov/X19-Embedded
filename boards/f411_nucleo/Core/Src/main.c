@@ -89,9 +89,11 @@ int main(void) {
 
     /* Initialize all configured peripherals */
     MX_GPIO_Init();
+#ifndef X19_I2C_SCANNER
     if (HAL_GetDEVID() != 0x431) {
         MX_CAN1_Init();
     }
+#endif
     MX_USART2_UART_Init();
     /* USER CODE BEGIN 2 */
     /* Hand over execution to Application Layer (Src/app.c).

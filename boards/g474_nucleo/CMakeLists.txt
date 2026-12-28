@@ -7,8 +7,9 @@ enable_language(C ASM)
 
 add_subdirectory(cmake/stm32cubemx)
 
-# Hardware Platform Library
-add_library(g474_platform STATIC
+# Always link board implementations. With a static archive a driver can
+# resolve its first BSP reference to the weak fallback in rov_shared.
+add_library(g474_platform OBJECT
     platform/bsp_g474.c
     platform/platform_time.c
     platform/platform_i2c.c
@@ -111,5 +112,5 @@ target_include_directories(g474_sandbox.elf PRIVATE
 
 # 5. Diagnostic I2C Scanner
 add_g474_node_executable(g474_i2c_scanner.elf
-    "Core/Src/diagnostic_i2c_scan.c"
+    "../../nodes/testing_and_rnd/Src/diagnostic_i2c_scan.c"
 )

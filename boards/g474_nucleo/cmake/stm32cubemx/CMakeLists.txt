@@ -49,7 +49,7 @@ set(STM32_Drivers_Src
 add_library(STM32_Drivers_G474 STATIC ${STM32_Drivers_Src})
 target_compile_definitions(STM32_Drivers_G474 PUBLIC ${MX_Defines_Syms})
 target_include_directories(STM32_Drivers_G474 PUBLIC ${MX_Include_Dirs})
-target_compile_options(STM32_Drivers_G474 PUBLIC -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb -w)
+target_compile_options(STM32_Drivers_G474 PRIVATE -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb -w)
 
 add_library(stm32cubemx_g474 INTERFACE)
 target_link_libraries(stm32cubemx_g474 INTERFACE STM32_Drivers_G474)

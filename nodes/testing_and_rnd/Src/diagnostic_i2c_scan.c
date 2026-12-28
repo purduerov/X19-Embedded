@@ -6,23 +6,9 @@
 
 #include "app.h"
 #include "bsp.h"
-#include "main.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
-
-#if defined(HAL_I2C_MODULE_ENABLED)
-extern I2C_HandleTypeDef hi2c1;
-
-static bool i2c_probe_device(uint8_t addr) {
-    return HAL_I2C_IsDeviceReady(&hi2c1, (uint16_t)(addr << 1U), 2, 5) == HAL_OK;
-}
-#else
-static bool i2c_probe_device(uint8_t addr) {
-    (void)addr;
-    return false;
-}
-#endif
 
 void app_main(void) {
     bsp_init();
@@ -32,6 +18,7 @@ void app_main(void) {
     printf("======================================================\r\n");
     printf("     0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F\r\n");
 
+    bool found[128] = {false};
     uint8_t count = 0;
     for (uint8_t row = 0; row < 128; row += 16) {
         printf("%02X: ", row);
@@ -39,13 +26,15 @@ void app_main(void) {
             uint8_t addr = row + col;
             if (addr < 0x08 || addr > 0x77) {
                 printf("   ");
-            } else if (i2c_probe_device(addr)) {
+            } else if (bsp_i2c_probe(addr)) {
+                found[addr] = true;
                 printf("%02X ", addr);
                 count++;
             } else {
                 printf("-- ");
             }
         }
+        bsp_watchdog_kick();
         printf("\r\n");
     }
 
@@ -53,7 +42,7 @@ void app_main(void) {
     printf("Scan complete: found %u device(s).\r\n", count);
 
     for (uint8_t addr = 0x08; addr <= 0x77; addr++) {
-        if (i2c_probe_device(addr)) {
+        if (found[addr]) {
             const char *desc = "Unknown device";
             if (addr == 0x76) {
                 desc = "MS5837 Depth Sensor / Bosch BME280";

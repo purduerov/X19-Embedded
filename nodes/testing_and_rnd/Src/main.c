@@ -25,6 +25,9 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "app.h"
+#ifdef X19_RND_SELECTOR
+#include "bench_config.h"
+#endif
 #include "bsp.h"
 #include <stdio.h>
 #include <string.h>
@@ -89,9 +92,12 @@ int main(void) {
 
     /* Initialize all configured peripherals */
     MX_GPIO_Init();
+#ifndef BENCH_APP_RND_SCANNER
+    /* PB8/PB9 belong to the bit-banged I2C bus in the scanner build. */
     if (HAL_GetDEVID() != 0x431) {
         MX_CAN1_Init();
     }
+#endif
     MX_USART2_UART_Init();
     /* USER CODE BEGIN 2 */
     /* Hand over execution to Application Layer (Src/app.c).

@@ -4,54 +4,13 @@
  */
 
 #include "bsp.h"
+#include "can.h"
+#include "rov_i2c_recovery.h"
 #include "stm32f4xx_hal.h"
 #include <stdio.h>
 #include <string.h>
 
-void bsp_i2c_init(void) {
-    __HAL_RCC_GPIOB_CLK_ENABLE();
-
-    GPIO_InitTypeDef GPIO_InitStruct = {0};
-    GPIO_InitStruct.Pin = GPIO_PIN_8 | GPIO_PIN_9;
-    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_OD;
-    GPIO_InitStruct.Pull = GPIO_PULLUP;
-    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
-    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
-
-    /* Idle bus: SCL and SDA high */
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_SET);
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_SET);
-
-    /* If SDA is held low by a hung slave, clock SCL 9 times to free it */
-    for (volatile int i = 0; i < 300; i++) {
-        __NOP();
-    }
-    if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_9) == GPIO_PIN_RESET) {
-        for (int i = 0; i < 9; i++) {
-            HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_RESET);
-            for (volatile int d = 0; d < 300; d++) {
-                __NOP();
-            }
-            HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_SET);
-            for (volatile int d = 0; d < 300; d++) {
-                __NOP();
-            }
-            if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_9) == GPIO_PIN_SET) {
-                break;
-            }
-        }
-        /* STOP condition */
-        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_RESET);
-        for (volatile int d = 0; d < 300; d++) {
-            __NOP();
-        }
-        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_SET);
-        for (volatile int d = 0; d < 300; d++) {
-            __NOP();
-        }
-        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_SET);
-    }
-}
+static bool i2c_ready;
 
 static inline void i2c_delay(void) {
     /* ~5 us delay per half-clock @ 180 MHz / 100 MHz for standard ~100 kHz I2C */
@@ -78,7 +37,38 @@ static inline bool i2c_read_sda(void) {
     return (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_9) == GPIO_PIN_SET);
 }
 
+static void recovery_delay_us(uint32_t us) {
+    for (uint32_t elapsed = 0; elapsed < us; elapsed += 5U) {
+        i2c_delay();
+    }
+}
+
+void bsp_i2c_init(void) {
+    /* CAN1 on the F446 owns both pins from MX_CAN1_Init onwards. */
+    i2c_ready = false;
+    if (hcan1.Instance == CAN1) {
+        return;
+    }
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+
+    GPIO_InitTypeDef GPIO_InitStruct = {0};
+    GPIO_InitStruct.Pin = GPIO_PIN_8 | GPIO_PIN_9;
+    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_OD;
+    GPIO_InitStruct.Pull = GPIO_PULLUP;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+    /* Idle bus: SCL and SDA high */
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_SET);
+
+    i2c_ready = rov_i2c_recover_bus(i2c_scl, i2c_read_sda, i2c_sda, recovery_delay_us) == ROV_OK;
+}
+
 bool bsp_i2c_probe(uint8_t addr) {
+    if (!i2c_ready || hcan1.Instance == CAN1) {
+        return false;
+    }
     /* Bus idle verification: both lines MUST be HIGH before generating START.
      * If SDA or SCL is already LOW, either:
      * 1) No pull-up resistor is present (lines floating low).
@@ -148,8 +138,6 @@ uint8_t bsp_i2c_scan(void) {
             const char *desc = "Unknown device";
             if (addr == 0x76 || addr == 0x77) {
                 desc = "Bosch BME280 (Pressure / Humidity / Temp)";
-            } else if (addr == 0x7F) {
-                desc = "Delta E48SC12030 PMBus Brick (Default Fallback Address 127)";
             } else if (addr >= 0x40 && addr <= 0x47) {
                 desc = "TI INA237 / INA226 (Current / Voltage / Power Monitor)";
             } else if (addr >= 0x48 && addr <= 0x4F) {
@@ -163,6 +151,9 @@ uint8_t bsp_i2c_scan(void) {
 }
 
 bool bsp_i2c_write(uint8_t addr, const uint8_t *data, uint16_t len) {
+    if (!i2c_ready || hcan1.Instance == CAN1) {
+        return false;
+    }
     if (!data && len > 0)
         return false;
 
@@ -217,6 +208,9 @@ bool bsp_i2c_write(uint8_t addr, const uint8_t *data, uint16_t len) {
 }
 
 bool bsp_i2c_read(uint8_t addr, uint8_t *data, uint16_t len) {
+    if (!i2c_ready || hcan1.Instance == CAN1) {
+        return false;
+    }
     if (!data && len > 0)
         return false;
 

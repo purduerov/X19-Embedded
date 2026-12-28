@@ -14,10 +14,21 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # Add generated HAL/startup sources, includes, and definitions
     add_subdirectory(cmake/stm32cubemx)
 
+    # Use the same bench platform and CAN implementation as the root G474 target.
+    set(G474_PLATFORM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../boards/g474_nucleo/platform")
+    set(G474_PLATFORM_SOURCES
+        ${G474_PLATFORM_DIR}/bsp_g474.c
+        ${G474_PLATFORM_DIR}/platform_can.c
+        ${G474_PLATFORM_DIR}/platform_gpio.c
+        ${G474_PLATFORM_DIR}/platform_i2c.c
+        ${G474_PLATFORM_DIR}/platform_pwm.c
+        ${G474_PLATFORM_DIR}/platform_time.c
+    )
+
     # Node 2 application layer
     target_sources(node2_control_board PRIVATE
         Core/Src/app.c
-        Core/Src/bsp.c
+        ${G474_PLATFORM_SOURCES}
     )
 
     target_include_directories(node2_control_board PRIVATE
@@ -52,8 +63,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(node2_i2c_scanner)
     target_sources(node2_i2c_scanner PRIVATE
         ${MX_Application_Src}
-        Core/Src/diagnostic_i2c_scan.c
-        Core/Src/bsp.c
+        ../testing_and_rnd/Src/diagnostic_i2c_scan.c
+        ${G474_PLATFORM_SOURCES}
     )
     target_include_directories(node2_i2c_scanner PRIVATE
         Core/Inc
@@ -85,7 +96,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     target_sources(sandbox PRIVATE
         ${MX_Application_Src}
         ${SANDBOX_FILE_ABS}
-        Core/Src/bsp.c
+        ${G474_PLATFORM_SOURCES}
     )
     target_include_directories(sandbox PRIVATE
         Core/Inc
@@ -109,31 +120,13 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
 else()
 
-    # In monorepo cross build, board targets in boards/ (such as boards/g474_nucleo)
-    # compile node2 application logic and provide node2_control_board.elf.
-    # Provide fallback target only if not already defined by boards/.
-    if(NOT TARGET node2_control_board.elf)
-        add_executable(node2_control_board.elf
-            Core/Src/main.c
-            Core/Src/app.c
-            Core/Src/bsp.c
-        )
-
-        target_include_directories(node2_control_board.elf PRIVATE
-            Core/Inc
-            ../../shared/include
-            ../../drivers/include
-            ../../services/include
-        )
-
-        target_link_libraries(node2_control_board.elf PRIVATE
-            rov_services
-            rov_shared
-            rov_drivers
-            m
-        )
-
-        target_compile_features(node2_control_board.elf PUBLIC c_std_11)
-    endif()
-
+    # Preserve the original target and output path without linking a second
+    # incomplete copy of the G474 startup, HAL and platform.
+    add_custom_target(node2_control_board.elf ALL
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:g474_node2_control_board.elf>"
+            "${CMAKE_CURRENT_BINARY_DIR}/node2_control_board.elf"
+        DEPENDS g474_node2_control_board.elf
+        VERBATIM
+    )
 endif()

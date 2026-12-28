@@ -14,15 +14,17 @@ bool can_init(void) {
         return true;
     }
 
-    HAL_FDCAN_ConfigGlobalFilter(&hfdcan1, FDCAN_ACCEPT_IN_RX_FIFO0, FDCAN_ACCEPT_IN_RX_FIFO0, FDCAN_FILTER_REMOTE,
-                                 FDCAN_FILTER_REMOTE);
-    HAL_FDCAN_ConfigTxDelayCompensation(&hfdcan1, 26, 0);
-    HAL_FDCAN_EnableTxDelayCompensation(&hfdcan1);
+    if (HAL_FDCAN_ConfigGlobalFilter(&hfdcan1, FDCAN_ACCEPT_IN_RX_FIFO0, FDCAN_REJECT, FDCAN_REJECT_REMOTE,
+                                     FDCAN_REJECT_REMOTE) != HAL_OK ||
+        HAL_FDCAN_ConfigTxDelayCompensation(&hfdcan1, 26, 0) != HAL_OK ||
+        HAL_FDCAN_EnableTxDelayCompensation(&hfdcan1) != HAL_OK) {
+        return false;
+    }
     return HAL_FDCAN_Start(&hfdcan1) == HAL_OK;
 }
 
 bool can_send(uint32_t id, const uint8_t *data, uint8_t len) {
-    if (!data || len > 64) {
+    if (!data || len > 64 || id > 0x7FFU) {
         return false;
     }
 
@@ -56,7 +58,10 @@ bool can_send(uint32_t id, const uint8_t *data, uint8_t len) {
     tx_header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
     tx_header.MessageMarker = 0;
 
-    return HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &tx_header, (uint8_t *)data) == HAL_OK;
+    /* The HAL copies complete words up to the rounded DLC, including for 2-byte frames. */
+    uint8_t payload[64] = {0};
+    memcpy(payload, data, len);
+    return HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &tx_header, payload) == HAL_OK;
 }
 
 bool can_send_emergency(uint32_t id, const uint8_t *data, uint8_t len) {
@@ -77,6 +82,9 @@ bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
         return false;
     }
 
+    if (rx_header.IdType != FDCAN_STANDARD_ID || rx_header.RxFrameType != FDCAN_DATA_FRAME) {
+        return false;
+    }
     *id = rx_header.Identifier;
     uint32_t dlc_code = rx_header.DataLength & 0x0FU;
     static const uint8_t dlc_to_bytes[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64};

@@ -7,8 +7,9 @@ enable_language(C ASM)
 
 add_subdirectory(cmake/stm32cubemx)
 
-# Hardware Platform Library
-add_library(f411_platform STATIC
+# Always link board implementations. With a static archive a driver can
+# resolve its first BSP reference to the weak fallback in rov_shared.
+add_library(f411_platform OBJECT
     platform/bsp_f411.c
     platform/platform_time.c
     platform/platform_i2c.c
@@ -98,7 +99,13 @@ target_include_directories(f411_node3_power_slab.elf PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../nodes/node3_power_slab/Core/Inc"
 )
 
-# 4. R&D / Sandbox Target
+# 4. A scanner needs PB8/PB9 for I2C even on the F446.
+add_f411_node_executable(f411_i2c_scanner.elf
+    "../../nodes/testing_and_rnd/Src/diagnostic_i2c_scan.c"
+)
+target_compile_definitions(f411_i2c_scanner.elf PRIVATE X19_I2C_SCANNER)
+
+# 5. Sandbox Target
 if(NOT DEFINED SANDBOX_FILE OR SANDBOX_FILE STREQUAL "")
     set(SANDBOX_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../../sandbox/sandbox.c")
 endif()
@@ -113,36 +120,19 @@ target_include_directories(f411_sandbox.elf PRIVATE
 )
 
 # Backwards-compatible aliases
-add_custom_target(testing_and_rnd.elf DEPENDS f411_sandbox.elf)
+add_custom_target(testing_and_rnd.elf DEPENDS f411_i2c_scanner.elf)
 add_custom_target(bench_node1_pi_shield.elf DEPENDS f411_node1_pi_shield.elf)
 add_custom_target(bench_node2_control_board.elf DEPENDS f411_node2_control_board.elf)
 add_custom_target(bench_node3_power_slab.elf DEPENDS f411_node3_power_slab.elf)
 
-# F446 target aliases and binary mirroring (Issue #176)
-add_custom_target(f446_sandbox.elf ALL DEPENDS f411_sandbox.elf)
-add_custom_command(TARGET f411_sandbox.elf POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:f411_sandbox.elf>"
-        "${CMAKE_CURRENT_BINARY_DIR}/f446_sandbox.elf"
-)
-
-add_custom_target(f446_node1_pi_shield.elf ALL DEPENDS f411_node1_pi_shield.elf)
-add_custom_command(TARGET f411_node1_pi_shield.elf POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:f411_node1_pi_shield.elf>"
-        "${CMAKE_CURRENT_BINARY_DIR}/f446_node1_pi_shield.elf"
-)
-
-add_custom_target(f446_node2_control_board.elf ALL DEPENDS f411_node2_control_board.elf)
-add_custom_command(TARGET f411_node2_control_board.elf POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:f411_node2_control_board.elf>"
-        "${CMAKE_CURRENT_BINARY_DIR}/f446_node2_control_board.elf"
-)
-
-add_custom_target(f446_node3_power_slab.elf ALL DEPENDS f411_node3_power_slab.elf)
-add_custom_command(TARGET f411_node3_power_slab.elf POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:f411_node3_power_slab.elf>"
-        "${CMAKE_CURRENT_BINARY_DIR}/f446_node3_power_slab.elf"
-)
+# Both boards use the F4 runtime device selection in main.c. Recreate a
+# missing alias even if the original firmware is already up to date.
+foreach(image IN ITEMS sandbox i2c_scanner node1_pi_shield node2_control_board node3_power_slab)
+    add_custom_target(f446_${image}.elf ALL
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:f411_${image}.elf>"
+            "${CMAKE_CURRENT_BINARY_DIR}/f446_${image}.elf"
+        DEPENDS f411_${image}.elf
+        VERBATIM
+    )
+endforeach()

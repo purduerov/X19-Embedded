@@ -47,8 +47,7 @@ SCAN_GLOBS = (
     "nodes/*/Core/Src/*.c",
     "nodes/*/Core/Inc/*.h",
     "nodes/testing_and_rnd/Src/app.c",
-    "nodes/testing_and_rnd/Src/bsp.c",
-    "nodes/testing_and_rnd/Src/can_f4.c",
+    "nodes/testing_and_rnd/Src/diagnostic_i2c_scan.c",
     "nodes/testing_and_rnd/Inc/*.h",
 )
 
@@ -136,10 +135,10 @@ def classify(path: Path, root: Path) -> str:
     if rel.startswith("nodes/"):
         name = path.name
         if (
-            name in ("bsp.c", "can_f4.c", "main.c", "syscalls.c", "sysmem.c")
+            name in ("bsp.c", "main.c", "syscalls.c", "sysmem.c")
             or name in BOARD_HEADERS
             or name.endswith(("_it.c", "_it.h", "_hal_msp.c", "_hal_conf.h", "_nucleo_conf.h"))
-            or name.startswith(("system_", "diagnostic_"))
+            or name.startswith("system_")
         ):
             return "platform"
         return "app"

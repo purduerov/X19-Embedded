@@ -89,10 +89,6 @@ function(add_board_target_executable TARGET_NAME)
     )
     target_link_libraries(${TARGET_NAME} PRIVATE
         -Wl,--start-group
-        rov_services
-        rov_drivers
-        rov_shared
-        m
     )
     if(TARGET stm32cubemx_zz_can)
         target_link_libraries(${TARGET_NAME} PRIVATE stm32cubemx_zz_can)
@@ -102,6 +98,10 @@ function(add_board_target_executable TARGET_NAME)
         target_link_libraries(${TARGET_NAME} PRIVATE g474_platform)
     endif()
     target_link_libraries(${TARGET_NAME} PRIVATE
+        rov_services
+        rov_drivers
+        rov_shared
+        m
         -Wl,--end-group
     )
     set(LINK_FLAGS

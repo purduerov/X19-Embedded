@@ -69,7 +69,7 @@ bool can_init(void) {
 }
 
 bool can_send(uint32_t id, const uint8_t *data, uint8_t len) {
-    if (g_hfdcan1 == NULL || data == NULL || len > 64U) {
+    if (g_hfdcan1 == NULL || data == NULL || len > 64U || id > 0x7FFU) {
         return false;
     }
 
@@ -80,7 +80,7 @@ bool can_send(uint32_t id, const uint8_t *data, uint8_t len) {
 
     hal_fdcan_tx_header_t tx_header;
     tx_header.d64 = 0ULL;
-    tx_header.b.identifier = id & 0x7FFU;
+    tx_header.b.identifier = id;
     tx_header.b.identifier_type = HAL_FDCAN_ID_STANDARD;
     tx_header.b.frame_type = HAL_FDCAN_FRAME_DATA;
     tx_header.b.data_length = len_to_dlc(len);
@@ -97,7 +97,7 @@ bool can_send_emergency(uint32_t id, const uint8_t *data, uint8_t len) {
     if (can_send(id, data, len)) {
         return true;
     }
-    if (g_hfdcan1 == NULL) {
+    if (g_hfdcan1 == NULL || data == NULL || len > 64U || id > 0x7FFU) {
         return false;
     }
 
@@ -127,6 +127,9 @@ bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
         return false;
     }
 
+    if (rx_header.b.identifier_type != HAL_FDCAN_ID_STANDARD || rx_header.b.frame_type != HAL_FDCAN_FRAME_DATA) {
+        return false;
+    }
     static const uint8_t dlc_to_bytes[16] = {0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 12U, 16U, 20U, 24U, 32U, 48U, 64U};
     *id = rx_header.b.identifier;
     *len = dlc_to_bytes[(uint32_t)rx_header.b.data_length & 0x0FU];

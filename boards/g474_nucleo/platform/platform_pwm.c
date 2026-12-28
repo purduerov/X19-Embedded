@@ -5,6 +5,7 @@
 
 #include "bsp.h"
 #include "main.h"
+#include "rov_parameters.h"
 
 extern TIM_HandleTypeDef htim1;
 extern TIM_HandleTypeDef htim8;
@@ -16,7 +17,9 @@ void bsp_pwm_set_us(uint8_t channel, uint16_t pulse_us) {
         return;
     }
 
-    if (pulse_us < 1000U) {
+    if (bsp_is_emergency_brake_tripped() || pulse_us == 0U) {
+        pulse_us = ROV_PWM_STOP_US;
+    } else if (pulse_us < 1000U) {
         pulse_us = 1000U;
     } else if (pulse_us > 2000U) {
         pulse_us = 2000U;

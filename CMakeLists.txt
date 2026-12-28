@@ -57,7 +57,13 @@ add_subdirectory(services)
 
 # Add hardware boards and application nodes (only when cross-compiling for embedded targets)
 if(CMAKE_CROSSCOMPILING)
-    add_subdirectory(boards)
+    # A toolchain preset selects the architecture of all shared libraries.
+    # Never mix M33 archives with the M4 bench executables.
+    if(X19_ARM_CPU STREQUAL "cortex-m4")
+        add_subdirectory(boards)
+    elseif(X19_BUILD_NODE2_ROOT)
+        message(FATAL_ERROR "The Node 2 root image is a G474 bench target. Use the arm-m4-debug or arm-m4-release preset.")
+    endif()
     if(X19_BUILD_NODE1_ROOT)
         add_subdirectory(nodes/node1_pi_shield)
     endif()

@@ -20,16 +20,12 @@
 #endif
 
 void app_main(void) {
-    /* Initialize Board Support Package. */
-    bsp_init();
-
 #if defined(BENCH_APP_NODE1_PI_SHIELD)
 
     printf("\r\n======================================================\r\n");
     printf("  Bench Running: Node 1 (Pi Shield) on NUCLEO-F411RE \r\n");
     printf("======================================================\r\n");
 
-    bsp_i2c_init();
     node1_app_init();
 
     while (1) {
@@ -70,7 +66,7 @@ void app_main(void) {
      * PB8 = SCL
      * PB9 = SDA
      */
-    bsp_i2c_init();
+    bsp_init();
 
     /*
      * First prove that something is physically responding

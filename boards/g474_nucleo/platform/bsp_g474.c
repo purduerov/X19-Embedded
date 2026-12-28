@@ -11,6 +11,7 @@ extern TIM_HandleTypeDef htim1;
 extern TIM_HandleTypeDef htim8;
 
 UART_HandleTypeDef hlpuart1;
+static volatile bool g_emergency_tripped;
 
 void bsp_init(void) {
     /* Disable stdout buffering so printf flushes immediately to UART */
@@ -33,13 +34,7 @@ void bsp_init(void) {
     GPIO_InitStruct.Alternate = GPIO_AF12_LPUART1;
     HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-    /* Configure User LED LD2 (PA5) */
-    GPIO_InitStruct.Pin = GPIO_PIN_5;
-    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-    GPIO_InitStruct.Pull = GPIO_NOPULL;
-    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-    HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
-
+    /* PA5 remains SPI1_SCK. */
     hlpuart1.Instance = LPUART1;
     hlpuart1.Init.BaudRate = 115200;
     hlpuart1.Init.WordLength = UART_WORDLENGTH_8B;
@@ -82,16 +77,12 @@ void bsp_init(void) {
 }
 
 int __io_putchar(int ch) {
-    uint32_t timeout = 5000;
-    while (!(LPUART1->ISR & USART_ISR_TXE) && --timeout) {
-    }
-    if (timeout > 0) {
-        LPUART1->TDR = (uint8_t)ch;
-    }
-    return ch;
+    uint8_t byte = (uint8_t)ch;
+    return HAL_UART_Transmit(&hlpuart1, &byte, 1U, 5U) == HAL_OK ? ch : EOF;
 }
 
 void bsp_emergency_brake_trip(void) {
+    g_emergency_tripped = true;
     for (uint8_t ch = 0; ch < 8; ch++) {
         bsp_pwm_set_us(ch, 1500U);
     }
@@ -99,7 +90,12 @@ void bsp_emergency_brake_trip(void) {
 }
 
 bool bsp_is_emergency_brake_tripped(void) {
-    return false;
+    return g_emergency_tripped;
+}
+
+bool bsp_emergency_brake_reset(void) {
+    g_emergency_tripped = false;
+    return true;
 }
 
 void bsp_watchdog_init(uint32_t timeout_ms) {

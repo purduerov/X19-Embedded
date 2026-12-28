@@ -43,180 +43,58 @@ add_subdirectory(../../../shared ${CMAKE_BINARY_DIR}/shared)
 add_subdirectory(../../../drivers ${CMAKE_BINARY_DIR}/drivers)
 add_subdirectory(../../../services ${CMAKE_BINARY_DIR}/services)
 
-# Link directories setup
-target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user defined library search paths
+# Share the F4 bench implementation with the root M4 build. Keep the Cube
+# startup files from this project and link the platform as objects so that
+# weak defaults from rov_shared cannot take precedence over a board routine.
+set(F4_PLATFORM "${CMAKE_CURRENT_SOURCE_DIR}/../../../boards/f411_nucleo/platform")
+add_library(rnd_platform OBJECT
+    ${F4_PLATFORM}/bsp_f411.c
+    ${F4_PLATFORM}/platform_gpio.c
+    ${F4_PLATFORM}/platform_pwm.c
+    ${F4_PLATFORM}/platform_can.c
+    ${F4_PLATFORM}/platform_time.c
+    ${F4_PLATFORM}/platform_i2c.c
 )
+target_link_libraries(rnd_platform PUBLIC stm32cubemx rov_services rov_drivers rov_shared)
 
-# Add sources to executable
-target_sources(${CMAKE_PROJECT_NAME} PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Src/bsp.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Src/can_f4.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Src/app.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../node1_pi_shield/Core/Src/app.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../node2_control_board/Core/Src/app.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../node3_power_slab/Core/Src/app.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../node3_power_slab/Core/Src/power_sequence.c
-)
+function(configure_bench target)
+    target_link_libraries(${target} rnd_platform rov_services rov_drivers rov_shared m)
+    target_link_options(${target} PRIVATE
+        -T "${CMAKE_CURRENT_SOURCE_DIR}/STM32F446xx_FLASH.ld"
+        -Wl,-Map=${target}.map
+        -Wl,--gc-sections
+    )
+endfunction()
 
-# Add include paths
-target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Inc
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../shared/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../drivers/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../services/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../node1_pi_shield/Core/Inc
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../node2_control_board/Core/Inc
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../node3_power_slab/Core/Inc
-)
+set(NODE1 ../../node1_pi_shield/Core/Src/app.c)
+set(NODE2 ../../node2_control_board/Core/Src/app.c)
+set(NODE3 ../../node3_power_slab/Core/Src/app.c ../../node3_power_slab/Core/Src/power_sequence.c)
 
-# Add project symbols (macros)
-target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user defined symbols
-)
+# Keep the three different app.h files local to their own application.
+# The generated sources must always find the F4 main.h from stm32cubemx.
+set_property(SOURCE ${NODE1} PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../node1_pi_shield/Core/Inc")
+set_property(SOURCE ${NODE2} PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../node2_control_board/Core/Inc")
+set_property(SOURCE ${NODE3} PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../node3_power_slab/Core/Inc")
 
-# Remove wrong libob.a library dependency when using cpp files
-list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
+# The Cube project selects an application via Inc/bench_config.h.
+target_sources(${CMAKE_PROJECT_NAME} PRIVATE ../Src/app.c ${NODE1} ${NODE2} ${NODE3})
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE X19_RND_SELECTOR)
+target_link_options(${CMAKE_PROJECT_NAME} PRIVATE -u _printf_float)
+configure_bench(${CMAKE_PROJECT_NAME})
 
-target_link_options(${CMAKE_PROJECT_NAME} PRIVATE
-    -T "${CMAKE_CURRENT_SOURCE_DIR}/STM32F446xx_FLASH.ld"
-    -Wl,-Map=${CMAKE_PROJECT_NAME}.map
-    -Wl,--gc-sections
-    -u _printf_float
-)
+# Dedicated IDE targets bypass the selector.
+function(add_bench target)
+    add_executable(${target} ${MX_Application_Src} ${ARGN})
+    set_target_properties(${target} PROPERTIES SUFFIX "")
+    target_link_libraries(${target} STM32_Drivers)
+    configure_bench(${target})
+endfunction()
 
-# Add linked libraries
-target_link_libraries(${CMAKE_PROJECT_NAME}
-    stm32cubemx
-    rov_shared
-    rov_drivers
-    rov_services
-    m
-)
+add_bench(bench_node1_pi_shield.elf ${NODE1})
+add_bench(bench_node2_control_board.elf ${NODE2})
+add_bench(bench_node3_power_slab.elf ${NODE3})
 
-# ==============================================================================
-# Dedicated Bench Targets (Method B - Selectable directly from IDE status bar)
-# ==============================================================================
-
-# 1. Node 1 Pi Shield Bench Target
-add_executable(bench_node1_pi_shield.elf)
-target_sources(bench_node1_pi_shield.elf PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Src/bsp.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Src/can_f4.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../node1_pi_shield/Core/Src/app.c
-    ${MX_Application_Src}
-)
-target_include_directories(bench_node1_pi_shield.elf PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Inc
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../shared/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../drivers/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../services/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../node1_pi_shield/Core/Inc
-)
-target_link_options(bench_node1_pi_shield.elf PRIVATE
-    -T "${CMAKE_CURRENT_SOURCE_DIR}/STM32F446xx_FLASH.ld"
-    -Wl,-Map=bench_node1_pi_shield.map
-    -Wl,--gc-sections
-)
-target_link_libraries(bench_node1_pi_shield.elf
-    STM32_Drivers
-    stm32cubemx
-    rov_shared
-    rov_drivers
-    rov_services
-    m
-)
-
-# 2. Node 2 Control Board Bench Target
-add_executable(bench_node2_control_board.elf)
-target_sources(bench_node2_control_board.elf PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Src/bsp.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Src/can_f4.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../node2_control_board/Core/Src/app.c
-    ${MX_Application_Src}
-)
-target_include_directories(bench_node2_control_board.elf PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Inc
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../shared/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../drivers/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../services/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../node2_control_board/Core/Inc
-)
-target_link_options(bench_node2_control_board.elf PRIVATE
-    -T "${CMAKE_CURRENT_SOURCE_DIR}/STM32F446xx_FLASH.ld"
-    -Wl,-Map=bench_node2_control_board.map
-    -Wl,--gc-sections
-)
-target_link_libraries(bench_node2_control_board.elf
-    STM32_Drivers
-    stm32cubemx
-    rov_shared
-    rov_drivers
-    rov_services
-    m
-)
-
-# 3. Node 3 Power Slab Bench Target
-add_executable(bench_node3_power_slab.elf)
-target_sources(bench_node3_power_slab.elf PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Src/bsp.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Src/can_f4.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../node3_power_slab/Core/Src/app.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../node3_power_slab/Core/Src/power_sequence.c
-    ${MX_Application_Src}
-)
-target_include_directories(bench_node3_power_slab.elf PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Inc
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../shared/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../drivers/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../services/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../node3_power_slab/Core/Inc
-)
-target_link_options(bench_node3_power_slab.elf PRIVATE
-    -T "${CMAKE_CURRENT_SOURCE_DIR}/STM32F446xx_FLASH.ld"
-    -Wl,-Map=bench_node3_power_slab.map
-    -Wl,--gc-sections
-)
-target_link_libraries(bench_node3_power_slab.elf
-    STM32_Drivers
-    stm32cubemx
-    rov_shared
-    rov_drivers
-    rov_services
-    m
-)
-
-# 4. Generic Developer Sandbox / Scratchpad Target (zero app modifications required)
 if(NOT DEFINED SANDBOX_FILE OR SANDBOX_FILE STREQUAL "")
     set(SANDBOX_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../../../sandbox/sandbox.c")
 endif()
-get_filename_component(SANDBOX_FILE_ABS "${SANDBOX_FILE}" ABSOLUTE)
-
-add_executable(bench_sandbox.elf)
-target_sources(bench_sandbox.elf PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Src/bsp.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Src/can_f4.c
-    ${SANDBOX_FILE_ABS}
-    ${MX_Application_Src}
-)
-target_include_directories(bench_sandbox.elf PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../Inc
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../shared/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../drivers/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../services/include
-)
-target_link_options(bench_sandbox.elf PRIVATE
-    -T "${CMAKE_CURRENT_SOURCE_DIR}/STM32F446xx_FLASH.ld"
-    -Wl,-Map=bench_sandbox.map
-    -Wl,--gc-sections
-)
-target_link_libraries(bench_sandbox.elf
-    STM32_Drivers
-    stm32cubemx
-    rov_shared
-    rov_drivers
-    rov_services
-    m
-)
-
-
+add_bench(bench_sandbox.elf "${SANDBOX_FILE}")

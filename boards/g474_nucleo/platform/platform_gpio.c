@@ -11,8 +11,6 @@ static uint16_t g_solenoid_state_mask = 0;
 void led_toggle(void) {
 #if defined(LED_STATUS_GPIO_Port) && defined(LED_STATUS_Pin)
     HAL_GPIO_TogglePin(LED_STATUS_GPIO_Port, LED_STATUS_Pin);
-#else
-    HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
 #endif
 }
 
@@ -20,14 +18,17 @@ void led_set(bool state) {
 #if defined(LED_STATUS_GPIO_Port) && defined(LED_STATUS_Pin)
     HAL_GPIO_WritePin(LED_STATUS_GPIO_Port, LED_STATUS_Pin, state ? GPIO_PIN_SET : GPIO_PIN_RESET);
 #else
-    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, state ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    (void)state;
 #endif
 }
 
 void bsp_solenoid_set(uint16_t mask) {
-    g_solenoid_state_mask = (mask & 0x03FF);
+    /* Never report unmapped bench outputs as energized. */
 #if defined(SOL_0_GPIO_Port) && defined(SOL_0_Pin)
-    HAL_GPIO_WritePin(SOL_0_GPIO_Port, SOL_0_Pin, (mask & (1 << 0)) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    g_solenoid_state_mask = bsp_is_emergency_brake_tripped() ? 0U : (mask & 1U);
+    HAL_GPIO_WritePin(SOL_0_GPIO_Port, SOL_0_Pin, g_solenoid_state_mask ? GPIO_PIN_SET : GPIO_PIN_RESET);
+#else
+    (void)mask;
 #endif
 }
 

@@ -6,7 +6,7 @@
 #include "bsp.h"
 #include "stm32f4xx_hal.h"
 
-static bool g_emergency_tripped = false;
+static volatile bool g_emergency_tripped = false;
 
 void led_toggle(void) {
     HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
@@ -24,6 +24,7 @@ bool bsp_leak_probe_read(uint8_t probe_idx) {
 
 void bsp_emergency_brake_trip(void) {
     g_emergency_tripped = true;
+    bsp_solenoid_set(0U);
     for (uint8_t i = 0; i < 8; i++) {
         bsp_pwm_set_us(i, 1500);
     }
@@ -31,4 +32,9 @@ void bsp_emergency_brake_trip(void) {
 
 bool bsp_is_emergency_brake_tripped(void) {
     return g_emergency_tripped;
+}
+
+bool bsp_emergency_brake_reset(void) {
+    g_emergency_tripped = false;
+    return true;
 }

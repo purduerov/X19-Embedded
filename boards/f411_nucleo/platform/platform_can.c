@@ -8,14 +8,12 @@
 #include <string.h>
 
 bool can_init(void) {
-    if (HAL_GetDEVID() == 0x431) {
-        /* STM32F411 has no CAN peripheral; return false gracefully */
+    if (hcan1.Instance != CAN1) {
+        /* F411 and the I2C scanner leave CAN1 uninitialized. */
         return false;
     }
 
-    /* bsp_init() may already have started the bus; a second HAL start would
-       fail and leave the node latched. HAL_CAN_Start leaves the peripheral
-       LISTENING, so treat that state as already ready. */
+    /* A second HAL start while listening would fail. */
     if (hcan1.State == HAL_CAN_STATE_LISTENING) {
         return true;
     }
@@ -44,7 +42,7 @@ bool can_init(void) {
 }
 
 bool can_send(uint32_t id, const uint8_t *data, uint8_t len) {
-    if (HAL_GetDEVID() == 0x431 || len > 8) {
+    if (hcan1.Instance != CAN1 || len > 8U || data == NULL || id > 0x7FFU) {
         return false;
     }
 
@@ -55,12 +53,11 @@ bool can_send(uint32_t id, const uint8_t *data, uint8_t len) {
     tx_header.DLC = len;
     tx_header.TransmitGlobalTime = DISABLE;
 
+    /* bxCAN HAL loads both 32-bit data registers even for shorter frames. */
+    uint8_t payload[8] = {0};
+    memcpy(payload, data, len);
     uint32_t tx_mailbox;
-    if (HAL_CAN_AddTxMessage(&hcan1, &tx_header, (uint8_t *)data, &tx_mailbox) != HAL_OK) {
-        return false;
-    }
-
-    return true;
+    return HAL_CAN_AddTxMessage(&hcan1, &tx_header, payload, &tx_mailbox) == HAL_OK;
 }
 
 bool can_send_emergency(uint32_t id, const uint8_t *data, uint8_t len) {
@@ -68,7 +65,7 @@ bool can_send_emergency(uint32_t id, const uint8_t *data, uint8_t len) {
 }
 
 bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
-    if (HAL_GetDEVID() == 0x431) {
+    if (hcan1.Instance != CAN1 || data == NULL) {
         return false;
     }
 
@@ -81,6 +78,9 @@ bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
         return false;
     }
 
+    if (rx_header.IDE != CAN_ID_STD || rx_header.RTR != CAN_RTR_DATA || rx_header.DLC > 8U) {
+        return false;
+    }
     if (id != NULL) {
         *id = rx_header.StdId;
     }
@@ -92,14 +92,14 @@ bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
 }
 
 bool can_is_bus_off(void) {
-    if (HAL_GetDEVID() == 0x431) {
+    if (hcan1.Instance != CAN1) {
         return false;
     }
     return (hcan1.Instance->ESR & CAN_ESR_BOFF) != 0U;
 }
 
 void can_recover(void) {
-    if (HAL_GetDEVID() == 0x431) {
+    if (hcan1.Instance != CAN1) {
         return;
     }
     if (can_is_bus_off()) {
