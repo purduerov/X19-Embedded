@@ -29,7 +29,7 @@ static struct {
     float temp_c;
     uint16_t status;
     bool valid;
-} g_mock_tps[ROV_NUM_12V_BRICKS];
+} g_mock_bricks[ROV_NUM_12V_BRICKS];
 
 void mock_sensors_reset(void) {
     memset(&g_mock_ms5837, 0, sizeof(g_mock_ms5837));
@@ -49,12 +49,12 @@ void mock_sensors_reset(void) {
     g_mock_imu.valid = true;
 
     for (uint8_t i = 0; i < ROV_NUM_12V_BRICKS; i++) {
-        g_mock_tps[i].v_in = 48.0f;
-        g_mock_tps[i].v_out = 12.0f;
-        g_mock_tps[i].i_out = 2.0f;
-        g_mock_tps[i].temp_c = 35.0f;
-        g_mock_tps[i].status = 0;
-        g_mock_tps[i].valid = true;
+        g_mock_bricks[i].v_in = 48.0f;
+        g_mock_bricks[i].v_out = 12.0f;
+        g_mock_bricks[i].i_out = 2.0f;
+        g_mock_bricks[i].temp_c = 35.0f;
+        g_mock_bricks[i].status = 0;
+        g_mock_bricks[i].valid = true;
     }
 }
 
@@ -160,30 +160,30 @@ bool mock_sensors_get_imu(imu_data_t *data) {
     return true;
 }
 
-void mock_sensors_set_tps25990(uint8_t brick_idx, float v_in, float v_out, float i_out, float temp_c, uint16_t status) {
+void mock_sensors_set_brick(uint8_t brick_idx, float v_in, float v_out, float i_out, float temp_c, uint16_t status) {
     if (brick_idx < ROV_NUM_12V_BRICKS) {
-        g_mock_tps[brick_idx].v_in = v_in;
-        g_mock_tps[brick_idx].v_out = v_out;
-        g_mock_tps[brick_idx].i_out = i_out;
-        g_mock_tps[brick_idx].temp_c = temp_c;
-        g_mock_tps[brick_idx].status = status;
-        g_mock_tps[brick_idx].valid = true;
+        g_mock_bricks[brick_idx].v_in = v_in;
+        g_mock_bricks[brick_idx].v_out = v_out;
+        g_mock_bricks[brick_idx].i_out = i_out;
+        g_mock_bricks[brick_idx].temp_c = temp_c;
+        g_mock_bricks[brick_idx].status = status;
+        g_mock_bricks[brick_idx].valid = true;
     }
 }
 
-bool mock_sensors_get_tps25990(uint8_t brick_idx, float *v_in, float *v_out, float *i_out, float *temp_c,
-                               uint16_t *status) {
-    if (brick_idx >= ROV_NUM_12V_BRICKS || !g_mock_tps[brick_idx].valid)
+bool mock_sensors_get_brick(uint8_t brick_idx, float *v_in, float *v_out, float *i_out, float *temp_c,
+                            uint16_t *status) {
+    if (brick_idx >= ROV_NUM_12V_BRICKS || !g_mock_bricks[brick_idx].valid)
         return false;
     if (v_in)
-        *v_in = g_mock_tps[brick_idx].v_in;
+        *v_in = g_mock_bricks[brick_idx].v_in;
     if (v_out)
-        *v_out = g_mock_tps[brick_idx].v_out;
+        *v_out = g_mock_bricks[brick_idx].v_out;
     if (i_out)
-        *i_out = g_mock_tps[brick_idx].i_out;
+        *i_out = g_mock_bricks[brick_idx].i_out;
     if (temp_c)
-        *temp_c = g_mock_tps[brick_idx].temp_c;
+        *temp_c = g_mock_bricks[brick_idx].temp_c;
     if (status)
-        *status = g_mock_tps[brick_idx].status;
+        *status = g_mock_bricks[brick_idx].status;
     return true;
 }

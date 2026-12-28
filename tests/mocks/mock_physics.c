@@ -357,8 +357,8 @@ void mock_physics_step(float dt_s) {
         mock_bsp_set_logic_current_a(2.5f);
         for (uint8_t i = 0; i < 4; i++) {
             uint16_t status = g_phys.efuse_tripped[i] ? 0x0800 : 0x0000;
-            mock_sensors_set_tps25990(i, g_phys.tether_voltage_48v, g_phys.brick_voltages_v[i],
-                                      g_phys.brick_currents_a[i], g_phys.brick_temps_c[i], status);
+            mock_sensors_set_brick(i, g_phys.tether_voltage_48v, g_phys.brick_voltages_v[i], g_phys.brick_currents_a[i],
+                                   g_phys.brick_temps_c[i], status);
         }
 
         /* INA226 monitors 12 V. Node 1 INA237 sees the independent logic rail. */

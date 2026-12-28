@@ -12,7 +12,6 @@
 #include "lsm6dsoxtr.h"
 #include "ms5837.h"
 #include "pmbus_brick.h"
-#include "tps25990.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -41,11 +40,11 @@ void mock_sensors_set_imu(const imu_data_t *data);
 bool mock_sensors_get_imu(imu_data_t *data);
 
 /**
- * @brief Inject converter telemetry by PMBus address offset (0..3 for 12 V, 4 for 5.2 V).
+ * @brief Inject telemetry by converter channel (0 to 3).
  */
-void mock_sensors_set_tps25990(uint8_t brick_idx, float v_in, float v_out, float i_out, float temp_c, uint16_t status);
-bool mock_sensors_get_tps25990(uint8_t brick_idx, float *v_in, float *v_out, float *i_out, float *temp_c,
-                               uint16_t *status);
+void mock_sensors_set_brick(uint8_t brick_idx, float v_in, float v_out, float i_out, float temp_c, uint16_t status);
+bool mock_sensors_get_brick(uint8_t brick_idx, float *v_in, float *v_out, float *i_out, float *temp_c,
+                            uint16_t *status);
 
 #ifdef __cplusplus
 }

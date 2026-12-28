@@ -192,7 +192,7 @@ static void test_power_rail_indexing(void) {
     uint16_t status = 0;
     /* Bricks 0..3 are 12V thruster bricks */
     for (uint8_t b = 0; b < 4; b++) {
-        assert(mock_sensors_get_tps25990(b, &v_in, &v_out, &i_out, &temp_c, &status));
+        assert(mock_sensors_get_brick(b, &v_in, &v_out, &i_out, &temp_c, &status));
         assert(v_out > 11.9f);
         assert(temp_c >= 25.0f);
     }

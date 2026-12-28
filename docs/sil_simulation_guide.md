@@ -196,7 +196,7 @@ The SIL engine includes a physics plant model ([`tests/mocks/mock_physics.c`](..
   - Thruster electrical current consumption modeling based on commanded PWM.
   - Current distribution across the 4x 12V 300W DC-DC converter bricks.
   - Converter temperature modeling and 25A eFuse overcurrent trip protection.
-  - Automatic injection into synthetic hardware sensor mocks (`MS5837` hydrostatic pressure and `TPS25990`/`INA226`/`INA237` electrical monitors).
+  - Device models supply MS5837 conversion data, converter PMBus responses and INA226/INA237 registers.
 
 ---
 
@@ -233,7 +233,7 @@ The host SIL suite comprises 36 `test_*` targets testing the test framework itse
 | 14 | `test_driver_ms5837` | MS5837 pressure sensor driver |
 | 15 | `test_driver_ina226` | INA226 die-ID probe, bus/shunt register reads, conversion, and fault propagation |
 | 16 | `test_driver_tcan1044` | TCAN1044 CAN transceiver driver |
-| 17 | `test_driver_tps25990` | TPS25990 eFuse monitor driver |
+| 17 | `test_driver_tps25990` | TPS25990 device identity, DIRECT scaling and incomplete transfers |
 | 18 | `test_driver_lsm6dsoxtr` | LSM6DSOXTR IMU driver |
 | 19 | `test_driver_bmi270` | BMI270 IMU driver |
 | 20 | `test_driver_ina237` | INA237 bus/shunt/die-temperature register reads, conversion, and fault propagation |

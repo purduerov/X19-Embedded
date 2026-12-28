@@ -35,7 +35,7 @@ void test_node3_nominal_telemetry(void) {
     mock_bsp_set_brick_address(0U, 0x33U);
     mock_bsp_set_brick_address(2U, 0x22U);
     for (uint8_t i = 0; i < 4; i++) {
-        mock_sensors_set_tps25990(i, 48.0f, 12.0f, 5.0f + (float)i, 38.0f, 0);
+        mock_sensors_set_brick(i, 48.0f, 12.0f, 5.0f + (float)i, 38.0f, 0);
     }
     mock_bsp_set_logic_voltage_mv(5175U);
     mock_bsp_set_logic_current_a(2.25f);
@@ -73,7 +73,7 @@ void test_node3_overcurrent_fault_alert(void) {
     setup();
 
     /* Set brick 2 to 28A (> 25A maximum rating) */
-    mock_sensors_set_tps25990(2, 48.0f, 12.0f, 28.0f, 45.0f, 0);
+    mock_sensors_set_brick(2, 48.0f, 12.0f, 28.0f, 45.0f, 0);
 
     node3_app_init();
     mock_bsp_advance_time_ms(50);
@@ -84,7 +84,7 @@ void test_node3_overcurrent_fault_alert(void) {
     uint32_t alert_count = mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT);
 
     /* A transiently nominal reading must not clear a latched shutdown. */
-    mock_sensors_set_tps25990(2, 48.0f, 12.0f, 5.0f, 38.0f, 0);
+    mock_sensors_set_brick(2, 48.0f, 12.0f, 5.0f, 38.0f, 0);
     mock_bsp_advance_time_ms(50);
     node3_app_step();
     assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == alert_count);
@@ -101,7 +101,7 @@ void test_node3_overtemperature_fault_alert(void) {
     setup();
 
     /* The brick trip threshold itself must trigger shutdown */
-    mock_sensors_set_tps25990(1, 48.0f, 12.0f, 10.0f, ROV_BRICK_MAX_SAFE_TEMP_C, 0);
+    mock_sensors_set_brick(1, 48.0f, 12.0f, 10.0f, ROV_BRICK_MAX_SAFE_TEMP_C, 0);
 
     node3_app_init();
     mock_bsp_advance_time_ms(50);
@@ -344,7 +344,7 @@ void test_node3_app_fault_latches_the_sequencer(void) {
 
     /* Nominal bricks, then one overcurrent on the 12 V rail. */
     for (int i = 0; i < 4; ++i) {
-        mock_sensors_set_tps25990((uint8_t)i, 48.0f, 12.0f, 5.0f, 38.0f, 0);
+        mock_sensors_set_brick((uint8_t)i, 48.0f, 12.0f, 5.0f, 38.0f, 0);
     }
 
     node3_app_init();
@@ -356,7 +356,7 @@ void test_node3_app_fault_latches_the_sequencer(void) {
     assert(mock_bsp_is_power_brick_enabled(0U));
 
     /* Brick 2 to 28 A, above ROV_BRICK_MAX_CURRENT_A. */
-    mock_sensors_set_tps25990(2, 48.0f, 12.0f, 28.0f, 45.0f, 0);
+    mock_sensors_set_brick(2, 48.0f, 12.0f, 28.0f, 45.0f, 0);
     mock_bsp_advance_time_ms(50U);
     node3_app_step();
 
@@ -369,7 +369,7 @@ void test_node3_app_fault_latches_the_sequencer(void) {
      * The overcurrent clears, and the node's own fault latch holds. The
      * sequencer must not restart the stagger sequence on its own.
      */
-    mock_sensors_set_tps25990(2, 48.0f, 12.0f, 5.0f, 38.0f, 0);
+    mock_sensors_set_brick(2, 48.0f, 12.0f, 5.0f, 38.0f, 0);
     for (int i = 0; i < 20; i++) {
         mock_bsp_advance_time_ms(50U);
         node3_app_step();
@@ -492,7 +492,7 @@ static void test_fast_fault_alert_and_retry(void) {
 static void test_temperature_limits(void) {
     setup();
     for (uint8_t i = 0; i < ROV_NUM_12V_BRICKS; ++i) {
-        mock_sensors_set_tps25990(i, 48.0f, 12.0f, 1.0f, 10.0f, 0);
+        mock_sensors_set_brick(i, 48.0f, 12.0f, 1.0f, 10.0f, 0);
     }
     node3_app_init();
     mock_bsp_set_pcb_temperature_c(12.0f);

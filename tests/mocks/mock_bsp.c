@@ -575,7 +575,7 @@ static bool mock_brick_response(uint8_t addr, uint8_t command, uint16_t *raw_wor
     }
     float vin, vout, iout, temp;
     uint16_t status;
-    if (!mock_sensors_get_tps25990(index, &vin, &vout, &iout, &temp, &status)) {
+    if (!mock_sensors_get_brick(index, &vin, &vout, &iout, &temp, &status)) {
         return false;
     }
     switch (command) {

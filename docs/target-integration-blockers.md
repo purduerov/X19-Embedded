@@ -68,8 +68,11 @@ need measurement. The SIL MS5837 model answers commands with raw PROM/ADC data. 
 supplies simulated command words and the production converter driver decodes
 them. The physical bus still needs board wiring and validation. The old five-address
 map conflicts with the module specifications. Keep simulation addresses
-out of hardware configurations. The BMI270/LSM6DSOXTR (SPI) and
-standalone TPS25990 drivers still rely on synthetic readings in host tests.
+out of hardware configurations. The standalone [TPS25990 eFuse](https://www.ti.com/lit/ds/symlink/tps25990.pdf)
+uses PMBus DIRECT scaling (table 8-69 in SLVSGG4C). Its driver checks the
+model and requires the fitted IMON resistance in ohms. It reports input
+current. It is independent of the four LINEAR-format converters. No physical
+eFuse was tested. The IMU hardware transport is still missing.
 
 ## HIL watchdog observation
 

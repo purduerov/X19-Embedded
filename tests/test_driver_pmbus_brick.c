@@ -56,7 +56,7 @@ static void test_pmbus_brick_driver(void) {
      */
     mock_sensors_reset();
 
-    mock_sensors_set_tps25990(1U, 48.0f, 12.05f, 8.5f, 41.5f, 0x0000U);
+    mock_sensors_set_brick(1U, 48.0f, 12.05f, 8.5f, 41.5f, 0x0000U);
 
     assert(pmbus_brick_read_telemetry(&dev) == ROV_OK);
 

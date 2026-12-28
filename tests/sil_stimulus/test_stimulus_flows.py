@@ -3260,7 +3260,7 @@ class TestStimulusAgainstServer(ServerBackedTestCase):
 # and this suite is only worth having if the exact reported value is pinned.
 
 # Node 1 (0x210) is a fixed synthetic BME280 reading. The 6-DOF plant drives the
-# MS5837, the IMU, the TPS25990 bricks and the INA226
+# MS5837, the IMU, the converter bricks and the INA226
 # (tests/mocks/mock_physics.c:332-361) but never the BME280, so the enclosure
 # values are exactly the sensor mock's reset defaults, sampled by node 1 at 10 Hz
 # (nodes/node1_pi_shield/Core/Src/app.c:159) and copied straight into the record

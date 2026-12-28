@@ -143,7 +143,7 @@ x19_add_node_test(NAME test_driver_tcan1044 SUITE driver
 
 x19_add_node_test(NAME test_driver_tps25990 SUITE driver
     SOURCES test_driver_tps25990.c
-    LIBS rov_mocks
+    LIBS rov_drivers
 )
 
 x19_add_node_test(NAME test_driver_lsm6dsoxtr SUITE driver

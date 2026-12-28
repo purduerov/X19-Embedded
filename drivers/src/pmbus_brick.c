@@ -5,6 +5,7 @@
  */
 
 #include "pmbus_brick.h"
+#include "pmbus_read.h"
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>
@@ -22,14 +23,8 @@ float pmbus_linear11_to_float(uint16_t raw_value) {
     return ldexpf(result, exponent);
 }
 
-/* The BSP selects verified device addresses. Reject reserved I2C addresses
- * here as well so an unconfigured board never issues a general call. */
-static bool pmbus_brick_address_valid(uint8_t addr) {
-    return addr >= 0x08U && addr <= 0x77U;
-}
-
 rov_status_t pmbus_brick_init(pmbus_brick_dev_t *dev, const rov_i2c_bus_t *bus, uint8_t pmbus_addr) {
-    if (!dev || !bus || !bus->read_command || !pmbus_brick_address_valid(pmbus_addr)) {
+    if (!dev || !pmbus_transport_valid(bus, pmbus_addr)) {
         return ROV_ERR_INVALID_ARG;
     }
     memset(dev, 0, sizeof(*dev));
@@ -38,17 +33,8 @@ rov_status_t pmbus_brick_init(pmbus_brick_dev_t *dev, const rov_i2c_bus_t *bus, 
     return ROV_OK;
 }
 
-static bool read_word(const pmbus_brick_dev_t *dev, uint8_t command, uint16_t *word) {
-    uint8_t bytes[2];
-    if (dev->bus->read_command(dev->bus->ctx, dev->pmbus_addr, command, bytes, sizeof(bytes)) != ROV_OK) {
-        return false;
-    }
-    *word = (uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8U);
-    return true;
-}
-
 rov_status_t pmbus_brick_read_telemetry(pmbus_brick_dev_t *dev) {
-    if (!dev || !dev->bus || !dev->bus->read_command || !pmbus_brick_address_valid(dev->pmbus_addr)) {
+    if (!dev || !pmbus_transport_valid(dev->bus, dev->pmbus_addr)) {
         return ROV_ERR_INVALID_ARG;
     }
 
@@ -59,10 +45,14 @@ rov_status_t pmbus_brick_read_telemetry(pmbus_brick_dev_t *dev) {
         return ROV_ERROR;
     }
 
+    const rov_i2c_bus_t *bus = dev->bus;
+    uint8_t addr = dev->pmbus_addr;
     uint16_t raw_vin, raw_vout, raw_iout, raw_temp, raw_status;
-    if (!read_word(dev, PMBUS_CMD_READ_VIN, &raw_vin) || !read_word(dev, PMBUS_CMD_READ_VOUT, &raw_vout) ||
-        !read_word(dev, PMBUS_CMD_READ_IOUT, &raw_iout) || !read_word(dev, PMBUS_CMD_READ_TEMPERATURE1, &raw_temp) ||
-        !read_word(dev, PMBUS_CMD_STATUS_WORD, &raw_status)) {
+    if (!pmbus_read_word(bus, addr, PMBUS_CMD_READ_VIN, &raw_vin) ||
+        !pmbus_read_word(bus, addr, PMBUS_CMD_READ_VOUT, &raw_vout) ||
+        !pmbus_read_word(bus, addr, PMBUS_CMD_READ_IOUT, &raw_iout) ||
+        !pmbus_read_word(bus, addr, PMBUS_CMD_READ_TEMPERATURE1, &raw_temp) ||
+        !pmbus_read_word(bus, addr, PMBUS_CMD_STATUS_WORD, &raw_status)) {
         return ROV_ERROR;
     }
 
