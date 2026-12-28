@@ -157,10 +157,6 @@ __attribute__((weak)) bool bsp_lm74700_status_ok(void) {
     return false;
 }
 
-__attribute__((weak)) float bsp_get_pcb_temperature_c(void) {
-    return NAN;
-}
-
 __attribute__((weak)) rov_status_t bsp_i2c_mem_read(uint8_t addr, uint8_t reg, uint8_t *data, uint16_t len) {
     (void)addr;
     (void)reg;

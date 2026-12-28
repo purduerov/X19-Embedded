@@ -61,7 +61,10 @@ register file, and no driver carries a value hook. INA226 validates its
 manufacturer and die ID; TMP1075N and INA237 have no usable ID register and
 validate arguments only. On target, each driver still needs a board
 `bsp_i2c_bus()` implementation and, for INA237, a configured I2C peripheral.
-The SIL MS5837 model answers commands with raw PROM/ADC data. PMBus
+The slab power service reads U4 at 0x48 every 50 ms for both telemetry
+and the sequencer. A failed transfer invalidates that sample and trips the
+sequencer. Physical bus setup, sampling latency and thermal response still
+need measurement. The SIL MS5837 model answers commands with raw PROM/ADC data. PMBus
 supplies simulated command words and the production converter driver decodes
 them. The physical bus still needs board wiring and validation. The old five-address
 map conflicts with the module specifications. Keep simulation addresses

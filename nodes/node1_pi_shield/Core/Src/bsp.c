@@ -16,15 +16,7 @@
 #ifndef ROV_UNIT_TEST
 
 #include "bsp.h"
-#include "can_interface.h"
-
-/*
- * When compiling against STM32CubeMX generated drivers, include main.h.
- * Provide conditional fallbacks if compiling in minimal/stub environments.
- */
-#if __has_include("main.h")
 #include "main.h"
-#endif
 
 #include "../../../../boards/platform_systick.h"
 
@@ -39,11 +31,7 @@ void bsp_init(void) {
 }
 
 uint32_t time_get_ms(void) {
-#if defined(HAL_GetTick) || defined(STM32C5) || defined(STM32G4) || defined(USE_HAL_DRIVER)
     return HAL_GetTick();
-#else
-    return 0;
-#endif
 }
 
 uint64_t time_get_us(void) {
@@ -51,11 +39,7 @@ uint64_t time_get_us(void) {
 }
 
 void delay_ms(uint32_t ms) {
-#if defined(HAL_Delay) || defined(STM32C5) || defined(STM32G4) || defined(USE_HAL_DRIVER)
     HAL_Delay(ms);
-#else
-    (void)ms;
-#endif
 }
 
 void led_toggle(void) {
@@ -74,11 +58,12 @@ void led_set(bool state) {
 
 bool bsp_leak_probe_read(uint8_t probe_idx) {
     /*
-     * Floor leak probe 0 (PA4) and probe 1 (PA5).
+     * Probe pins must come from the board configuration.
      * Active LOW with pull-up: contact with water grounds the trace (wet = LOW).
      * Fail closed (true = wet) on invalid probe index or unconfigured hardware.
      */
-#if defined(LEAK_PROBE0_GPIO_Port) && defined(LEAK_PROBE0_Pin) && defined(LEAK_PROBE1_Pin)
+#if defined(LEAK_PROBE0_GPIO_Port) && defined(LEAK_PROBE0_Pin) && defined(LEAK_PROBE1_GPIO_Port) &&                    \
+    defined(LEAK_PROBE1_Pin)
     if (probe_idx == 0) {
         return (HAL_GPIO_ReadPin(LEAK_PROBE0_GPIO_Port, LEAK_PROBE0_Pin) == GPIO_PIN_RESET);
     } else if (probe_idx == 1) {

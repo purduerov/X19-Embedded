@@ -360,11 +360,6 @@ add_test(NAME target_bsp_node2
         -P "${CMAKE_CURRENT_SOURCE_DIR}/hardware/check_node2_cutoff.cmake"
 )
 add_target_bsp_contract(3 node3_power_slab hardware/test_target_bsp_node3.c)
-target_sources(test_target_bsp_node3 PRIVATE
-    ${PROJECT_SOURCE_DIR}/drivers/src/ina237.c
-    ${PROJECT_SOURCE_DIR}/drivers/src/tmp1075.c
-)
-
 function(add_target_startup_contract node_id node_dir)
     set(main_source "${PROJECT_SOURCE_DIR}/nodes/${node_dir}/Core/Src/main.c")
     set_source_files_properties("${main_source}" PROPERTIES

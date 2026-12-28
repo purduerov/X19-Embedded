@@ -89,8 +89,21 @@ static void test_safety_service_tripping(void) {
 
 static void test_power_service(void) {
     mock_bsp_reset();
+    mock_bsp_set_time_ms(UINT32_MAX - 30U);
     mock_bsp_set_pcb_temperature_c(42.5f);
-    assert(fabsf(power_get_pcb_temperature_c() - 42.5f) < 0.01f);
+    power_slab_temperature_init();
+    assert(power_get_pcb_temperature_c() == 42.5f);
+    mock_bsp_set_pcb_temperature_c(-4.0f);
+    mock_bsp_advance_time_ms(49U);
+    assert(power_get_pcb_temperature_c() == 42.5f);
+    mock_bsp_advance_time_ms(1U);
+    assert(power_get_pcb_temperature_c() == -4.0f);
+    mock_bsp_i2c_set_fault(ROV_TIMEOUT);
+    mock_bsp_advance_time_ms(50U);
+    assert(isnan(power_get_pcb_temperature_c()));
+    mock_bsp_i2c_set_fault(ROV_OK);
+    mock_bsp_advance_time_ms(50U);
+    assert(power_get_pcb_temperature_c() == -4.0f);
 
     mock_bsp_set_lm74700_ok(true);
     assert(power_lm74700_is_ok());

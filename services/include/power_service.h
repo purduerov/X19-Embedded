@@ -24,9 +24,12 @@ extern "C" {
  */
 void power_bricks_disable_all(void);
 
+/** Bind the Power Slab TMP1075N and invalidate any previous sample. */
+void power_slab_temperature_init(void);
+
 /**
- * @brief Read PCB copper temperature from onboard sensor.
- * @return Temperature in degrees Celsius.
+ * @brief Read PCB copper temperature from onboard sensor at the telemetry cadence.
+ * @return Temperature in degrees Celsius or NaN if the transfer failed.
  */
 float power_get_pcb_temperature_c(void);
 

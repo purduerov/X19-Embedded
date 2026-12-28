@@ -43,12 +43,6 @@ uint32_t bsp_get_logic_voltage_mv(void);
  */
 bool bsp_lm74700_status_ok(void);
 
-/**
- * @brief Get PCB temperature in degrees Celsius from onboard sensor (TMP1075).
- * @return Temperature in degrees C.
- */
-float bsp_get_pcb_temperature_c(void);
-
 #ifdef __cplusplus
 }
 #endif

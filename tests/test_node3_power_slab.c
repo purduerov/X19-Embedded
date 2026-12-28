@@ -318,6 +318,7 @@ void test_node3_power_sequence_high_temp_fault(void) {
     assert(mock_bsp_is_power_brick_enabled(1U));
 
     mock_bsp_set_pcb_temperature_c(60.0f);
+    mock_bsp_advance_time_ms(50U);
     power_sequence_step();
 
     assert(power_sequence_get_state() == PWR_SEQ_FAULT);
@@ -418,6 +419,17 @@ static void test_missing_monitor_or_map(void) {
         assert(!mock_bsp_is_power_brick_enabled(0));
         assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 1);
     }
+    setup();
+    node3_app_init();
+    mock_bsp_i2c_set_fault(ROV_TIMEOUT);
+    node3_app_step();
+    assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 1U);
+    mock_bsp_i2c_set_fault(ROV_OK);
+    mock_bsp_advance_time_ms(50U);
+    node3_app_step();
+    assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+
     const float bad_currents[] = {NAN, -1.0f, ROV_LOGIC_RAIL_MAX_CURRENT_A + 0.1f};
     for (unsigned i = 0; i < sizeof(bad_currents) / sizeof(bad_currents[0]); ++i) {
         setup();
@@ -492,6 +504,7 @@ static void test_temperature_limits(void) {
     assert(rov_can_unpack_power_telemetry(data, len, &pwr) == ROV_OK);
     assert(pwr.pcb_temp_c == 120);
     mock_bsp_set_pcb_temperature_c(50.0f);
+    mock_bsp_advance_time_ms(50U);
     node3_app_step();
     assert(power_sequence_get_state() == PWR_SEQ_FAULT);
     mock_bsp_set_pcb_temperature_c(12.0f);

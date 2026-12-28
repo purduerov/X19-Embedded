@@ -7,7 +7,6 @@
  * - Converter control only when a verified enable interface is present
  * - Logic rail monitoring remains unavailable on the current schematic
  * - TI LM74700-Q1 ideal diode status check
- * - TMP1075 PCB temperature reading
  * - System timers & diagnostic LED
  *
  * Note: Under host unit testing (-DROV_UNIT_TEST), mock_bsp.c provides the
@@ -17,25 +16,16 @@
 #ifndef ROV_UNIT_TEST
 
 #include "bsp.h"
-#include "can_interface.h"
-#include <math.h>
-
-#if __has_include("main.h")
 #include "main.h"
-#endif
 
 #include "../../../../boards/platform_systick.h"
 
 void bsp_init(void) {
-    /* Peripheral init is performed in main.c by STM32CubeMX generated code */
+    bsp_power_brick_disable_all();
 }
 
 uint32_t time_get_ms(void) {
-#if defined(HAL_GetTick) || defined(STM32C5) || defined(STM32G4) || defined(USE_HAL_DRIVER)
     return HAL_GetTick();
-#else
-    return 0;
-#endif
 }
 
 uint64_t time_get_us(void) {
@@ -43,11 +33,7 @@ uint64_t time_get_us(void) {
 }
 
 void delay_ms(uint32_t ms) {
-#if defined(HAL_Delay) || defined(STM32C5) || defined(STM32G4) || defined(USE_HAL_DRIVER)
     HAL_Delay(ms);
-#else
-    (void)ms;
-#endif
 }
 
 void led_toggle(void) {
@@ -111,11 +97,6 @@ bool bsp_lm74700_status_ok(void) {
 #else
     return false;
 #endif
-}
-
-float bsp_get_pcb_temperature_c(void) {
-    /* Fail closed (NaN) until TMP1075 hardware driver is wired on target */
-    return NAN;
 }
 
 #endif /* ROV_UNIT_TEST */

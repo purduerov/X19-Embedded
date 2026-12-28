@@ -1,6 +1,7 @@
 #include "power_sequence.h"
 
 #include "bsp.h"
+#include "power_service.h"
 #include "rov_parameters.h"
 #include "rov_safety.h"
 #include <math.h>
@@ -31,6 +32,7 @@ void power_sequence_init(void) {
      */
     bsp_power_brick_disable_all();
 
+    power_slab_temperature_init();
     g_state = PWR_SEQ_INIT;
     g_state_start_ms = time_get_ms();
     g_next_brick = 0U;
@@ -45,7 +47,7 @@ void power_sequence_step(void) {
      * regardless of the current sequencing state.
      * Guard against NaN (fail closed).
      */
-    float pcb_temp_c = bsp_get_pcb_temperature_c();
+    float pcb_temp_c = power_get_pcb_temperature_c();
     if (!isfinite(pcb_temp_c) || pcb_temp_c >= ROV_PCB_MAX_SAFE_TEMP_C) {
         enter_fault_state();
         return;

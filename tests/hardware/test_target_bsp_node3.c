@@ -1,6 +1,5 @@
 #include "bsp.h"
 #include "main.h"
-#include <math.h>
 #include <stdio.h>
 
 static unsigned s_failures;
@@ -21,8 +20,6 @@ int main(void) {
     /* U3 is on the 48 V input. Only an independent source can qualify
      * the 5.2 V rail. This board currently returns zero for unavailable. */
     CHECK(bsp_get_logic_voltage_mv() == 5070U, "Missing independent logic-rail monitor for a 5070 mV test input");
-    CHECK(fabsf(bsp_get_pcb_temperature_c() - 37.5f) < 0.1f,
-          "PCB temperature must come from TMP1075 data, not a nominal constant");
     CHECK(fake_hal_gpio_was_configured(GPIOB, BRICK1_EN_Pin, GPIO_MODE_OUTPUT_PP, GPIO_NOPULL),
           "Power brick enable pins must be initialized as outputs");
     CHECK(fake_hal_gpio_was_configured(GPIOA, LM74700_STAT_Pin, GPIO_MODE_INPUT, GPIO_PULLUP),

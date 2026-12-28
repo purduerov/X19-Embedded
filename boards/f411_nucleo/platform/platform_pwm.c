@@ -45,7 +45,3 @@ uint32_t bsp_get_logic_voltage_mv(void) {
 bool bsp_lm74700_status_ok(void) {
     return true;
 }
-
-float bsp_get_pcb_temperature_c(void) {
-    return 24.5f;
-}

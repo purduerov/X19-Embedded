@@ -10,6 +10,7 @@
 #include "mock_can.h"
 #include "mock_physics.h"
 #include "mock_sensors.h"
+#include "mock_tmp1075.h"
 #include "rov_parameters.h"
 #include "safety_service.h"
 #include <math.h>
@@ -40,7 +41,6 @@ static uint32_t g_mock_logic_voltage_mv = 5200;
 static float g_mock_logic_current_a = 2.0f;
 static uint8_t g_brick_addresses[ROV_NUM_12V_BRICKS];
 static bool g_mock_lm74700_ok = true;
-static float g_mock_pcb_temperature_c = 25.0f;
 
 void mock_bsp_reset(void) {
     safety_service_init();
@@ -77,7 +77,7 @@ void mock_bsp_reset(void) {
     for (uint8_t i = 0; i < ROV_NUM_12V_BRICKS; i++)
         g_brick_addresses[i] = (uint8_t)(0x40U + i);
     g_mock_lm74700_ok = true;
-    g_mock_pcb_temperature_c = 25.0f;
+    mock_bsp_set_pcb_temperature_c(25.0f);
     mock_physics_reset();
 }
 
@@ -368,10 +368,6 @@ bool bsp_lm74700_status_ok(void) {
     return g_mock_lm74700_ok;
 }
 
-float bsp_get_pcb_temperature_c(void) {
-    return g_mock_pcb_temperature_c;
-}
-
 void mock_bsp_set_logic_voltage_mv(uint32_t mv) {
     g_mock_logic_voltage_mv = mv;
 }
@@ -381,7 +377,7 @@ void mock_bsp_set_lm74700_ok(bool ok) {
 }
 
 void mock_bsp_set_pcb_temperature_c(float temp_c) {
-    g_mock_pcb_temperature_c = temp_c;
+    mock_tmp1075_set_temperature(0x48U, temp_c);
 }
 
 rov_status_t bsp_i2c_mem_read(uint8_t addr, uint8_t reg, uint8_t *data, uint16_t len) {

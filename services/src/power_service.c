@@ -8,6 +8,8 @@
 #include "bsp.h"
 #include "ina237.h"
 #include "rov_parameters.h"
+#include "tmp1075.h"
+#include <math.h>
 #include <string.h>
 
 /*
@@ -62,8 +64,28 @@ void power_bricks_disable_all(void) {
     bsp_power_brick_disable_all();
 }
 
+/* U4 on the Power Slab has A0 grounded. The sequencer and telemetry
+ * share one register read per power telemetry interval. */
+#define SLAB_TMP1075_ADDR     0x48U
+#define TEMPERATURE_SAMPLE_MS (1000U / ROV_POWER_TELEMETRY_FREQ_HZ)
+static tmp1075_dev_t g_temperature;
+static uint32_t g_temperature_time_ms;
+static float g_temperature_c = NAN;
+
+void power_slab_temperature_init(void) {
+    g_temperature_time_ms = time_get_ms() - TEMPERATURE_SAMPLE_MS;
+    g_temperature_c = NAN;
+    if (tmp1075_init(&g_temperature, bsp_i2c_bus(), SLAB_TMP1075_ADDR) != ROV_OK)
+        g_temperature.bus = NULL;
+}
+
 float power_get_pcb_temperature_c(void) {
-    return bsp_get_pcb_temperature_c();
+    uint32_t now = time_get_ms();
+    if (now - g_temperature_time_ms >= TEMPERATURE_SAMPLE_MS) {
+        g_temperature_time_ms = now;
+        g_temperature_c = tmp1075_read_temperature(&g_temperature) == ROV_OK ? g_temperature.temperature_c : NAN;
+    }
+    return g_temperature_c;
 }
 
 bool power_lm74700_is_ok(void) {
