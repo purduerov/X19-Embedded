@@ -17,7 +17,7 @@ int main(void) {
     fake_hal_reset();
     bsp_init();
 
-    CHECK(fake_hal_can_init_count() == 1U, "bsp_init must initialize the node CAN controller");
+    CHECK(fake_hal_can_init_count() == 0U, "The application owns CAN initialization");
     /*
      * Node 3 sources the logic voltage and PCB temperature from INA237 and
      * TMP1075. Both drivers now read the injected I2C bus, but node 3's BSP has

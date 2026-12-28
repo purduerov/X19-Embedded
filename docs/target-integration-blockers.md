@@ -36,8 +36,14 @@ build links DShot and HAL2 I2C1. The depth sensor uses PB10 for SCL and PA12
 for SDA at 100 kHz, as specified in the [control board pinout](node2_control_board_pinout.md).
 Verify the physical sensor, PROM CRC and depth on the bench. A zero depth
 can still indicate an unavailable sensor. The link check only confirms that
-the transfer functions are present. The legacy Node 2
-BSP in the hardware contract suite is separate from both active builds.
+the transfer functions are present.
+
+The host tests compile each active platform against a separate fake HAL.
+The G474 explicitly leaves LED and solenoid controls inactive. PA5 belongs
+to SPI1. The C542 drives ten outputs, with the mask checked against the
+generated map. Its software brake shuts down both DShot timers, but
+the pin map has no TIM1_BKIN input. The separate Node 2 hardware readiness
+check remains red pending an independent cutoff for both banks.
 
 ## Sensor integration
 

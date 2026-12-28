@@ -321,6 +321,15 @@ x19_add_node_test(NAME test_c542_outputs SUITE bsp
         ${PROJECT_SOURCE_DIR}/shared/include
 )
 
+set(G474_PLATFORM "${PROJECT_SOURCE_DIR}/boards/g474_nucleo/platform")
+x19_add_node_test(NAME test_g474_outputs SUITE bsp
+    SOURCES hardware/test_g474_outputs.c hardware/fakes/fake_hal.c
+        ${G474_PLATFORM}/bsp_g474.c
+        ${G474_PLATFORM}/platform_pwm.c
+    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/hardware/fakes/g474
+        ${PROJECT_SOURCE_DIR}/shared/include
+)
+
 # Target-readiness acceptance checks compile the real board BSPs and startup
 # entrypoints against a strict fake HAL. They are expected to expose missing
 # hardware integration until each target is fully implemented.
@@ -346,7 +355,10 @@ function(add_target_bsp_contract node_id node_dir test_source)
 endfunction()
 
 add_target_bsp_contract(1 node1_pi_shield hardware/test_target_bsp_node1.c)
-add_target_bsp_contract(2 node2_control_board hardware/test_target_bsp_node2.c)
+add_test(NAME target_bsp_node2
+    COMMAND ${CMAKE_COMMAND} "-DC542_BOARD=${C542_BOARD}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/hardware/check_node2_cutoff.cmake"
+)
 add_target_bsp_contract(3 node3_power_slab hardware/test_target_bsp_node3.c)
 target_sources(test_target_bsp_node3 PRIVATE
     ${PROJECT_SOURCE_DIR}/drivers/src/ina237.c

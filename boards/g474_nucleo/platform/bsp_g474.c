@@ -34,7 +34,6 @@ void bsp_init(void) {
     GPIO_InitStruct.Alternate = GPIO_AF12_LPUART1;
     HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-    /* PA5 remains SPI1_SCK. */
     hlpuart1.Instance = LPUART1;
     hlpuart1.Init.BaudRate = 115200;
     hlpuart1.Init.WordLength = UART_WORDLENGTH_8B;
@@ -79,6 +78,21 @@ void bsp_init(void) {
 int __io_putchar(int ch) {
     uint8_t byte = (uint8_t)ch;
     return HAL_UART_Transmit(&hlpuart1, &byte, 1U, 5U) == HAL_OK ? ch : EOF;
+}
+
+/* PA5 is SPI1_SCK. The bench exposes neither a status LED nor solenoids. */
+void led_toggle(void) {}
+
+void led_set(bool state) {
+    (void)state;
+}
+
+void bsp_solenoid_set(uint16_t mask) {
+    (void)mask;
+}
+
+uint16_t bsp_solenoid_get(void) {
+    return 0U;
 }
 
 void bsp_emergency_brake_trip(void) {

@@ -24,11 +24,12 @@
  *   - The Power Slab has no brick-enable net. Its four Murata E48SC12030
  *     converters have `ON/OFF` hard-tied to `VIN(-)`, so as drawn they are all
  *     held off. It also contains no LM74700.
- *   - The Control Board has no `SOL_0..SOL_9`. Its ten solenoid MOSFET gates are
- *     netted `GATE1..GATE10` on PA0-PA3, PA7, PB0-PB2, PB10 and VCAP.
  *   - `LED_STATUS` and `LED_HEARTBEAT` are both defined on `GPIOC PIN_13`, so
  *     they collide with each other. No board has a GPIO LED at all; the three
  *     Control Board LEDs are rail indicators.
+ *
+ * Node 2 tests use separate board headers. C542 outputs are checked against
+ * the generated CubeMX2 map and docs/node2_control_board_pinout.md.
  *
  * A green `target_bsp_node*` test is a statement about logic, never about
  * silicon. See docs/pinout_mappings.md and docs/board_findings.md.
@@ -61,10 +62,12 @@ typedef struct {
     uint32_t Mode;
     uint32_t Pull;
     uint32_t Speed;
+    uint32_t Alternate;
 } GPIO_InitTypeDef;
 
 typedef struct {
     uint16_t compare[4];
+    uint32_t autoreload;
     uint8_t pwm_started_mask;
 } TIM_HandleTypeDef;
 
@@ -104,27 +107,6 @@ extern TIM_HandleTypeDef fake_htim8;
 #define LED_STATUS_Pin             PIN_13
 #define LED_HEARTBEAT_GPIO_Port    GPIOC
 #define LED_HEARTBEAT_Pin          PIN_13
-
-#define SOL_0_GPIO_Port GPIOB
-#define SOL_0_Pin       PIN_0
-#define SOL_1_GPIO_Port GPIOB
-#define SOL_1_Pin       PIN_1
-#define SOL_2_GPIO_Port GPIOB
-#define SOL_2_Pin       PIN_2
-#define SOL_3_GPIO_Port GPIOB
-#define SOL_3_Pin       PIN_3
-#define SOL_4_GPIO_Port GPIOB
-#define SOL_4_Pin       PIN_4
-#define SOL_5_GPIO_Port GPIOB
-#define SOL_5_Pin       PIN_5
-#define SOL_6_GPIO_Port GPIOB
-#define SOL_6_Pin       PIN_6
-#define SOL_7_GPIO_Port GPIOB
-#define SOL_7_Pin       PIN_7
-#define SOL_8_GPIO_Port GPIOB
-#define SOL_8_Pin       PIN_8
-#define SOL_9_GPIO_Port GPIOB
-#define SOL_9_Pin       PIN_9
 
 #define BRICK1_EN_GPIO_Port    GPIOB
 #define BRICK1_EN_Pin          PIN_0

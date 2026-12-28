@@ -19,7 +19,6 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(G474_PLATFORM_SOURCES
         ${G474_PLATFORM_DIR}/bsp_g474.c
         ${G474_PLATFORM_DIR}/platform_can.c
-        ${G474_PLATFORM_DIR}/platform_gpio.c
         ${G474_PLATFORM_DIR}/platform_i2c.c
         ${G474_PLATFORM_DIR}/platform_pwm.c
         ${G474_PLATFORM_DIR}/platform_time.c

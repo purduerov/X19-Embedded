@@ -16,7 +16,7 @@ int main(void) {
     fake_hal_reset();
     bsp_init();
 
-    CHECK(fake_hal_can_init_count() == 1U, "bsp_init must initialize the node CAN controller");
+    CHECK(fake_hal_can_init_count() == 0U, "The application owns CAN initialization");
     CHECK(fake_hal_gpio_was_configured(GPIOA, LEAK_PROBE0_Pin, GPIO_MODE_INPUT, GPIO_PULLUP),
           "Leak probe 0 must be configured as a pulled-up input");
     CHECK(fake_hal_gpio_was_configured(GPIOA, LEAK_PROBE1_Pin, GPIO_MODE_INPUT, GPIO_PULLUP),
@@ -32,7 +32,7 @@ int main(void) {
     CHECK(bsp_leak_probe_read(0), "An active-low wet probe must report a leak");
     fake_hal_set_input(GPIOA, LEAK_PROBE1_Pin, GPIO_PIN_RESET);
     CHECK(bsp_leak_probe_read(1), "Probe 1 must be read independently");
-    CHECK(!bsp_leak_probe_read(2), "An invalid probe index must fail safe as dry");
+    CHECK(bsp_leak_probe_read(2), "An invalid probe index must report a leak");
 
     bsp_emergency_brake_trip();
     CHECK(fake_hal_get_output(GPIOC, EMERGENCY_CUTOFF_Pin) == GPIO_PIN_SET,

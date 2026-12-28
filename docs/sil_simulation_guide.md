@@ -255,6 +255,7 @@ The host SIL suite comprises 36 `test_*` targets testing the test framework itse
 | 36 | `test_suite_manifest` | Guide suite list matches CTest registrations (drift guard) |
 | 37 | `test_pi_gateway_mix` | Pi Gateway 6-DOF thruster kinematics mixing and CAN FD gateway self-test |
 | 38 | `test_c542_outputs` | C542 GPIO routing, depth transfers, DShot bursts and injected failures with a fake HAL2 |
+| 39 | `test_g474_outputs` | G474 bench PWM, brake latch, UART and unmapped solenoids with a fake HAL |
 
 `tests/test_suite_manifest.py` and `tests/test_registry_consistency.py` are the two drift guards wired to CTest; the live CTest registry is the source of truth the guide enumerates above via `ctest --test-dir build-native -N`.
 

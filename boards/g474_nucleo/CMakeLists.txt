@@ -14,7 +14,6 @@ add_library(g474_platform OBJECT
     platform/platform_time.c
     platform/platform_i2c.c
     platform/platform_can.c
-    platform/platform_gpio.c
     platform/platform_pwm.c
 )
 
