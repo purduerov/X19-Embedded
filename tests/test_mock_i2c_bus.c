@@ -4,6 +4,7 @@
  * @organization Purdue ROV
  */
 
+#include "bsp_i2c.h"
 #include "mock_bsp.h"
 #include "mock_can.h"
 #include "mock_sensors.h"
@@ -17,6 +18,7 @@ static void test_mem_read_and_write_round_trip(void) {
     uint8_t readback = 0u;
 
     mock_bsp_reset();
+    mock_bsp_i2c_set_present(0x29u, true);
 
     assert(rov_i2c_mem_write(bus, 0x29u, 0x02u, &value, 1U) == ROV_OK);
     assert(rov_i2c_mem_read(bus, 0x29u, 0x02u, &readback, 1U) == ROV_OK);
@@ -48,6 +50,7 @@ static void test_fault_is_returned_and_cleared_on_reset(void) {
     assert(rov_i2c_mem_read(bus, 0x76u, 0x10u, out, 1U) == ROV_TIMEOUT);
 
     mock_bsp_reset();
+    mock_bsp_i2c_set_present(0x76u, true);
     assert(rov_i2c_mem_read(bus, 0x76u, 0x10u, out, 1U) == ROV_OK);
 }
 
@@ -57,8 +60,22 @@ static void test_probe_reports_presence(void) {
     mock_bsp_reset();
     assert(bus->probe(bus->ctx, 0x76u) == false);
 
-    mock_bsp_i2c_set_present(0x76u, true);
-    assert(bus->probe(bus->ctx, 0x76u) == true);
+    uint8_t value = 0U;
+    assert(rov_i2c_mem_read(bus, 0x76U, 0x10U, &value, 1U) == ROV_ERROR);
+    mock_bsp_i2c_set_reg(0x76U, 0x10U, 0x52U);
+    assert(bus->probe(bus->ctx, 0x76U));
+    assert(rov_i2c_mem_read(bus, 0x76U, 0x10U, &value, 1U) == ROV_OK && value == 0x52U);
+    mock_bsp_i2c_set_reg(0x50U, 0x10U, 0xABU);
+    mock_bsp_i2c_set_present(0x76U, false);
+    assert(rov_i2c_mem_read(bus, 0x50U, 0x10U, &value, 1U) == ROV_OK && value == 0xABU);
+    assert(!bus->probe(bus->ctx, 0x76U));
+    assert(bus->read(bus->ctx, 0x76U, &value, 1U) == ROV_ERROR);
+    assert(rov_i2c_mem_write(bus, 0x76U, 0x10U, &value, 1U) == ROV_ERROR);
+    assert(bsp_i2c_mem_read(0x76U, 0x10U, &value, 1U) == ROV_ERROR);
+    mock_bsp_i2c_set_present(0x76U, true);
+    assert(bsp_i2c_mem_read(0x76U, 0x10U, &value, 1U) == ROV_OK && value == 0x52U);
+    mock_bsp_i2c_set_fault(ROV_TIMEOUT);
+    assert(!bus->probe(bus->ctx, 0x76U));
 }
 
 static void test_word_register_round_trip(void) {

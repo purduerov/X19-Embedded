@@ -173,6 +173,34 @@ static sil_send_result_t send_sil_frame(socket_t sock, uint32_t id, const uint8_
 
 typedef enum { SIL_MODE_LOGICAL, SIL_MODE_REALTIME } sil_scheduler_mode_t;
 
+static void initialize_vehicle(void) {
+    mock_bsp_reset();
+    mock_bsp_set_auto_advance_delay(false);
+    mock_can_reset();
+    mock_sensors_reset();
+    mock_bme280_present(SIL_BME280_I2C_ADDR);
+    mock_bme280_set_reading(SIL_BME280_I2C_ADDR, SIL_BME280_PRESSURE_HPA, SIL_BME280_HUMIDITY_PCT, SIL_BME280_TEMP_C);
+    mock_physics_set_enabled(true);
+
+    for (int i = 0; i < sil_vehicle_node_count(); i++) {
+        const sil_node_t *node = sil_vehicle_node(i);
+        if (node->init) {
+            mock_can_set_current_node(node->can_node_id);
+            node->init();
+        }
+    }
+}
+
+static void step_vehicle(void) {
+    for (int i = 0; i < sil_vehicle_node_count(); i++) {
+        const sil_node_t *node = sil_vehicle_node(i);
+        if (node->step) {
+            mock_can_set_current_node(node->can_node_id);
+            node->step();
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     int port = SIL_BRIDGE_DEFAULT_PORT;
     int max_cycles = 0;   /* 0 = run indefinitely */
@@ -205,48 +233,11 @@ int main(int argc, char **argv) {
         printf("================================================================\n");
         fflush(stdout);
 
-        mock_bsp_reset();
-        mock_bsp_set_auto_advance_delay(false);
-        mock_can_reset();
-        mock_sensors_reset();
-
-        /*
-         * Put a BME280 on the mock bus at the nominal enclosure conditions.
-         *
-         * This used to come from mock_sensors_reset(), which stored finished
-         * hPa / %RH / C values that the driver short-circuited to. The driver
-         * now reads a real register file, so the sensor has to be present on
-         * the bus at all: without this the chip-id probe fails, bme280_init()
-         * errors, and node1 publishes zeros on 0x210.
-         *
-         * Seeding the device rather than the driver is the point. The SIL now
-         * exercises node1's actual init, register reads and compensation
-         * instead of bypassing all three.
-         */
-        mock_bme280_present(SIL_BME280_I2C_ADDR);
-        mock_bme280_set_reading(SIL_BME280_I2C_ADDR, SIL_BME280_PRESSURE_HPA, SIL_BME280_HUMIDITY_PCT,
-                                SIL_BME280_TEMP_C);
-
-        mock_physics_reset();
-        mock_physics_set_enabled(true);
-
-        for (int i = 0; i < sil_vehicle_node_count(); i++) {
-            const sil_node_t *node = sil_vehicle_node(i);
-            if (node->init) {
-                mock_can_set_current_node(node->can_node_id);
-                node->init();
-            }
-        }
+        initialize_vehicle();
 
         for (int ff = 0; ff < fast_forward; ff++) {
             mock_bsp_advance_time_ms(10);
-            for (int i = 0; i < sil_vehicle_node_count(); i++) {
-                const sil_node_t *node = sil_vehicle_node(i);
-                if (node->step) {
-                    mock_can_set_current_node(node->can_node_id);
-                    node->step();
-                }
-            }
+            step_vehicle();
 
             if ((ff + 1) % 10000 == 0) {
                 printf("[FF] Cycle %d / %d | SimTime=%u ms | PWMs: [%u, %u, %u, %u, %u, %u, %u, %u]\n", ff + 1,
@@ -328,27 +319,7 @@ int main(int argc, char **argv) {
     printf("===============================================================\n");
     fflush(stdout);
 
-    /* Initialize Subsea Microcontroller Firmware Nodes */
-    mock_bsp_reset();
-    mock_bsp_set_auto_advance_delay(false);
-    mock_can_reset();
-    mock_sensors_reset();
-
-    /* Nominal enclosure; see the fast-forward block above for why. */
-    mock_bme280_present(SIL_BME280_I2C_ADDR);
-    mock_bme280_set_reading(SIL_BME280_I2C_ADDR, SIL_BME280_PRESSURE_HPA, SIL_BME280_HUMIDITY_PCT, SIL_BME280_TEMP_C);
-
-    mock_physics_reset();
-    mock_physics_set_enabled(true); /* Run 6-DOF physics model in real-time mode */
-
-    /* Initialize all vehicle nodes from the central SIL_NODES table */
-    for (int i = 0; i < sil_vehicle_node_count(); i++) {
-        const sil_node_t *node = sil_vehicle_node(i);
-        if (node->init) {
-            mock_can_set_current_node(node->can_node_id);
-            node->init();
-        }
-    }
+    initialize_vehicle();
 
     socket_t client_fd = INVALID_SOCKET;
     uint32_t cycle_count = 0;
@@ -452,15 +423,7 @@ int main(int argc, char **argv) {
             }
         }
 
-        /* 3. Step Node 2 (Control Board): Process CAN commands, execute 1kHz ramp, stream 0x200 */
-        /* Step all vehicle nodes from the central SIL_NODES table */
-        for (int i = 0; i < sil_vehicle_node_count(); i++) {
-            const sil_node_t *node = sil_vehicle_node(i);
-            if (node->step) {
-                mock_can_set_current_node(node->can_node_id);
-                node->step();
-            }
-        }
+        step_vehicle();
 
         /* SIL-only feedback lets integration tests inspect actual mocked outputs. */
         if (!IS_INVALID_SOCKET(client_fd)) {

@@ -26,12 +26,15 @@ void test_ina237_driver(void) {
     assert(ina237_init(&dev, bus, INA237_TEST_ADDR, -0.01f) == ROV_ERR_INVALID_ARG);
     assert(ina237_read_power(NULL) == ROV_ERR_INVALID_ARG);
 
+    /* An unpopulated address must fail before calibration. */
+    assert(ina237_init(&dev, bus, INA237_TEST_ADDR, INA237_TEST_SHUNT_OHMS) == ROV_ERROR);
+    mock_ina237_set_reading(INA237_TEST_ADDR, 5.2f, 0.0f, INA237_TEST_SHUNT_OHMS);
     /* Valid initialization stores the transport, address, and shunt. */
     assert(ina237_init(&dev, bus, INA237_TEST_ADDR, INA237_TEST_SHUNT_OHMS) == ROV_OK);
     assert(dev.i2c_addr == INA237_TEST_ADDR);
     assert(dev.shunt_resistor_ohms > 0.0009f && dev.shunt_resistor_ohms < 0.0011f);
-    assert(mock_bsp_i2c_get_reg(INA237_TEST_ADDR, 0x02u) == 0x01u);
-    assert(mock_bsp_i2c_get_reg(INA237_TEST_ADDR, 0x03u) == 0x9Au);
+    assert(mock_bsp_i2c_get_word(INA237_TEST_ADDR, 0x01u) == 0xFB69U);
+    assert(mock_bsp_i2c_get_word(INA237_TEST_ADDR, 0x02u) == 0x019AU);
 
     /*
      * Datasheet round trip at the default ADCRANGE = 0:

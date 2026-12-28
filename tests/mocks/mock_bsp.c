@@ -148,6 +148,7 @@ void mock_bsp_set_auto_advance_delay(bool enable) {
 
 void mock_bsp_i2c_set_reg(uint8_t addr, uint8_t reg, uint8_t value) {
     if (addr < MOCK_I2C_NUM_ADDRS) {
+        g_mock_i2c_present[addr] = true;
         g_mock_i2c_regs[addr][reg] = value;
     }
 }
@@ -164,7 +165,7 @@ void mock_bsp_i2c_set_regs(uint8_t addr, uint8_t start_reg, const uint8_t *data,
             break;
         }
 
-        g_mock_i2c_regs[addr][reg] = data[i];
+        mock_bsp_i2c_set_reg(addr, (uint8_t)reg, data[i]);
     }
 }
 
@@ -178,6 +179,7 @@ uint8_t mock_bsp_i2c_get_reg(uint8_t addr, uint8_t reg) {
 
 void mock_bsp_i2c_set_word(uint8_t addr, uint8_t reg, uint16_t value) {
     if (addr < MOCK_I2C_NUM_ADDRS) {
+        g_mock_i2c_present[addr] = true;
         g_mock_i2c_word_addressed[addr] = true;
         g_mock_i2c_words[addr][reg] = value;
     }
@@ -382,39 +384,11 @@ void mock_bsp_set_pcb_temperature_c(float temp_c) {
 }
 
 rov_status_t bsp_i2c_mem_read(uint8_t addr, uint8_t reg, uint8_t *data, uint16_t len) {
-    if (addr >= MOCK_I2C_NUM_ADDRS || data == NULL) {
-        return ROV_ERR_INVALID_ARG;
-    }
-
-    for (uint16_t i = 0; i < len; i++) {
-        uint16_t current_reg = (uint16_t)reg + i;
-
-        if (current_reg >= MOCK_I2C_NUM_REGS) {
-            return ROV_ERR_INVALID_ARG;
-        }
-
-        data[i] = g_mock_i2c_regs[addr][current_reg];
-    }
-
-    return ROV_OK;
+    return rov_i2c_mem_read(bsp_i2c_bus(), addr, reg, data, len);
 }
 
 rov_status_t bsp_i2c_mem_write(uint8_t addr, uint8_t reg, const uint8_t *data, uint16_t len) {
-    if (addr >= MOCK_I2C_NUM_ADDRS || data == NULL) {
-        return ROV_ERR_INVALID_ARG;
-    }
-
-    for (uint16_t i = 0; i < len; i++) {
-        uint16_t current_reg = (uint16_t)reg + i;
-
-        if (current_reg >= MOCK_I2C_NUM_REGS) {
-            return ROV_ERR_INVALID_ARG;
-        }
-
-        g_mock_i2c_regs[addr][current_reg] = data[i];
-    }
-
-    return ROV_OK;
+    return rov_i2c_mem_write(bsp_i2c_bus(), addr, reg, data, len);
 }
 
 /* The pressure sensor and enclosure BME280 share address 0x76 on
@@ -438,6 +412,9 @@ static rov_status_t mock_bus_write(void *ctx, uint8_t addr, const uint8_t *data,
         return len == 1U && mock_ms5837_command(data[0], time_get_ms()) ? ROV_OK : ROV_ERROR;
     }
 
+    if (!g_mock_i2c_present[addr])
+        return ROV_ERROR;
+
     /* The first byte is the register pointer; the rest are payload bytes. */
     g_mock_i2c_ptr[addr] = data[0];
 
@@ -458,7 +435,7 @@ static rov_status_t mock_bus_write(void *ctx, uint8_t addr, const uint8_t *data,
     for (uint16_t i = 1U; i < len; i++) {
         uint8_t reg = (uint8_t)(g_mock_i2c_ptr[addr] + (uint8_t)(i - 1U));
 
-        g_mock_i2c_regs[addr][reg] = data[i];
+        mock_bsp_i2c_set_reg(addr, (uint8_t)reg, data[i]);
     }
 
     return ROV_OK;
@@ -476,6 +453,9 @@ static rov_status_t mock_bus_read(void *ctx, uint8_t addr, uint8_t *data, uint16
     if (is_depth_sensor(ctx, addr)) {
         return mock_ms5837_read(data, len, time_get_ms()) ? ROV_OK : ROV_ERROR;
     }
+
+    if (!g_mock_i2c_present[addr])
+        return ROV_ERROR;
 
     if (g_mock_i2c_word_addressed[addr]) {
         /* Two bytes per register, MSB first. */
@@ -505,7 +485,7 @@ static bool mock_bus_probe(void *ctx, uint8_t addr) {
         return false;
     }
 
-    return is_depth_sensor(ctx, addr) || g_mock_i2c_present[addr];
+    return g_mock_i2c_fault == ROV_OK && (is_depth_sensor(ctx, addr) || g_mock_i2c_present[addr]);
 }
 
 static rov_status_t mock_bus_command(void *ctx, uint8_t addr, uint8_t command, uint8_t *data, uint16_t len);
@@ -610,6 +590,8 @@ static rov_status_t mock_bus_command(void *ctx, uint8_t addr, uint8_t command, u
     if (!data || len != (command == PMBUS_CMD_VOUT_MODE ? 1U : 2U)) {
         return ROV_ERR_INVALID_ARG;
     }
+    if (g_mock_i2c_fault != ROV_OK)
+        return g_mock_i2c_fault;
     uint16_t word;
     if (!mock_brick_response(addr, command, &word)) {
         return ROV_ERROR;

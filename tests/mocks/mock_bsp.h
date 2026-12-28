@@ -171,7 +171,7 @@ uint8_t mock_bsp_i2c_get_reg(uint8_t addr, uint8_t reg);
 void mock_bsp_i2c_set_fault(rov_status_t status);
 
 /**
- * @brief Mark whether a device answers at this address for probe().
+ * @brief Set register-device presence for probes and transfers. Seeding a register attaches the device.
  *
  * @param addr 7-bit I2C address.
  * @param present true if the bus should report the device present.

@@ -92,6 +92,10 @@ void mock_physics_reset(void) {
 
 void mock_physics_set_enabled(bool enabled) {
     g_physics_enabled = enabled;
+    /* This monitor is independent of the 12 V plant and stays at its
+     * nominal value unless a test changes or disconnects it. */
+    if (enabled && g_sync_sensors)
+        mock_ina237_set_reading(0x40U, 5.2f, 2.5f, 0.001f);
 }
 
 bool mock_physics_is_enabled(void) {
@@ -365,6 +369,5 @@ void mock_physics_step(float dt_s) {
         float total_12v_cur = g_phys.brick_currents_a[0] + g_phys.brick_currents_a[1] + g_phys.brick_currents_a[2] +
                               g_phys.brick_currents_a[3];
         mock_ina226_set_reading(0x41u, g_phys.brick_voltages_v[0], total_12v_cur, 0.002f);
-        mock_ina237_set_reading(0x40u, 5.2f, 2.5f, 0.001f);
     }
 }

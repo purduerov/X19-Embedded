@@ -436,7 +436,7 @@ void test_node1_rail_zero_when_absent(void) {
     setup();
 
     set_bme280_reading(1013.25f, 35.0f, 24.0f);
-    /* No mock_ina237_set_reading(): the mock register file reads as zero. */
+    /* Leave the INA237 absent. Its writes must fail even though the BME280 responds. */
 
     node1_app_init();
 
@@ -611,9 +611,9 @@ static void test_enclosure_hold_and_microleak(void) {
     assert(!mock_bsp_is_emergency_brake_tripped());
 
     start_vacuum_test();
-    mock_bsp_i2c_set_fault(ROV_TIMEOUT);
+    mock_bsp_i2c_set_present(BME280_TEST_ADDR, false);
     assert(sample_enclosure(1).vacuum_state == ROV_VAC_FAILED);
-    mock_bsp_i2c_set_fault(ROV_OK);
+    mock_bsp_i2c_set_present(BME280_TEST_ADDR, true);
     assert(sample_enclosure(1).vacuum_state == ROV_VAC_FAILED);
 
     start_vacuum_test();
