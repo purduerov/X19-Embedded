@@ -31,7 +31,8 @@ __attribute__((weak)) void led_set(bool state) {
 }
 
 /* A target without a real FDCAN implementation must fail closed. */
-__attribute__((weak)) bool can_init(void) {
+__attribute__((weak)) bool can_init(can_rx_mode_t mode) {
+    (void)mode;
     return false;
 }
 

@@ -71,7 +71,7 @@ void node2_app_init(void) {
     rov_safety_init(&g_safety_state);
     rov_timesync_init(&g_timesync);
 
-    g_can_ready = can_init();
+    g_can_ready = can_init(CAN_RX_CONTROL_BOARD);
     g_dshot_ready = bsp_dshot_init();
     actuator_service_init();
 

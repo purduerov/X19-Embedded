@@ -8,6 +8,13 @@
 #include "rov_parameters.h"
 #include <string.h>
 
+const uint16_t rov_control_filters[ROV_CONTROL_FILTER_COUNT][2] = {
+    {ROV_CAN_ID_EMERGENCY_BREAK, ROV_CAN_ID_EFUSE_FAULT_ALERT},
+    {ROV_CAN_ID_TIME_SYNC_MASTER, ROV_CAN_ID_TIME_SYNC_REQ},
+    {ROV_CAN_ID_THRUSTER_CMD, ROV_CAN_ID_SOLENOID_CMD},
+    {ROV_CAN_ID_BOOTLOADER_CMD, ROV_CAN_ID_BOOTLOADER_DATA},
+};
+
 rov_status_t rov_can_pack_time_sync_master(const rov_time_sync_master_t *sync, uint8_t *buffer, size_t max_len,
                                            size_t *packed_len) {
     if (!sync || !buffer || !packed_len)

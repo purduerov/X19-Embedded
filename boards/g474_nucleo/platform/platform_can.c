@@ -5,22 +5,42 @@
 
 #include "can_interface.h"
 #include "main.h"
+#include "rov_can_protocol.h"
 #include <string.h>
 
 extern FDCAN_HandleTypeDef hfdcan1;
 
-bool can_init(void) {
-    if (hfdcan1.State == HAL_FDCAN_STATE_BUSY) {
-        return true;
-    }
+static can_rx_mode_t active_rx_mode;
 
-    if (HAL_FDCAN_ConfigGlobalFilter(&hfdcan1, FDCAN_ACCEPT_IN_RX_FIFO0, FDCAN_REJECT, FDCAN_REJECT_REMOTE,
-                                     FDCAN_REJECT_REMOTE) != HAL_OK ||
+bool can_init(can_rx_mode_t mode) {
+    if (mode != CAN_RX_ALL_STANDARD && mode != CAN_RX_CONTROL_BOARD)
+        return false;
+    if (hfdcan1.State == HAL_FDCAN_STATE_BUSY)
+        return mode == active_rx_mode;
+
+    uint32_t unmatched = FDCAN_ACCEPT_IN_RX_FIFO0;
+    if (mode == CAN_RX_CONTROL_BOARD) {
+        if (hfdcan1.Init.StdFiltersNbr != ROV_CONTROL_FILTER_COUNT || hfdcan1.Init.ExtFiltersNbr != 0U)
+            return false;
+        unmatched = FDCAN_REJECT;
+        FDCAN_FilterTypeDef filter = {
+            .IdType = FDCAN_STANDARD_ID, .FilterType = FDCAN_FILTER_DUAL, .FilterConfig = FDCAN_FILTER_TO_RXFIFO0};
+        for (unsigned i = 0; i < ROV_CONTROL_FILTER_COUNT; ++i) {
+            filter.FilterIndex = i;
+            filter.FilterID1 = rov_control_filters[i][0];
+            filter.FilterID2 = rov_control_filters[i][1];
+            if (HAL_FDCAN_ConfigFilter(&hfdcan1, &filter) != HAL_OK)
+                return false;
+        }
+    }
+    if (HAL_FDCAN_ConfigGlobalFilter(&hfdcan1, unmatched, FDCAN_REJECT, FDCAN_REJECT_REMOTE, FDCAN_REJECT_REMOTE) !=
+            HAL_OK ||
         HAL_FDCAN_ConfigTxDelayCompensation(&hfdcan1, 26, 0) != HAL_OK ||
-        HAL_FDCAN_EnableTxDelayCompensation(&hfdcan1) != HAL_OK) {
+        HAL_FDCAN_EnableTxDelayCompensation(&hfdcan1) != HAL_OK || HAL_FDCAN_Start(&hfdcan1) != HAL_OK) {
         return false;
     }
-    return HAL_FDCAN_Start(&hfdcan1) == HAL_OK;
+    active_rx_mode = mode;
+    return true;
 }
 
 bool can_send(uint32_t id, const uint8_t *data, uint8_t len) {
@@ -102,7 +122,7 @@ bool can_is_bus_off(void) {
 
 void can_recover(void) {
     HAL_FDCAN_Stop(&hfdcan1);
-    can_init();
+    (void)can_init(active_rx_mode);
 }
 
 bool can_get_diagnostics(can_diagnostics_t *diag) {

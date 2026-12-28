@@ -109,7 +109,8 @@ void HAL_Delay(uint32_t milliseconds) {
     s_tick_ms += milliseconds;
 }
 
-bool can_init(void) {
+bool can_init(can_rx_mode_t mode) {
+    (void)mode;
     s_can_init_count++;
     return fake_hal_can_init();
 }

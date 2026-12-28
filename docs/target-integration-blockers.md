@@ -37,6 +37,15 @@ CubeMX2 control-board project uses 4 Mbit/s data. Verify a common data rate,
 transceiver settings and bus termination before connecting different boards.
 The F446 has classic CAN only. It cannot carry the vehicle CAN FD payloads.
 
+Node 2 selects `CAN_RX_CONTROL_BOARD` at startup. Both FDCAN builds
+reserve four dual-ID filters for stop and fault (`0x001`, `0x005`),
+time sync (`0x010`, `0x011`), controls (`0x100`, `0x110`), and
+the reserved boot protocol (`0x700`, `0x701`). Receiving boot IDs
+does not implement the bootloader. G474 diagnostics still use
+`CAN_RX_ALL_STANDARD`. On a bench, verify rejection of extended and
+unrelated standard frames under load and check 100 Hz navigation output
+with synchronized timestamps. SIL tests the identifier table and queues.
+
 The G474 and F4 bench targets lack a DShot transmitter. The normal Node 2
 application stays disarmed if DShot initialization fails. The C542 CubeMX2
 build links DShot and HAL2 I2C1. The depth sensor uses PB10 for SCL and PA12

@@ -11,6 +11,10 @@ file(READ "${MAIN_SOURCE}" MAIN_CONTENTS)
 string(REGEX REPLACE "/\\*[^*]*\\*+([^/*][^*]*\\*+)*/" " " MAIN_CONTENTS "${MAIN_CONTENTS}")
 string(REGEX REPLACE "//[^\n]*" " " MAIN_CONTENTS "${MAIN_CONTENTS}")
 
+if(NOT MAIN_CONTENTS MATCHES "hfdcan1[.]Init[.]StdFiltersNbr[ \t]*=[ \t]*4U?;")
+    message(FATAL_ERROR "The G474 Node 2 policy needs four dual-ID slots in ${MAIN_SOURCE}")
+endif()
+
 set(EXPECTED_CALLS
     "HAL_Init()"
     "SystemClock_Config()"

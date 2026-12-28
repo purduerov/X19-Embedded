@@ -69,8 +69,9 @@ class SocketCanTransport(CanTransport):
             self._bus = can.Bus(channel=interface, interface="socketcan", fd=True)
         except Exception as exc:
             raise RuntimeError(
-                f"could not open {interface}: {exc}. Bring it up with: "
-                f"sudo ip link set {interface} up type can bitrate 1000000 dbitrate 4000000 fd on"
+                f"could not open {interface}: {exc}. Verify a single CAN FD data rate on this bus "
+                "(C542 MX2 uses 4000000, G474 uses 5000000). "
+                f"sudo ip link set {interface} up type can bitrate 1000000 dbitrate <data-rate> fd on"
             ) from exc
         self.interface = interface
 

@@ -74,7 +74,7 @@ hal_fdcan_handle_t *mx_fdcan1_init(void) {
     fdcan_config.auto_retransmission = HAL_FDCAN_AUTO_RETRANSMISSION_ENABLE;
     fdcan_config.transmit_pause = HAL_FDCAN_TRANSMIT_PAUSE_DISABLE;
     fdcan_config.protocol_exception = HAL_FDCAN_PROTOCOL_EXCEPTION_ENABLE;
-    fdcan_config.std_filters_nbr = 0U;
+    fdcan_config.std_filters_nbr = 4U;
     fdcan_config.ext_filters_nbr = 0U;
     fdcan_config.tx_fifo_queue_mode = HAL_FDCAN_TX_MODE_FIFO;
 
@@ -86,14 +86,14 @@ hal_fdcan_handle_t *mx_fdcan1_init(void) {
         return NULL;
     }
 
-    /* Standard filters: No filters allocated */
+    /* Standard filters: 4 allocated but none configured */
 
     /* Extended filters: No filters allocated */
 
     /* Configure the global filter acceptance/rejection rules */
     hal_fdcan_global_filter_config_t global_filter_cfg;
-    global_filter_cfg.acceptance_non_matching_std = HAL_FDCAN_NO_MATCH_TO_RX_FIFO_0;
-    global_filter_cfg.acceptance_non_matching_ext = HAL_FDCAN_NO_MATCH_TO_RX_FIFO_0;
+    global_filter_cfg.acceptance_non_matching_std = HAL_FDCAN_NO_MATCH_REJECT;
+    global_filter_cfg.acceptance_non_matching_ext = HAL_FDCAN_NO_MATCH_REJECT;
     global_filter_cfg.acceptance_remote_std = HAL_FDCAN_REMOTE_REJECT;
     global_filter_cfg.acceptance_remote_ext = HAL_FDCAN_REMOTE_REJECT;
     if (HAL_FDCAN_SetGlobalFilter(&hFDCAN1, &global_filter_cfg) != HAL_OK) {
@@ -109,15 +109,15 @@ hal_fdcan_handle_t *mx_fdcan1_init(void) {
     /**
       [GPIO Pin] ------> [Signal Name]
 
-         PB7     ------>   FDCAN1_TX
          PB8     ------>   FDCAN1_RX
+         PB7     ------>   FDCAN1_TX
       **/
     gpio_config.mode = HAL_GPIO_MODE_ALTERNATE;
     gpio_config.output_type = HAL_GPIO_OUTPUT_PUSHPULL;
     gpio_config.pull = HAL_GPIO_PULL_NO;
     gpio_config.speed = HAL_GPIO_SPEED_FREQ_VERY_HIGH;
     gpio_config.alternate = HAL_GPIO_AF_9;
-    HAL_GPIO_Init(HAL_GPIOB, HAL_GPIO_PIN_7 | HAL_GPIO_PIN_8, &gpio_config);
+    HAL_GPIO_Init(HAL_GPIOB, HAL_GPIO_PIN_8 | HAL_GPIO_PIN_7, &gpio_config);
 
     return &hFDCAN1;
 }

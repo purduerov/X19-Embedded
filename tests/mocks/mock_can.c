@@ -6,6 +6,7 @@
 
 #include "mock_can.h"
 #include "bsp.h"
+#include "rov_can_protocol.h"
 #include <string.h>
 
 typedef struct {
@@ -13,6 +14,7 @@ typedef struct {
     uint8_t head;
     uint8_t tail;
     uint8_t count;
+    can_rx_mode_t rx_mode;
     bool is_bus_off;
     bool tx_fail;
 } mock_node_bus_state_t;
@@ -58,6 +60,17 @@ rov_node_id_t mock_can_get_current_node(void) {
 
 static bool enqueue_node_frame(uint8_t node_idx, const mock_can_frame_t *frame) {
     mock_node_bus_state_t *st = &g_nodes[node_idx];
+    if (st->rx_mode == CAN_RX_CONTROL_BOARD) {
+        bool accepted = false;
+        for (unsigned i = 0U; i < ROV_CONTROL_FILTER_COUNT; ++i) {
+            if (frame->id == rov_control_filters[i][0] || frame->id == rov_control_filters[i][1]) {
+                accepted = true;
+                break;
+            }
+        }
+        if (!accepted)
+            return false;
+    }
     if (st->count >= MOCK_CAN_QUEUE_SIZE) {
         return false; /* FIFO full */
     }
@@ -155,7 +168,8 @@ void mock_can_set_drop_count(uint32_t count) {
 /* Hardware Abstraction Layer Implementation (can_interface.h)               */
 /* ========================================================================== */
 
-bool can_init(void) {
+bool can_init(can_rx_mode_t mode) {
+    g_nodes[node_to_index(g_current_node)].rx_mode = mode;
     return true;
 }
 

@@ -18,11 +18,14 @@ extern "C" {
 #include <stdbool.h>
 #include <stdint.h>
 
+typedef enum { CAN_RX_ALL_STANDARD, CAN_RX_CONTROL_BOARD } can_rx_mode_t;
+
 /**
  * @brief Initialize the CAN hardware peripheral, filters, and bit timings.
+ * @param mode Select the standard-ID receive policy before starting the controller.
  * @return true if initialization and start succeeded, false otherwise.
  */
-bool can_init(void);
+bool can_init(can_rx_mode_t mode);
 
 /**
  * @brief Transmit a CAN frame (non-blocking).
@@ -30,7 +33,7 @@ bool can_init(void);
  * Automatically places the message into the highest-priority available hardware
  * transmit mailbox/FIFO. Handles transient mailbox exhaustion without blocking.
  *
- * @param id 11-bit standard CAN identifier (0x000 - 0x7FF) or 29-bit extended ID.
+ * @param id 11-bit standard CAN identifier (0x000 - 0x7FF).
  * @param data Pointer to payload data buffer.
  * @param len Payload length (0 to 8 bytes for classic CAN, up to 64 for CAN FD).
  * @return true if queued into hardware mailbox, false if mailbox full or error.
@@ -45,7 +48,7 @@ bool can_send(uint32_t id, const uint8_t *data, uint8_t len);
  *
  * The hardware-specific implementation must bypass normal software telemetry
  * queues and submit the frame directly to the FDCAN hardware transmit resource.
- * The function must be non-blocking and safe to call from the leak EXTI path.
+ * Call from the main loop. The leak ISR cuts local power and records the cause.
  *
  * @param id 11-bit standard CAN identifier.
  * @param data Pointer to payload data buffer.

@@ -646,7 +646,7 @@
   "export": {
     "configurations": {
       "CMake": {
-        "outputPath": "C:\\\\Users\\\\aman\\\\Documents\\\\Engineering\\\\ROV\\\\Embedded\\\\X19-Embedded\\\\build\\\\issue-check\\\\mx\\\\stm32c5_mx2",
+        "outputPath": "",
         "toolchain": "GCC",
         "buildProfile": "Debug",
         "exportSource": "include-packs-from-local",
@@ -3742,13 +3742,30 @@
                 "protocol_exception": true,
                 "tx_fifo_queue_mode": "FIFO",
                 "frame_filters": {
-                  "std_filters_nbr": 0,
+                  "std_filters_nbr": 4,
                   "ext_filters_nbr": 0,
-                  "filter_standard": [],
+                  "filter_standard": [
+                    {
+                      "configure": false,
+                      "_foreignKey": "Standard Filter0"
+                    },
+                    {
+                      "configure": false,
+                      "_foreignKey": "Standard Filter1"
+                    },
+                    {
+                      "configure": false,
+                      "_foreignKey": "Standard Filter2"
+                    },
+                    {
+                      "configure": false,
+                      "_foreignKey": "Standard Filter3"
+                    }
+                  ],
                   "filter_extended": [],
                   "global_filter_config": {
-                    "acceptance_non_matching_std": "TO_RX_FIFO_0",
-                    "acceptance_non_matching_ext": "TO_RX_FIFO_0",
+                    "acceptance_non_matching_std": "REJECT",
+                    "acceptance_non_matching_ext": "REJECT",
                     "acceptance_remote_std": "REJECT",
                     "acceptance_remote_ext": "REJECT"
                   }
@@ -4073,7 +4090,7 @@
               "pull": "NO",
               "enable_exti": false,
               "output_type": "PUSHPULL",
-              "speed": "LOW"
+              "speed": "VERY_HIGH"
             }
           }
         },
@@ -4090,7 +4107,7 @@
               "pull": "NO",
               "enable_exti": false,
               "output_type": "PUSHPULL",
-              "speed": "LOW"
+              "speed": "VERY_HIGH"
             }
           }
         },

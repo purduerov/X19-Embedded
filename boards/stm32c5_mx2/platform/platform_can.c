@@ -6,6 +6,7 @@
 
 #include "can_interface.h"
 #include "mx_fdcan1.h"
+#include "rov_can_protocol.h"
 #include <string.h>
 
 static hal_fdcan_handle_t *g_hfdcan1 = NULL;
@@ -35,37 +36,45 @@ static hal_fdcan_data_length_code_t len_to_dlc(uint8_t len) {
     return HAL_FDCAN_DATA_LEN_FDCAN_64_BYTE;
 }
 
-bool can_init(void) {
-    g_hfdcan1 = mx_fdcan1_gethandle();
-    if (g_hfdcan1 == NULL) {
+bool can_init(can_rx_mode_t mode) {
+    hal_fdcan_handle_t *bus = mx_fdcan1_gethandle();
+    if (!bus || mode != CAN_RX_CONTROL_BOARD)
         return false;
-    }
+    if (bus->global_state == HAL_FDCAN_STATE_ACTIVE)
+        return g_hfdcan1 == bus;
+    g_hfdcan1 = NULL;
 
-    if (g_hfdcan1->global_state == HAL_FDCAN_STATE_ACTIVE) {
-        return true;
-    }
-
-    /* Ensure high slew rate on PB7/PB8 for 4 Mbps CAN FD data phase */
-    hal_gpio_config_t gpio_cfg;
-    gpio_cfg.mode = HAL_GPIO_MODE_ALTERNATE;
-    gpio_cfg.output_type = HAL_GPIO_OUTPUT_PUSHPULL;
-    gpio_cfg.pull = HAL_GPIO_PULL_NO;
-    gpio_cfg.speed = HAL_GPIO_SPEED_FREQ_VERY_HIGH;
-    gpio_cfg.alternate = HAL_GPIO_AF_9;
-    (void)HAL_GPIO_Init(HAL_GPIOB, HAL_GPIO_PIN_7 | HAL_GPIO_PIN_8, &gpio_cfg);
-
-    /* Configure Transmitter Delay Compensation for 4 Mbps BRS (36 TQ @ 144 MHz, 75% SP = 27 TQ) */
-    hal_fdcan_tx_delay_comp_config_t tdc_cfg;
-    tdc_cfg.tx_delay_comp_offset = 27U;
-    tdc_cfg.tx_delay_comp_win_length = 0U;
-    if (HAL_FDCAN_SetConfigTxDelayCompensation(g_hfdcan1, &tdc_cfg) != HAL_OK) {
+    /* MX2 reserves the slots and rejects non-matches. Verify both before
+     * enabling reception, even when the vendor parameter checks are off. */
+    hal_fdcan_config_t config;
+    hal_fdcan_global_filter_config_t policy;
+    HAL_FDCAN_GetConfig(bus, &config);
+    HAL_FDCAN_GetGlobalFilter(bus, &policy);
+    if (config.std_filters_nbr != ROV_CONTROL_FILTER_COUNT || config.ext_filters_nbr != 0U ||
+        policy.acceptance_non_matching_std != HAL_FDCAN_NO_MATCH_REJECT ||
+        policy.acceptance_non_matching_ext != HAL_FDCAN_NO_MATCH_REJECT ||
+        policy.acceptance_remote_std != HAL_FDCAN_REMOTE_REJECT ||
+        policy.acceptance_remote_ext != HAL_FDCAN_REMOTE_REJECT)
         return false;
-    }
-    if (HAL_FDCAN_EnableTxDelayCompensation(g_hfdcan1) != HAL_OK) {
-        return false;
+
+    hal_fdcan_filter_t filter = {.id_type = HAL_FDCAN_ID_STANDARD,
+                                 .filter_type = HAL_FDCAN_FILTER_TYPE_DUAL,
+                                 .filter_config = HAL_FDCAN_FILTER_TO_RX_FIFO_0};
+    for (unsigned i = 0; i < ROV_CONTROL_FILTER_COUNT; ++i) {
+        filter.filter_index = i;
+        filter.filter_id1 = rov_control_filters[i][0];
+        filter.filter_id2 = rov_control_filters[i][1];
+        if (HAL_FDCAN_SetFilter(bus, &filter) != HAL_OK)
+            return false;
     }
 
-    return HAL_FDCAN_Start(g_hfdcan1) == HAL_OK;
+    /* 4 Mbit/s BRS, 36 time quanta per bit at 144 MHz, 75% sample point. */
+    hal_fdcan_tx_delay_comp_config_t tdc_cfg = {.tx_delay_comp_offset = 27U, .tx_delay_comp_win_length = 0U};
+    if (HAL_FDCAN_SetConfigTxDelayCompensation(bus, &tdc_cfg) != HAL_OK ||
+        HAL_FDCAN_EnableTxDelayCompensation(bus) != HAL_OK || HAL_FDCAN_Start(bus) != HAL_OK)
+        return false;
+    g_hfdcan1 = bus;
+    return true;
 }
 
 bool can_send(uint32_t id, const uint8_t *data, uint8_t len) {

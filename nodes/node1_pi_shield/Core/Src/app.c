@@ -173,7 +173,7 @@ void node1_app_init(void) {
 #endif
 
     g_emergency_latched = false;
-    g_can_ready = can_init();
+    g_can_ready = can_init(CAN_RX_ALL_STANDARD);
     if (!g_can_ready) {
         /* A node without a verified CAN transport must not report healthy. */
         safety_emergency_trip();

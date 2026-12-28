@@ -74,7 +74,7 @@ void app_main(void) {
     printf("  TX CAN ID  : 0x%03X (Period: %d ms)\r\n", ROLE_TX_CAN_ID, ROLE_TX_PERIOD_MS);
     printf("================================================================\r\n\r\n");
 
-    if (!can_init()) {
+    if (!can_init(CAN_RX_ALL_STANDARD)) {
         printf("[FATAL] FDCAN hardware initialization failed!\r\n");
         while (1) {
             led_toggle();

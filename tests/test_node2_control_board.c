@@ -518,7 +518,36 @@ static void test_node2_dshot_runtime_failure_latches(void) {
     assert(mock_bsp_get_solenoid_mask() == 0U);
 }
 
+static void test_control_board_acceptance_filters(void) {
+    setup();
+    node2_app_init();
+    uint8_t frame[64] = {0xAA, 0x55};
+    uint32_t id;
+    uint8_t len;
+
+    /* Unrelated telemetry must not take queue space away from an emergency. */
+    for (unsigned i = 0U; i < MOCK_CAN_QUEUE_SIZE * 2U; i++) {
+        mock_can_set_current_node(ROV_NODE_POWER_SLAB);
+        assert(can_send(ROV_CAN_ID_POWER_TELEMETRY, frame, 20U));
+    }
+    mock_can_set_current_node(ROV_NODE_CONTROL_BOARD);
+    assert(mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, frame, 2U));
+    node2_app_step();
+    assert(mock_bsp_is_emergency_brake_tripped());
+
+    /* Exercise every 11-bit identifier, including neighbours of the allowed IDs. */
+    for (uint32_t test_id = 0; test_id <= 0x7FFU; ++test_id) {
+        bool expected = test_id == 1U || test_id == 5U || test_id == 0x10U || test_id == 0x11U || test_id == 0x100U ||
+                        test_id == 0x110U || test_id == 0x700U || test_id == 0x701U;
+        mock_can_inject_rx(test_id, frame, 2U);
+        assert(can_receive(&id, frame, &len) == expected);
+        if (expected)
+            assert(id == test_id && len == 2U);
+    }
+}
+
 int main(void) {
+    test_control_board_acceptance_filters();
     printf("Running Node 2 (Control Board) SIL Unit Tests...\n");
     test_node2_boot_state();
     test_node2_dshot_init_fails_closed();

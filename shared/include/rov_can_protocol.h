@@ -32,6 +32,11 @@ extern "C" {
 #define ROV_CAN_ID_BOOTLOADER_CMD    (0x700) /**< Priority 7: Bootloader Control */
 #define ROV_CAN_ID_BOOTLOADER_DATA   (0x701) /**< Priority 7: Bootloader Data Chunk */
 
+/* Two exact standard IDs per FDCAN dual filter. Both Node 2 targets
+ * and the simulated controller use this list before queueing a frame. */
+#define ROV_CONTROL_FILTER_COUNT 4U
+extern const uint16_t rov_control_filters[ROV_CONTROL_FILTER_COUNT][2];
+
 /* ========================================================================== */
 /* SERIALIZATION & DESERIALIZATION API                                       */
 /* ========================================================================== */
