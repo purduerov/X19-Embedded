@@ -43,6 +43,16 @@ static int16_t node3_to_i16(float value) {
     return node3_i16_value_valid(value) ? (int16_t)value : 0;
 }
 
+/* The sequencer already cut power. Report on the same step and retry a
+ * saturated CAN queue without waiting for the next telemetry interval. */
+static void node3_report_fault(void) {
+    if (!g_fault_alert_latched) {
+        safety_emergency_trip();
+        const uint8_t alert[8] = {0xEF, 0x01, 0x01};
+        g_fault_alert_latched = can_send_emergency(ROV_CAN_ID_EFUSE_FAULT_ALERT, alert, sizeof(alert));
+    }
+}
+
 void node3_app_init(void) {
     bsp_init();
     safety_service_init();
@@ -86,11 +96,14 @@ void node3_app_step(void) {
         if (len >= 2U && ((id == ROV_CAN_ID_EMERGENCY_BREAK && data[0] == 0xAA && data[1] == 0x55) ||
                           (id == ROV_CAN_ID_EFUSE_FAULT_ALERT && data[0] == 0xEF && data[1] == 0x01))) {
             power_sequence_emergency_stop();
-            safety_emergency_trip();
             break;
         }
     }
     power_sequence_step();
+    bool sequence_fault = power_sequence_get_state() == PWR_SEQ_FAULT;
+    if (sequence_fault) {
+        node3_report_fault();
+    }
 
     /* 20 Hz Power Telemetry and Protection Loop */
     if (current_time - g_last_power_time >= (1000 / ROV_POWER_TELEMETRY_FREQ_HZ)) {
@@ -100,7 +113,7 @@ void node3_app_step(void) {
         float total_tether_power_w = 0.0f;
         float total_tether_current_a = 0.0f;
         float measured_tether_voltage_v = 0.0f;
-        bool fault_detected = power_sequence_get_state() == PWR_SEQ_FAULT;
+        bool fault_detected = sequence_fault;
         bool thermal_fault = false;
         bool overcurrent_fault = false;
         int16_t max_temp_c_tenths = INT16_MIN;
@@ -156,7 +169,7 @@ void node3_app_step(void) {
                 max_temp_c_tenths = node3_to_i16(brick_temp_tenths_value);
                 temp_valid = true;
             }
-            if (g_pmbus_bricks[i].temperature_c > ROV_BRICK_MAX_SAFE_TEMP_C) {
+            if (g_pmbus_bricks[i].temperature_c >= ROV_BRICK_MAX_SAFE_TEMP_C) {
                 thermal_fault = true;
             }
             if (g_pmbus_bricks[i].status_word != 0U) {
@@ -206,16 +219,10 @@ void node3_app_step(void) {
         sample.pcb_temp_c = temp_valid ? max_temp_c_tenths : 0;
 
         if (fault_detected) {
-            sample.status_flags |= 0x0001; /* Fault bit */
-            power_sequence_emergency_stop();
-            safety_emergency_trip();
-
-            /* Broadcast Priority 0 eFuse Fault Alert (0x005) once per fault. */
-            if (!g_fault_alert_latched) {
-                uint8_t alert[8] = {0xEF, 0x01, (uint8_t)(sample.status_flags & 0xFF), 0, 0, 0, 0, 0};
-                if (can_send_emergency(ROV_CAN_ID_EFUSE_FAULT_ALERT, alert, sizeof(alert))) {
-                    g_fault_alert_latched = true;
-                }
+            sample.status_flags = 0x0001U;
+            if (!sequence_fault) {
+                power_sequence_emergency_stop();
+                node3_report_fault();
             }
         }
 
