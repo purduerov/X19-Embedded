@@ -184,10 +184,6 @@ function(add_board_target_executable TARGET_NAME)
     )
     target_link_libraries(${{TARGET_NAME}} PRIVATE
         -Wl,--start-group
-        rov_services
-        rov_drivers
-        rov_shared
-        m
     )
     if(TARGET stm32cubemx_{board_name})
         target_link_libraries(${{TARGET_NAME}} PRIVATE stm32cubemx_{board_name})
@@ -197,6 +193,10 @@ function(add_board_target_executable TARGET_NAME)
         target_link_libraries(${{TARGET_NAME}} PRIVATE {fallback_lib})
     endif()
     target_link_libraries(${{TARGET_NAME}} PRIVATE
+        rov_services
+        rov_drivers
+        rov_shared
+        m
         -Wl,--end-group
     )
     set(LINK_FLAGS
@@ -520,15 +520,17 @@ def build_target(node: str, board: str, profile: str = "debug", custom_file: str
         build_dir_rel = build_dir_rel.replace("release", "debug")
     build_dir = REPO_ROOT / build_dir_rel
 
-    # A raw `cmake -B build` at the preset parent poisons every later configure; clear it.
-    clean_stray_parent_cache(build_dir)
-
     target_key = f"target_{board}"
     binary_key = f"binary_{board}"
 
     target_name = node_cfg.get(target_key)
     binary_rel = node_cfg.get(binary_key)
-    if binary_rel and profile == "release" and "debug" in binary_rel:
+    if not target_name or not binary_rel:
+        sys.exit(f"Error: Missing target or binary mapping for {node} on {board}.")
+    if board_cfg.get("cube_project_dir") and profile == "release" and preset_name.startswith("debug_"):
+        sys.exit(f"Error: No release preset configured for {board}.")
+    clean_stray_parent_cache(build_dir)
+    if profile == "release" and "debug" in binary_rel:
         binary_rel = binary_rel.replace("debug", "release")
 
     display_source = f" (source: {file_path})" if file_path else ""
@@ -572,18 +574,12 @@ def build_target(node: str, board: str, profile: str = "debug", custom_file: str
 
     # Build target (non-CubeMX2 boards)
     if not cube_project_rel:
-        cmd = ["cmake", "--build", str(build_dir)]
-        if target_name:
-            cmd.extend(["--target", target_name])
+        cmd = ["cmake", "--build", str(build_dir), "--target", target_name]
         run_cmd(cmd, cwd=REPO_ROOT)
 
-    if binary_rel:
-        elf_path = REPO_ROOT / binary_rel
-        if elf_path.is_file():
-            return str(elf_path)
-
-    found = list(build_dir.glob("**/*.elf")) or list(build_dir.glob("**/*.exe"))
-    if found:
-        return str(found[0])
-
-    sys.exit(f"Error: Could not locate built binary for {node} on {board} in {build_dir}")
+    elf_path = REPO_ROOT / binary_rel
+    if board == "host" and os.name != "nt" and elf_path.suffix == ".exe":
+        elf_path = elf_path.with_suffix("")
+    if not elf_path.is_file():
+        sys.exit(f"Error: Expected binary for {node} on {board} was not produced: {elf_path}")
+    return str(elf_path)

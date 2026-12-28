@@ -171,6 +171,9 @@ def _auto_discover_boards(config: dict) -> dict:
         arch = info["arch"]
         family = info["family"]
 
+        # Standalone CubeMX2 projects explicitly declare their supported images.
+        if boards_map.get(folder_name, {}).get("cube_project_dir"):
+            continue
         candidate_keys = [folder_name]
         if short_name != folder_name and short_name not in boards_map:
             candidate_keys.append(short_name)
@@ -192,6 +195,14 @@ def _auto_discover_boards(config: dict) -> dict:
                 }
 
         for node_name, node_cfg in nodes_map.items():
+            if node_name == "rnd" and folder_name not in ("f411_nucleo", "g474_nucleo"):
+                continue
+            # The CMake aliases depend on a full-name target but do not emit
+            # another ELF. The two baseline projects use short board prefixes.
+            prefix = folder_name if folder_name not in ("g474_nucleo", "f411_nucleo") else short_name
+            suffix = {"pi_shield": "node1_pi_shield", "control_board": "node2_control_board",
+                      "power_slab": "node3_power_slab", "rnd": "i2c_scanner"}.get(node_name, node_name)
+            artifact = f"{prefix}_{suffix}.elf"
             supported = node_cfg.setdefault("supported_boards", [])
             for key in candidate_keys:
                 if key not in supported:
@@ -200,9 +211,9 @@ def _auto_discover_boards(config: dict) -> dict:
                 target_key = f"target_{key}"
                 binary_key = f"binary_{key}"
                 if target_key not in node_cfg:
-                    node_cfg[target_key] = f"{key}_{node_name}.elf"
+                    node_cfg[target_key] = artifact
                 if binary_key not in node_cfg:
-                    node_cfg[binary_key] = f"{default_build_dir}/boards/{folder_name}/{key}_{node_name}.elf"
+                    node_cfg[binary_key] = f"{default_build_dir}/boards/{folder_name}/{artifact}"
 
     return config
 
@@ -252,9 +263,9 @@ def resolve_target(
     # 2. If target is omitted
     if not target_arg:
         if board_arg is not None:
-            if board_name in ("g474", "g431"):
+            if board_name in ("g474", "g474_nucleo", "g431", "stm32c5_mx2"):
                 node_name = "control_board"
-            elif board_name in ("f411", "f446", "f401"):
+            elif board_name in ("f411", "f411_nucleo", "f446", "f401"):
                 node_name = "pi_shield"
             else:
                 node_name = default_node

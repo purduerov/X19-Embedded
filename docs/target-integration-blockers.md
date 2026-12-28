@@ -24,13 +24,17 @@ real CubeMX configuration is restored.
 
 ## CAN and FDCAN ownership
 
-The shared weak CAN fallback now fails closed. A target must provide strong
-`can_init`, `can_send`, `can_send_emergency`, and `can_receive` implementations
-backed by the selected FDCAN instance, filters, FIFO configuration, and error
-handling. The Node 2 generated CubeMX configuration still requires a hardware
-review of its FDCAN frame format and bit timing before it is changed; its
-configuration is generated code and is not treated as verified by the host
-suite.
+The G474 root and standalone builds share one FDCAN transport. Both are
+configured for 1 Mbit/s arbitration and 5 Mbit/s data. The separate C542
+CubeMX2 control-board project uses 4 Mbit/s data. Verify a common data rate,
+transceiver settings and bus termination before connecting different boards.
+The F446 has classic CAN only. It cannot carry the vehicle CAN FD payloads.
+
+The G474 and F4 bench targets lack a DShot transmitter. The normal Node 2
+application stays disarmed if DShot initialization fails. The C542 CubeMX2
+build links the DShot driver, but still lacks a real I2C bus for depth. A
+linked image alone does not validate any physical output. The legacy Node 2
+BSP in the hardware contract suite is separate from both active builds.
 
 ## Sensor integration
 

@@ -8,37 +8,37 @@ from .config import run_cmd
 from .discovery import find_stm32programmer_cli, get_stlink_probes
 
 
+def select_probe(probes: list[dict], probe_sn: str | None = None) -> dict:
+    """Select one probe for both board detection and programming."""
+    if not probes:
+        sys.exit("Error: No ST-Link debug probes detected via USB.")
+    if probe_sn:
+        for probe in probes:
+            if probe["sn"] == probe_sn:
+                return probe
+        sys.exit(f"Error: ST-Link probe {probe_sn} was not found.")
+    if len(probes) == 1:
+        return probes[0]
+
+    print("\nMultiple ST-Link probes detected:")
+    for idx, probe in enumerate(probes):
+        print(f"  [{idx}] SN: {probe['sn']} ({probe.get('board', 'Unknown Target')})")
+    while True:
+        try:
+            choice = int(input("Select probe index: ").strip())
+            if 0 <= choice < len(probes):
+                return probes[choice]
+            print(f"Error: Invalid index. Must be between 0 and {len(probes) - 1}.")
+        except ValueError:
+            print("Error: Enter a numeric probe index.")
+        except (EOFError, KeyboardInterrupt):
+            sys.exit("\nOperation cancelled by user.")
+
+
 def flash_binary(elf_path: str, probe_sn: str | None = None) -> str:
     """Flash an ELF binary to target microcontroller via ST-Link programmer."""
     cli_path = find_stm32programmer_cli()
-    probes = get_stlink_probes()
-
-    if not probes:
-        sys.exit(
-            "\033[1;31mError: No ST-Link debug probes detected via USB.\033[0m\n"
-            "Please verify your Nucleo board or ST-Link is plugged in and drivers are installed."
-        )
-
-    selected_sn = probe_sn
-    if not selected_sn:
-        if len(probes) == 1:
-            selected_sn = probes[0]["sn"]
-            board_name = probes[0].get("board", "ST-Link Target")
-            print(f"\033[1;36mAuto-selected ST-Link SN: {selected_sn} ({board_name})\033[0m")
-        else:
-            print("\nMultiple ST-Link probes detected:")
-            for idx, p in enumerate(probes):
-                print(f"  [{idx}] SN: {p['sn']} ({p.get('board', 'Unknown Target')})")
-            while True:
-                try:
-                    choice_str = input("Select probe index: ").strip()
-                    choice = int(choice_str)
-                    if 0 <= choice < len(probes):
-                        selected_sn = probes[choice]["sn"]
-                        break
-                    print(f"Error: Invalid index. Must be between 0 and {len(probes) - 1}.")
-                except (ValueError, EOFError, KeyboardInterrupt):
-                    sys.exit("\nOperation cancelled by user.")
+    selected_sn = select_probe(get_stlink_probes(), probe_sn)["sn"]
 
     cmd = [
         cli_path,  # type: ignore

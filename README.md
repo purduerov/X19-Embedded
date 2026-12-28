@@ -161,7 +161,7 @@ python rov.py build sandbox/i2c_scanner.c -b g474
 # Cross-compile specific node for bench dev board:
 python rov.py build control_board -b g474
 python rov.py build pi_shield -b f411
-python rov.py build pi_shield -b stm32c5
+python rov.py build control_board -b stm32c5_mx2
 
 # Build in Release mode (-O2 optimizations, assertions disabled):
 python rov.py build control_board -b g474 -p release
@@ -313,25 +313,23 @@ python rov.py generate nodes/node2_control_board/node2_control_board.ioc
 
 The monorepo organizes builds by hardware target. [`rov.toml`](rov.toml) acts as the central router that maps nodes and dev boards to their exact CMake target and generated binary:
 
-| Node Name (`-n`) | Target Board (`-b`) | Underlying CMake Target | Generated ELF Binary Path | Primary Source Files |
-| :--- | :--- | :--- | :--- | :--- |
-| **`pi_shield`** (Node 1) | `f411` | `bench_node1_pi_shield.elf` | `build/arm-c542-debug/nodes/testing_and_rnd/Projects/bench_node1_pi_shield.elf` | `nodes/node1_pi_shield/Core/Src/app.c`, `testing_and_rnd/Src/bsp.c` |
-| **`pi_shield`** (Node 1) | `stm32c5` | `node1_pi_shield.elf` | `build/arm-c542-debug/nodes/node1_pi_shield/node1_pi_shield.elf` | `nodes/node1_pi_shield/Core/Src/app.c`, `bsp.c`, `main.c` |
-| **`control_board`** (Node 2) | `g474` | `node2_control_board.elf` | `nodes/node2_control_board/build/Debug/node2_control_board.elf` | `nodes/node2_control_board/Core/Src/app.c`, `bsp.c`, `main.c` |
-| **`control_board`** (Node 2) | `f411` | `bench_node2_control_board.elf` | `build/arm-c542-debug/nodes/testing_and_rnd/Projects/bench_node2_control_board.elf` | `nodes/node2_control_board/Core/Src/app.c`, `testing_and_rnd/Src/bsp.c` |
-| **`control_board`** (Node 2) | `stm32c5` | `node2_control_board.elf` | `build/arm-c542-debug/nodes/node2_control_board/node2_control_board.elf` | `nodes/node2_control_board/Core/Src/app.c`, `bsp.c`, `main.c` |
-| **`power_slab`** (Node 3) | `f411` | `bench_node3_power_slab.elf` | `build/arm-c542-debug/nodes/testing_and_rnd/Projects/bench_node3_power_slab.elf` | `nodes/node3_power_slab/Core/Src/app.c`, `power_sequence.c` |
-| **`power_slab`** (Node 3) | `stm32c5` | `node3_power_slab.elf` | `build/arm-c542-debug/nodes/node3_power_slab/node3_power_slab.elf` | `nodes/node3_power_slab/Core/Src/app.c`, `power_sequence.c`, `bsp.c` |
-| **`rnd`** (I2C Scan) | `f411` / `f446` | `testing_and_rnd.elf` | `build/arm-c542-debug/nodes/testing_and_rnd/Projects/testing_and_rnd.elf` | `nodes/testing_and_rnd/Src/app.c` (`bsp_i2c_scan`), `bsp.c` |
-| **`rnd`** (I2C Scan) | `g474` | `node2_i2c_scanner.elf` | `nodes/node2_control_board/build/Debug/node2_i2c_scanner.elf` | `nodes/node2_control_board/Core/Src/diagnostic_i2c_scan.c` |
-| **`sandbox`** | `f411` | `bench_sandbox.elf` | `build/arm-c542-debug/nodes/testing_and_rnd/Projects/bench_sandbox.elf` | `sandbox/sandbox.c` (or positional `<file.c>`), `testing_and_rnd/Src/bsp.c` |
-| **`sandbox`** | `g474` | `sandbox.elf` | `nodes/node2_control_board/build/Debug/sandbox.elf` | `sandbox/sandbox.c` (or positional `<file.c>`), `node2_control_board/Core/Src/bsp.c` |
-| **`sandbox`** | `host` | `sil_sandbox` | `build/sil-debug/tests/sil_sandbox.exe` | `sandbox/sandbox.c` (or positional `<file.c>`), `tests/sil_sandbox_main.c` |
+Debug builds from the root CLI use these paths. The board name selects the firmware and the probe serial number selects the programmer.
 
-#### How to Check What Gets Compiled
-1. **Target Definitions**: Open [`rov.toml`](rov.toml) to inspect the active `default_node` and `default_board` and their corresponding binary paths.
-2. **Source Manifests**: Inspect the `target_sources()` block in the node's `CMakeLists.txt` (e.g. [`nodes/node2_control_board/CMakeLists.txt`](nodes/node2_control_board/CMakeLists.txt)).
-3. **Linker Map Inspection**: Check the `.map` file in the build directory (e.g. `build/arm-c542-debug/nodes/testing_and_rnd/Projects/testing_and_rnd.map`) to view every object file linked into the final binary.
+| Command after `rov.py build` | Output |
+| --- | --- |
+| `pi_shield -b f411` | `build/arm-m4-debug/boards/f411_nucleo/f411_node1_pi_shield.elf` |
+| `control_board -b g474` | `build/arm-m4-debug/boards/g474_nucleo/g474_node2_control_board.elf` |
+| `power_slab -b f446` | `build/arm-m4-debug/boards/f411_nucleo/f446_node3_power_slab.elf` |
+| `control_board -b stm32c5_mx2` | `boards/stm32c5_mx2/build/debug_GCC_STM32C542CCT6/stm32c5_mx2.elf` |
+| `rnd -b f446` | `build/arm-m4-debug/boards/f411_nucleo/f446_i2c_scanner.elf` |
+| `rnd -b g474` | `build/arm-m4-debug/boards/g474_nucleo/g474_i2c_scanner.elf` |
+| `sandbox -b g474` | `build/arm-m4-debug/boards/g474_nucleo/g474_sandbox.elf` |
+| `sandbox -b host` | `build/sil-debug/tests/sil_sandbox` (with `.exe` on Windows) |
+
+- The F446 CAN1 and software I2C buses share PB8 and PB9. Use `rnd` to scan with CAN disabled. The F411 lacks CAN.
+- Only the control board has a C542 CubeMX2 build. F401 and G431 probes are recognizable but have no matching firmware in this checkout.
+- Use `-p release` on M4 and host builds to select the release tree. Use `-f path/to/file.c` for a custom sandbox source. A missing output stops the command before programming.
+- The separate `nodes/testing_and_rnd/Projects` project and the root F4 targets use `boards/f411_nucleo/platform/`. Both G474 builds use `boards/g474_nucleo/platform/`. See [target limitations](docs/target-integration-blockers.md) before connecting hardware.
 
 ---
 

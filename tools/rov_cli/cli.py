@@ -14,7 +14,7 @@ from .discovery import (
     match_serial_port,
     serial,
 )
-from .flash import flash_binary
+from .flash import flash_binary, select_probe
 from .monitor import open_monitor, open_rtt_monitor
 
 
@@ -168,21 +168,26 @@ Examples:
 
     args = parser.parse_args()
 
-    # Intelligent Auto-Detection of Board (for commands taking a board)
-    if hasattr(args, "board") and args.board is None:
-        detected_board, detected_sn, board_name = detect_connected_board()
-        if detected_board:
-            args.board = detected_board
-            print(f"\033[1;36mAuto-detected connected dev board: {args.board} ({board_name})\033[0m")
-
     # Resolve target and board for build, flash, and run commands
     if args.command in ("build", "flash", "run"):
-        target_input = getattr(args, "target", None)
-        if target_input is None:
-            if getattr(args, "file", None):
-                target_input = args.file
-            elif getattr(args, "node", None):
-                target_input = args.node
+        if args.file and args.target and args.target != "sandbox":
+            parser.error("Use a positional target or --file, not both.")
+        if args.file and args.node and args.node != "sandbox":
+            parser.error("Use --node or --file, not both.")
+        if args.target and args.node:
+            parser.error("Choose either a positional target or --node.")
+        if args.command == "flash" and args.board == "host":
+            parser.error("Host binaries cannot be programmed via ST-Link.")
+        if args.board is None:
+            if args.command in ("flash", "run"):
+                probe = select_probe(get_stlink_probes(), args.serial_number)
+                args.serial_number = probe["sn"]
+                args.board, _, _ = detect_connected_board([probe])
+                if args.board is None:
+                    parser.error("Could not identify the selected board. Specify --board.")
+            else:
+                args.board, _, _ = detect_connected_board()
+        target_input = args.file or args.target or args.node
 
         try:
             resolved_node, resolved_board, resolved_file = resolve_target(
@@ -191,6 +196,8 @@ Examples:
         except ValueError as e:
             sys.exit(f"Error: {e}")
 
+        if args.file and not resolved_file:
+            parser.error("--file requires a C source file.")
         args.node = resolved_node
         args.board = resolved_board
         args.file = resolved_file
