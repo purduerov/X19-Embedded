@@ -19,7 +19,6 @@
 
 void app_main(void) {
     bsp_init();
-    bsp_i2c_init();
 
     printf("\r\n======================================================\r\n");
     printf("   X19 ROV - Bosch BME280 Live Hardware Diagnostic    \r\n");
@@ -32,6 +31,7 @@ void app_main(void) {
         printf("[ERROR] Failed to initialize BME280 (status: %d).\r\n", status);
         printf("Check I2C wiring (SCL/SDA, 3.3V, GND, address 0x76 or 0x77).\r\n");
         while (1) {
+            bsp_watchdog_kick();
             led_toggle();
             delay_ms(250);
         }
@@ -48,6 +48,7 @@ void app_main(void) {
 
     uint32_t sample = 0;
     while (1) {
+        bsp_watchdog_kick();
         status = bme280_read_all(&dev);
         if (status == ROV_OK) {
             printf("  [%5lu] |  %7.2f C |   %8.2f hPa  |   %6.2f %%RH\r\n", (unsigned long)sample++,

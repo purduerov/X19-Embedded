@@ -6,6 +6,7 @@
  * Drives PB9 dominant (LOW) and recessive (HIGH), verifying that the
  * transceiver properly mirrors the signal back to PB8 and drives the bus.
  *
+ * Use an isolated transceiver. This diagnostic forces a dominant signal.
  * Build & Run:
  *   python rov.py run sandbox/test_transceiver.c -b g474
  */
@@ -72,6 +73,7 @@ void app_main(void) {
 
     printf("\r\n[CONTINUOUS TEST] Testing loopback every 1 second...\r\n");
     while (1) {
+        bsp_watchdog_kick();
         HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_RESET); /* Dominant */
         HAL_Delay(10);
         GPIO_PinState read_low = HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_8);
