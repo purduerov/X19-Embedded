@@ -1,6 +1,7 @@
 #include "rov_can_protocol.h"
 #include "rov_parameters.h"
 #include <assert.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -117,10 +118,14 @@ void test_time_sync_pack_unpack(void) {
 }
 
 void test_env_telemetry_pack_unpack(void) {
+    _Static_assert(_Alignof(rov_env_telemetry_t) >= _Alignof(uint16_t), "struct alignment");
+    _Static_assert(offsetof(rov_env_telemetry_t, rail_voltage_mv) % _Alignof(uint16_t) == 0U, "voltage alignment");
+    _Static_assert(offsetof(rov_env_telemetry_t, rail_current_ma) % _Alignof(uint16_t) == 0U, "current alignment");
     rov_env_telemetry_t original = {.pressure_hpa = 1013.25f,
                                     .humidity_pct = 45.5f,
                                     .temperature_c = 22.1f,
                                     .leak_flags = 5,
+                                    .reserved = {0xFF, 0xFF, 0xFF},
                                     .rail_voltage_mv = 5210u,
                                     .rail_current_ma = 1350u};
 
@@ -130,6 +135,8 @@ void test_env_telemetry_pack_unpack(void) {
     assert(status == ROV_OK);
     assert(len == sizeof(rov_env_telemetry_t));
     assert(len == 20);
+    const uint8_t expected[] = {5, 0x5A, 0x14, 0x46, 0x05, 0, 0, 0};
+    assert(memcmp(&buffer[12], expected, sizeof(expected)) == 0);
 
     rov_env_telemetry_t decoded;
     status = rov_can_unpack_env_telemetry(buffer, len, &decoded);

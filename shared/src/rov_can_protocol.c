@@ -153,7 +153,14 @@ rov_status_t rov_can_pack_env_telemetry(const rov_env_telemetry_t *env, uint8_t 
         return ROV_ERR_INVALID_ARG;
     if (max_len < sizeof(rov_env_telemetry_t))
         return ROV_ERR_INVALID_ARG;
-    memcpy(buffer, env, sizeof(rov_env_telemetry_t));
+    /* Keep the established DBC and Python <fffBHH3x offsets. */
+    memcpy(buffer, env, 12U);
+    buffer[12] = env->leak_flags;
+    buffer[13] = (uint8_t)env->rail_voltage_mv;
+    buffer[14] = (uint8_t)(env->rail_voltage_mv >> 8U);
+    buffer[15] = (uint8_t)env->rail_current_ma;
+    buffer[16] = (uint8_t)(env->rail_current_ma >> 8U);
+    memset(buffer + 17, 0, 3U);
     *packed_len = sizeof(rov_env_telemetry_t);
     return ROV_OK;
 }
@@ -163,7 +170,11 @@ rov_status_t rov_can_unpack_env_telemetry(const uint8_t *buffer, size_t len, rov
         return ROV_ERR_INVALID_ARG;
     if (len < sizeof(rov_env_telemetry_t))
         return ROV_ERR_INVALID_ARG;
-    memcpy(env, buffer, sizeof(rov_env_telemetry_t));
+    memcpy(env, buffer, 12U);
+    env->leak_flags = buffer[12];
+    env->rail_voltage_mv = (uint16_t)(buffer[13] | ((uint16_t)buffer[14] << 8U));
+    env->rail_current_ma = (uint16_t)(buffer[15] | ((uint16_t)buffer[16] << 8U));
+    memset(env->reserved, 0, sizeof(env->reserved));
     return ROV_OK;
 }
 
