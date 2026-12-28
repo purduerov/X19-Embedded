@@ -55,10 +55,15 @@ standalone TPS25990 drivers still rely on synthetic readings in host tests.
 ## HIL watchdog observation
 
 The vehicle CAN protocol currently has navigation, environment, and power
-telemetry but no actuator/PWM readback frame. The HIL runner therefore reports
-the watchdog test as unverifiable and exits nonzero instead of claiming a pass.
-Add a hardware-observable output-status frame before using the HIL runner as a
-release gate.
+telemetry but no physical actuator readback. The HIL runner listens by default.
+A zero exit status covers the supported checks requested in that invocation.
+The watchdog always reports UNSUPPORTED. Use `--require-watchdog` for a release
+gate. It fails before opening a bus until physical readback exists.
+
+Only `--actuate` requests nonzero commands. It requires an isolated, secured
+bench with live navigation telemetry and no competing thrust sender. The trial
+lasts at most half a second and attempts neutral on exit. Submission to the
+local CAN backend cannot prove delivery, motion or cutoff.
 
 ## Verification boundary
 

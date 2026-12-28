@@ -19,92 +19,90 @@ CAN_ID_THRUSTER_CMD = 0x100
 CAN_ID_NAV_TELEMETRY = 0x200
 
 
-def _listen_for_nav(bus, duration_sec: float) -> int:
-    deadline = time.monotonic() + duration_sec
+def _sample_nav(bus, deadline: float, *, exclusive: bool) -> tuple[int, float]:
+    """Count complete navigation frames and abort on a bus fault or emergency."""
     count = 0
-    while time.monotonic() < deadline:
-        try:
-            msg = bus.recv(timeout=min(0.05, max(0.0, deadline - time.monotonic())))
-        except Exception as exc:
-            print(f"[FAIL] CAN receive error while sampling navigation telemetry: {exc}")
-            return count
-        if msg is not None and msg.arbitration_id == CAN_ID_NAV_TELEMETRY:
+    last_nav = float("-inf")
+    while (remaining := deadline - time.monotonic()) > 0:
+        msg = bus.recv(timeout=min(0.05, remaining))
+        if msg is None:
+            continue
+        if msg.is_error_frame:
+            raise RuntimeError("CAN error frame received")
+        if msg.is_extended_id or msg.is_remote_frame:
+            continue
+        if msg.arbitration_id in (0x001, 0x005):
+            raise RuntimeError("emergency or power fault on the bus")
+        if exclusive and msg.arbitration_id == CAN_ID_THRUSTER_CMD:
+            raise RuntimeError("another controller is sending thrust commands")
+        if msg.arbitration_id == CAN_ID_NAV_TELEMETRY and msg.is_fd and len(msg.data) == 48:
             count += 1
-    return count
+            last_nav = time.monotonic()
+    return count, last_nav
 
 
-def run_hil_test(interface: str) -> bool:
+def _thrust_frame(magnitude: int):
+    if not 0 <= magnitude <= 100:
+        raise ValueError("bench command must be between 0 and 100")
+    return can.Message(
+        arbitration_id=CAN_ID_THRUSTER_CMD,
+        data=struct.pack("<8h", *([magnitude] * 4 + [-magnitude] * 4)),
+        is_extended_id=False,
+        is_fd=True,
+        bitrate_switch=True,
+    )
+
+
+def _exercise_thrust(bus, last_nav: float) -> None:
+    # No background task can keep sending if this process stalls or exits.
+    command, neutral = _thrust_frame(100), _thrust_frame(0)
+    end = time.monotonic() + 0.5
+    sent = 0
+    try:
+        while sent < 50 and (now := time.monotonic()) < end:
+            if now - last_nav > 0.1:
+                raise RuntimeError("navigation telemetry stopped")
+            bus.send(command, timeout=0.01)
+            sent += 1
+            _, newest = _sample_nav(bus, min(end, now + 0.01), exclusive=True)
+            last_nav = max(last_nav, newest)
+    finally:
+        bus.send(neutral, timeout=0.01)
+    if sent < 40:
+        raise RuntimeError(f"only {sent} command frames submitted in the 0.5 s trial")
+    print(f"  [PASS] Submitted {sent} thrust frames and a final neutral command.")
+
+
+def run_hil_test(interface: str, *, actuate: bool = False, require_watchdog: bool = False) -> bool:
+    print("[UNSUPPORTED] The vehicle protocol has no physical actuator readback for the watchdog.")
+    if require_watchdog:
+        print("[FAIL] Watchdog evidence was required. No commands were sent.")
+        return False
     if can is None:
-        print("[FAIL] python-can is not installed. Run 'pip install python-can'.")
+        print("[FAIL] python-can is missing. Install the can extra.")
         return False
 
-    print("==================================================")
-    print("   PURDUE ROV SUBSEA EMBEDDED HIL TEST BENCH RUNNER")
-    print(f"   Interface: {interface} (CAN FD @ 1M/4M)")
-    print("==================================================")
-
+    print(f"[TEST] Sampling navigation telemetry on {interface} for 2 seconds.")
     try:
         bus = can.Bus(channel=interface, interface="socketcan", fd=True)
     except Exception as exc:
         print(f"[FAIL] Could not connect to CAN interface {interface}: {exc}")
         return False
 
-    nav_ok = False
-    command_tx_ok = False
-    watchdog_ok = False
-    periodic_task = None
     try:
-        print("\n[TEST 1] Listening for 100 Hz Nav Telemetry (0x200) from Control Board...")
-        nav_count = _listen_for_nav(bus, 2.0)
-        frequency_hz = nav_count / 2.0
-        print(f"  Received {nav_count} packets in 2.0s (~{frequency_hz:.1f} Hz)")
-        nav_ok = frequency_hz >= 80.0
-        if nav_ok:
-            print("  [PASS] Navigation telemetry stream is within frequency tolerance.")
+        count, last_nav = _sample_nav(bus, time.monotonic() + 2.0, exclusive=actuate)
+        if count < 160 or time.monotonic() - last_nav > 0.1:
+            print(f"[FAIL] Need a live navigation stream at 80 Hz or faster. Received {count} frames.")
+            return False
+        print(f"[PASS] Received {count} navigation frames ({count / 2:.1f} Hz).")
+        if actuate:
+            _exercise_thrust(bus, last_nav)
         else:
-            print("  [FAIL] Navigation telemetry frequency is below the 80 Hz minimum.")
-
-        print("\n[TEST 2] Injecting 8-Channel Thruster Throttles (0x100) at 100 Hz...")
-        test_throttle = [100, 100, 100, 100, -100, -100, -100, -100]
-        payload = struct.pack("<8h", *test_throttle)
-        message = can.Message(
-            arbitration_id=CAN_ID_THRUSTER_CMD,
-            data=payload,
-            is_extended_id=False,
-            is_fd=True,
-            bitrate_switch=True,
-        )
-        try:
-            periodic_task = bus.send_periodic(message, 0.01)
-            if periodic_task is None or not hasattr(periodic_task, "stop"):
-                print("  [FAIL] CAN backend did not return a controllable periodic task.")
-            else:
-                time.sleep(0.50)
-                command_tx_ok = True
-                print("  [PASS] Submitted 50 PWM command frames without a transmit error.")
-        except Exception as exc:
-            print(f"  [FAIL] PWM command transmission failed: {exc}")
-        finally:
-            if periodic_task is not None and hasattr(periodic_task, "stop"):
-                try:
-                    periodic_task.stop()
-                except Exception as exc:
-                    command_tx_ok = False
-                    print(f"  [FAIL] Could not stop PWM command task: {exc}")
-
-        print("\n[TEST 3] Testing heartbeat watchdog timeout (> 100ms silence)...")
-        print("  [FAIL] The current vehicle CAN protocol exposes no actuator/PWM readback frame.")
-        print("         A watchdog trip cannot be proven from CAN telemetry alone; add a")
-        print("         hardware-observable PWM/status frame before marking HIL successful.")
-
-        passed = nav_ok and command_tx_ok and watchdog_ok
-        print("\n==================================================")
-        if passed:
-            print("   HIL TEST SUITE COMPLETED SUCCESSFULLY")
-        else:
-            print("   HIL TEST SUITE FAILED")
-        print("==================================================")
-        return passed
+            print("[SKIP] Thruster transmission disabled. Listening only.")
+        return True
+    except Exception as exc:
+        print(f"[FAIL] CAN bench check failed: {exc}")
+        return False
     finally:
         try:
             bus.shutdown()
@@ -113,10 +111,19 @@ def run_hil_test(interface: str) -> bool:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Purdue ROV Embedded HIL Test Runner")
+    parser = argparse.ArgumentParser(description="Check navigation telemetry on a configured CAN FD bus.")
     parser.add_argument("--interface", default="can0", help="CAN interface (default: can0)")
+    parser.add_argument(
+        "--actuate", action="store_true",
+        help="Drive eight thrusters at +/-100 for up to 0.5 s. Only for an isolated, secured bench.",
+    )
+    parser.add_argument(
+        "--require-watchdog", action="store_true",
+        help="Fail without transmitting if no physical watchdog readback is available.",
+    )
     args = parser.parse_args()
-    return 0 if run_hil_test(args.interface) else 1
+    passed = run_hil_test(args.interface, actuate=args.actuate, require_watchdog=args.require_watchdog)
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":
