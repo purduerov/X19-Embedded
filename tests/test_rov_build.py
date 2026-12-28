@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 from tools.rov_cli import build, cli, config, flash
+from tools.rov_cli import format as formatting
 
 
 class DeveloperEntryPointTests(unittest.TestCase):
@@ -216,6 +217,40 @@ class TestCTestSelection(unittest.TestCase):
                 self.assertIn("--output-on-failure", cmd)
                 self.assertNotIn("--quiet", cmd)
                 self.assertIn("^suite:bsp$", cmd)
+
+
+class FormatCheckTests(unittest.TestCase):
+    def run_check(self, files, results):
+        with patch.object(formatting, "find_clang_format", return_value=Path("clang-format")), patch.object(
+            formatting, "collect_format_files", return_value=files
+        ), patch.object(subprocess, "run", side_effect=results) as run, patch.object(
+            sys, "stdout", new_callable=io.StringIO
+        ) as out:
+            rc = formatting.run_format(check_only=True)
+        return rc, out.getvalue(), [c.args[0] for c in run.call_args_list]
+
+    def test_check_batches_files_once_and_lists_errors_from_each_batch(self):
+        paths = [config.REPO_ROOT / f"file {i}.c" for i in range(101)]
+        def failure(*bad):
+            lines = [f"{paths[i]}:1:2: error: code should be clang-formatted [-Wclang-format-violations]" for i in bad]
+            return subprocess.CompletedProcess([], 1, "", "\n".join(lines))
+        rc, text, cmds = self.run_check(paths, [failure(0, 0, 49), subprocess.CompletedProcess([], 0), failure(100)])
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(cmds), 3)
+        self.assertIn("3 file(s)", text)
+        for i in (0, 49, 100):
+            self.assertIn(f"file {i}.c", text)
+        for cmd in cmds:
+            self.assertIn("--dry-run", cmd)
+            self.assertIn("--Werror", cmd)
+            self.assertNotIn("-i", cmd)
+        self.assertEqual([arg for cmd in cmds for arg in cmd if arg.endswith(".c")], list(map(str, paths)))
+
+    def test_configuration_failures_are_not_reported_as_bad_formatting(self):
+        rc, text, _ = self.run_check([Path("test.c")], [subprocess.CompletedProcess([], 1, "", "unknown option")])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("unknown option", text)
+        self.assertNotIn("not formatted", text)
 
 
 class CompactOutputTests(unittest.TestCase):

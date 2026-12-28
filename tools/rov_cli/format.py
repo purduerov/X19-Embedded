@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import os
+import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -137,18 +136,20 @@ def run_format(check_only: bool = False, paths: list[str] | None = None) -> int:
         batch = target_files[i : i + batch_size]
         batch_args = [str(f.resolve()) for f in batch]
 
+        flags = ["--dry-run", "--Werror", "--ferror-limit=1"] if check_only else ["-i"]
+        cmd = [str(clang_fmt), *flags, *batch_args]
+        res = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, errors="replace")
+        if res.returncode == 0:
+            continue
         if check_only:
-            for single_file in batch:
-                cmd = [str(clang_fmt), "--dry-run", "--Werror", str(single_file.resolve())]
-                res = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
-                if res.returncode != 0:
-                    violating_files.append(single_file)
-        else:
-            cmd = [str(clang_fmt), "-i"] + batch_args
-            res = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
-            if res.returncode != 0:
-                print(f"\033[1;31mError running clang-format:\033[0m\n{res.stderr}")
-                return res.returncode
+            # Match the complete path, including spaces and Windows drive letters.
+            bad_paths = set(re.findall(r"^(.+):\d+:\d+: error: .*\[-Wclang-format-violations\]", res.stderr, re.M))
+            if bad_paths and bad_paths.issubset(batch_args):
+                violating_files.extend(path for path, arg in zip(batch, batch_args) if arg in bad_paths)
+                continue
+        # A broken config or an unfamiliar diagnostic still fails the check.
+        print(f"\033[1;31mError running clang-format:\033[0m\n{res.stderr[:2000]}")
+        return res.returncode
 
     if check_only:
         if violating_files:
