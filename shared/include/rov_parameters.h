@@ -76,6 +76,7 @@ extern "C" {
 #define ROV_HEARTBEAT_TIMEOUT_MS    (250)
 #define ROV_WATCHDOG_TIMEOUT_MS     (150)
 #define ROV_I2C_RECOVERY_TIMEOUT_MS (10)
+#define ROV_SENSOR_INIT_RETRY_MS    (5000U)
 
 /* ========================================================================== */
 /* TIME SYNCHRONIZATION & LATENCY CALCULATION PARAMETERS                      */

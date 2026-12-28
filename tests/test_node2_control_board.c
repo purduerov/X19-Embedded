@@ -13,6 +13,7 @@
 #include "rov_parameters.h"
 #include "rov_timesync.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -191,6 +192,14 @@ void test_node2_heartbeat_timeout_failsafe(void) {
     node2_app_step();
     assert(mock_bsp_get_dshot_frame(0) == dshot_prepare_packet(dshot_from_signed_throttle(6), false, false));
 
+    mock_bsp_advance_time_ms(ROV_HEARTBEAT_TIMEOUT_MS + 1U);
+    mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, buffer, (uint8_t)packed_len);
+    node2_app_step();
+    assert(mock_bsp_get_dshot_frame(0) == dshot_prepare_packet(DSHOT_CMD_MOTOR_STOP, false, false));
+    mock_bsp_advance_time_ms(10);
+    node2_app_step();
+    assert(mock_bsp_get_dshot_frame(0) == dshot_prepare_packet(dshot_from_signed_throttle(6), false, false));
+
     printf("[PASS] test_node2_heartbeat_timeout_failsafe\n");
 }
 
@@ -258,11 +267,11 @@ void test_node2_solenoid_command(void) {
     size_t packed_len = 0;
     assert(rov_can_pack_solenoid_cmd(&sol, buffer, sizeof(buffer), &packed_len) == ROV_OK);
 
-    /* During ESC_STATE_ARMING (no E-stop), solenoid commands are permitted. */
+    /* Solenoids stay off throughout startup. */
     mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, buffer, (uint8_t)packed_len);
     mock_bsp_advance_time_ms(1);
     node2_app_step();
-    assert(mock_bsp_get_solenoid_mask() == 0x02A5U);
+    assert(mock_bsp_get_solenoid_mask() == 0U);
 
     /* Once ESC_STATE_ACTIVE (3000 ms) without heartbeat, solenoids must clear and stay blocked. */
     mock_bsp_set_time_ms(3000U);
@@ -351,6 +360,20 @@ void test_node2_nav_telemetry_stream(void) {
     assert(rov_can_unpack_nav_telemetry(tx_data, tx_len, &nav) == ROV_OK);
     /* Depth must be preserved from previous reading (~12.5m), NOT 0.0m! */
     assert(nav.depth_meters > 12.0f && nav.depth_meters < 13.0f);
+
+    for (size_t i = 0; i < sizeof(nav.reserved); ++i) {
+        assert(nav.reserved[i] == 0);
+    }
+    mock_sensors_set_ms5837(NAN, 15.0f);
+    mock_bsp_advance_time_ms(20);
+    node2_app_step();
+    for (int tick = 0; tick < 2; ++tick) {
+        mock_bsp_advance_time_ms(20);
+        node2_app_step(); /* Invalid conversion, then ROV_BUSY */
+        assert(mock_can_find_latest_tx(ROV_CAN_ID_NAV_TELEMETRY, tx_data, &tx_len));
+        assert(rov_can_unpack_nav_telemetry(tx_data, tx_len, &nav) == ROV_OK);
+        assert(nav.depth_meters == 0.0f);
+    }
 
     printf("[PASS] test_node2_nav_telemetry_stream\n");
 }

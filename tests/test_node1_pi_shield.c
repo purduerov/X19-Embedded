@@ -282,8 +282,9 @@ void test_node1_floor_probe0_irq_emergency(void) {
      * periodic telemetry loop.
      */
     node1_leak_irq_handler();
-
     assert(mock_bsp_is_emergency_brake_tripped());
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_EMERGENCY_BREAK) == 0);
+    node1_app_step();
 
     assert(mock_can_count_tx_by_id(ROV_CAN_ID_EMERGENCY_BREAK) == 1);
 
@@ -322,8 +323,9 @@ void test_node1_floor_probe1_irq_emergency(void) {
     mock_bsp_set_leak_probe(1, true);
 
     node1_leak_irq_handler();
-
     assert(mock_bsp_is_emergency_brake_tripped());
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_EMERGENCY_BREAK) == 0);
+    node1_app_step();
 
     assert(mock_can_count_tx_by_id(ROV_CAN_ID_EMERGENCY_BREAK) == 1);
 
@@ -358,8 +360,9 @@ void test_node1_both_floor_probes_irq_emergency(void) {
     mock_bsp_set_leak_probe(1, true);
 
     node1_leak_irq_handler();
-
     assert(mock_bsp_is_emergency_brake_tripped());
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_EMERGENCY_BREAK) == 0);
+    node1_app_step();
 
     assert(mock_can_count_tx_by_id(ROV_CAN_ID_EMERGENCY_BREAK) == 1);
 
@@ -398,6 +401,17 @@ void test_node1_irq_emergency_is_latched(void) {
     node1_leak_irq_handler();
     node1_leak_irq_handler();
     node1_leak_irq_handler();
+
+    mock_bsp_set_leak_probe(0, false);
+    mock_can_set_tx_fail(true);
+    node1_app_step();
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_EMERGENCY_BREAK) == 0);
+    mock_can_set_tx_fail(false);
+    node1_app_step();
+    uint8_t data[64], len;
+    assert(mock_can_find_latest_tx(ROV_CAN_ID_EMERGENCY_BREAK, data, &len));
+    assert(len == 8U && data[2] == 0x02U);
+    mock_bsp_set_leak_probe(0, true);
 
     /*
      * Only one emergency frame should be transmitted.

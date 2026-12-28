@@ -6,21 +6,29 @@
 #include "env_service.h"
 #include "bme280.h"
 #include "bsp.h"
+#include "rov_parameters.h"
 #include <string.h>
 
 static bme280_dev_t g_bme_dev;
-static bool g_bme_initialized = false;
+static bool g_init_attempted;
+static uint32_t g_last_init_ms;
+static rov_status_t g_init_status;
 
 rov_status_t env_service_init(void) {
-    g_bme_initialized = false;
     memset(&g_bme_dev, 0, sizeof(g_bme_dev));
     rov_status_t status = bme280_init(&g_bme_dev, bsp_i2c_bus());
-    g_bme_initialized = (status == ROV_OK);
+    g_init_attempted = true;
+    g_last_init_ms = time_get_ms();
+    g_init_status = status;
     return status;
 }
 
 rov_status_t env_read_all(float *temp_c, float *press_hpa, float *hum_pct) {
-    if (!g_bme_initialized) {
+    if (g_init_attempted && g_init_status != ROV_OK &&
+        (uint32_t)(time_get_ms() - g_last_init_ms) < ROV_SENSOR_INIT_RETRY_MS) {
+        return g_init_status;
+    }
+    if (!g_init_attempted || g_init_status != ROV_OK) {
         rov_status_t init_status = env_service_init();
         if (init_status != ROV_OK) {
             return init_status;

@@ -19,22 +19,24 @@
 #include "rov_safety.h"
 #include "safety_service.h"
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 
-static rov_safety_state_t g_safety_state;
 static rov_env_telemetry_t g_env_telemetry;
 
 static uint32_t g_last_telemetry_time = 0;
 static float g_baseline_pressure_hpa = 0.0f;
 static bool g_bme280_valid = false;
-static volatile bool g_can_ready = false;
+static bool g_can_ready = false;
 
 /*
  * Once an emergency has been transmitted, latch the state so that the
  * 10 Hz backup polling path does not continuously flood CAN ID 0x001.
  */
-static volatile bool g_emergency_latched = false;
-static volatile bool g_emergency_tx_busy = false;
+static bool g_emergency_latched = false;
+/* Sticky EXTI snapshot. Only the main loop owns CAN and retry state. */
+static atomic_uchar g_irq_leak_bits;
+static uint8_t g_pending_leak_bits;
 
 /*
  * Convert a non-negative engineering value to an unsigned 16-bit field,
@@ -92,33 +94,13 @@ static uint8_t node1_get_floor_leak_bits(void) {
  * @param leak_bits Leak source bitmask.
  */
 static void node1_trigger_emergency(uint8_t leak_bits) {
-    uint8_t alert_payload[8] = {0xAA, 0x55, leak_bits, 0x00, 0x00, 0x00, 0x00, 0x00};
-
-    /*
-     * Trip the local hardware safety path immediately.
-     * This must not depend on successful CAN transmission.
-     */
-    safety_emergency_trip();
-
-    /*
-     * Update the software safety state.
-     */
-    g_safety_state.leak_detected = true;
-    rov_safety_trigger_emergency_break(&g_safety_state);
-
-    /*
-     * Safety-critical CAN transmission.
-     *
-     * Only latch g_emergency_latched when transmission succeeds so a transient
-     * TX FIFO full or bus-off condition retries on the next step.
-     */
-    if (g_can_ready && !g_emergency_tx_busy) {
-        g_emergency_tx_busy = true;
-        if (can_send_emergency(ROV_CAN_ID_EMERGENCY_BREAK, alert_payload, sizeof(alert_payload))) {
-            g_emergency_latched = true;
-        }
-        g_emergency_tx_busy = false;
+    if (!g_pending_leak_bits) {
+        safety_emergency_trip();
     }
+    g_pending_leak_bits |= leak_bits;
+    uint8_t alert_payload[8] = {0xAA, 0x55, g_pending_leak_bits};
+    /* Keep the cause after a transient TX failure, even if the probe dries. */
+    g_emergency_latched = can_send_emergency(ROV_CAN_ID_EMERGENCY_BREAK, alert_payload, sizeof(alert_payload));
 }
 
 /**
@@ -131,15 +113,9 @@ static void node1_trigger_emergency(uint8_t leak_bits) {
  * must immediately trigger the emergency path.
  */
 void node1_leak_irq_handler(void) {
-    safety_emergency_trip();
-    uint8_t leak_bits = node1_get_floor_leak_bits();
-    if (leak_bits == 0u) {
-        leak_bits = 0x01u;
-    }
-
-    if (!g_emergency_latched) {
-        node1_trigger_emergency(leak_bits);
-    }
+    bsp_emergency_brake_trip();
+    uint8_t bits = node1_get_floor_leak_bits();
+    atomic_fetch_or(&g_irq_leak_bits, bits ? bits : 0x01U);
 }
 
 uint8_t node1_i2c_scan(void) {
@@ -186,8 +162,9 @@ uint8_t node1_i2c_scan(void) {
 }
 
 void node1_app_init(void) {
+    g_pending_leak_bits = 0U;
     bsp_init();
-    rov_safety_init(&g_safety_state);
+    safety_service_init();
 
 #if defined(X19_DIAGNOSTIC_I2C_SCAN) && (X19_DIAGNOSTIC_I2C_SCAN != 0)
     /* Run I2C bus scan at startup to verify all sensors are reachable */
@@ -196,12 +173,10 @@ void node1_app_init(void) {
 #endif
 
     g_emergency_latched = false;
-    g_emergency_tx_busy = false;
     g_can_ready = can_init();
     if (!g_can_ready) {
         /* A node without a verified CAN transport must not report healthy. */
         safety_emergency_trip();
-        g_safety_state.emergency_break_active = true;
         g_emergency_latched = true;
     }
 
@@ -227,6 +202,11 @@ void node1_app_step(void) {
     if (!g_can_ready) {
         safety_emergency_trip();
         return;
+    }
+
+    uint8_t irq_bits = atomic_exchange(&g_irq_leak_bits, 0U);
+    if (!g_emergency_latched && (irq_bits || g_pending_leak_bits)) {
+        node1_trigger_emergency(irq_bits);
     }
 
     /* Sample sensors and evaluate leak state at 10 Hz */
@@ -299,7 +279,7 @@ void node1_app_step(void) {
          * g_emergency_latched prevents the 10 Hz loop from repeatedly
          * flooding CAN ID 0x001 after the initial emergency frame.
          */
-        if (leak_bits != 0u && !g_emergency_latched) {
+        if (leak_bits != 0u && !g_emergency_latched && !g_pending_leak_bits) {
             node1_trigger_emergency(leak_bits);
         }
 

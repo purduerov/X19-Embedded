@@ -40,7 +40,7 @@ bool power_lm74700_is_ok(void);
  * @brief Read 5V logic rail voltage.
  * @return Voltage in millivolts.
  */
-uint16_t power_get_logic_voltage_mv(void);
+uint32_t power_get_logic_voltage_mv(void);
 
 /**
  * @brief Initialize the power service and its 5V rail monitor (INA237).

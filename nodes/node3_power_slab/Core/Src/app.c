@@ -22,12 +22,10 @@
 #include <math.h>
 #include <string.h>
 
-static rov_safety_state_t g_safety_state;
 static rov_power_telemetry_t g_power_telemetry;
 static pmbus_brick_dev_t g_pmbus_bricks[5];
 static uint32_t g_last_power_time = 0;
 static bool g_can_ready = false;
-static bool g_fault_latched = false;
 static bool g_fault_alert_latched = false;
 
 static bool node3_u16_value_valid(float value) {
@@ -48,6 +46,7 @@ static int16_t node3_to_i16(float value) {
 
 void node3_app_init(void) {
     bsp_init();
+    safety_service_init();
 
     /*
      * Before anything else: all four 12 V converter bricks must be off, and the
@@ -57,8 +56,6 @@ void node3_app_init(void) {
      * briefly enabled while the rest of init runs.
      */
     power_sequence_init();
-
-    rov_safety_init(&g_safety_state);
 
     g_can_ready = can_init();
 
@@ -70,10 +67,9 @@ void node3_app_init(void) {
     g_power_telemetry.tether_voltage_mv = 48000;
     g_power_telemetry.v5_voltage_mv = 5200;
     g_last_power_time = 0;
-    g_fault_latched = !g_can_ready;
     g_fault_alert_latched = false;
     if (!g_can_ready) {
-        power_bricks_disable_all();
+        power_sequence_emergency_stop();
         g_power_telemetry.status_flags = 0x0001U;
     }
 }
@@ -82,25 +78,24 @@ void node3_app_step(void) {
     bsp_watchdog_kick();
     uint32_t current_time = time_get_ms();
 
-    /*
-     * The sequencer runs on every pass, ahead of the CAN check and the telemetry
-     * block below. It has to keep running while a fault is latched: PWR_SEQ_FAULT
-     * re-asserts the brick disables on each call, so it is what holds the outputs
-     * off after a trip, and it is what re-enables them once the fault clears.
-     */
-    power_sequence_step();
-
     if (!g_can_ready) {
-        /*
-         * Latch the sequencer too, not just the pins. Without this the state
-         * machine would carry on advancing toward PWR_SEQ_RUNNING and enable the
-         * bricks on a node that cannot report what they are doing.
-         */
         power_sequence_emergency_stop();
-        power_bricks_disable_all();
         safety_emergency_trip();
         return;
     }
+
+    /* Check for a stop before the sequencer can enable another converter. */
+    uint32_t id;
+    uint8_t data[64], len;
+    for (unsigned i = 0; i < 32U && can_receive(&id, data, &len); ++i) {
+        if (len >= 2U && ((id == ROV_CAN_ID_EMERGENCY_BREAK && data[0] == 0xAA && data[1] == 0x55) ||
+                          (id == ROV_CAN_ID_EFUSE_FAULT_ALERT && data[0] == 0xEF && data[1] == 0x01))) {
+            power_sequence_emergency_stop();
+            safety_emergency_trip();
+            break;
+        }
+    }
+    power_sequence_step();
 
     /* 20 Hz Power Telemetry and Protection Loop */
     if (current_time - g_last_power_time >= (1000 / ROV_POWER_TELEMETRY_FREQ_HZ)) {
@@ -109,10 +104,11 @@ void node3_app_step(void) {
         float total_tether_power_w = 0.0f;
         float total_tether_current_a = 0.0f;
         float measured_tether_voltage_v = 0.0f;
-        bool fault_detected = false;
+        bool fault_detected = power_sequence_get_state() == PWR_SEQ_FAULT;
         bool thermal_fault = false;
         bool overcurrent_fault = false;
-        int16_t max_temp_c_tenths = 250;
+        int16_t max_temp_c_tenths = INT16_MIN;
+        bool temp_valid = false;
 
         for (int i = 0; i < 5; i++) {
             rov_status_t status = pmbus_brick_read_telemetry(&g_pmbus_bricks[i]);
@@ -120,7 +116,10 @@ void node3_app_step(void) {
                 !isfinite(g_pmbus_bricks[i].output_voltage_v) || !isfinite(g_pmbus_bricks[i].output_current_a) ||
                 !isfinite(g_pmbus_bricks[i].temperature_c)) {
                 fault_detected = true;
-                if (i > 0) {
+                if (i == 0) {
+                    g_power_telemetry.v5_voltage_mv = 0;
+                    g_power_telemetry.v5_current_ma = 0;
+                } else {
                     g_power_telemetry.v12_current_ma[i - 1] = 0;
                 }
                 continue;
@@ -158,12 +157,11 @@ void node3_app_step(void) {
             float brick_temp_tenths_value = g_pmbus_bricks[i].temperature_c * 10.0f;
             if (!node3_i16_value_valid(brick_temp_tenths_value)) {
                 fault_detected = true;
+            } else if (!temp_valid || brick_temp_tenths_value > max_temp_c_tenths) {
+                max_temp_c_tenths = node3_to_i16(brick_temp_tenths_value);
+                temp_valid = true;
             }
-            int16_t brick_temp_tenths = node3_to_i16(brick_temp_tenths_value);
-            if (brick_temp_tenths > max_temp_c_tenths) {
-                max_temp_c_tenths = brick_temp_tenths;
-            }
-            if (g_pmbus_bricks[i].temperature_c > ROV_PCB_MAX_SAFE_TEMP_C) {
+            if (g_pmbus_bricks[i].temperature_c > ROV_BRICK_MAX_SAFE_TEMP_C) {
                 thermal_fault = true;
             }
             if (g_pmbus_bricks[i].status_word != 0U) {
@@ -178,12 +176,11 @@ void node3_app_step(void) {
             float pcb_temp_tenths_value = pcb_temperature_c * 10.0f;
             if (!node3_i16_value_valid(pcb_temp_tenths_value)) {
                 fault_detected = true;
+            } else if (!temp_valid || pcb_temp_tenths_value > max_temp_c_tenths) {
+                max_temp_c_tenths = node3_to_i16(pcb_temp_tenths_value);
+                temp_valid = true;
             }
-            int16_t pcb_temp_tenths = node3_to_i16(pcb_temp_tenths_value);
-            if (pcb_temp_tenths > max_temp_c_tenths) {
-                max_temp_c_tenths = pcb_temp_tenths;
-            }
-            if (pcb_temperature_c > ROV_PCB_MAX_SAFE_TEMP_C) {
+            if (pcb_temperature_c >= ROV_PCB_MAX_SAFE_TEMP_C) {
                 thermal_fault = true;
             }
         }
@@ -209,26 +206,13 @@ void node3_app_step(void) {
         }
 
         fault_detected = fault_detected || thermal_fault || overcurrent_fault;
-        if (fault_detected) {
-            g_fault_latched = true;
-        }
-        fault_detected = g_fault_latched;
-        g_safety_state.overtemperature_tripped = thermal_fault;
         g_power_telemetry.tether_voltage_mv = node3_to_u16(tether_voltage_mv);
         g_power_telemetry.tether_current_ma = node3_to_u16(tether_current_ma);
-        g_power_telemetry.pcb_temp_c = max_temp_c_tenths;
+        g_power_telemetry.pcb_temp_c = temp_valid ? max_temp_c_tenths : 0;
 
         if (fault_detected) {
             g_power_telemetry.status_flags |= 0x0001; /* Fault bit */
-            /*
-             * Latch the sequencer as well as clearing the pins. Clearing the pins
-             * alone is not enough: PWR_SEQ_STAGGER_ENABLE would keep advancing
-             * and re-enable a brick on the next 50 ms tick, so the fault would
-             * clear itself and the slab would come back up with no operator
-             * action. The sequencer's FAULT state is latched until reset.
-             */
             power_sequence_emergency_stop();
-            power_bricks_disable_all();
             safety_emergency_trip();
 
             /* Broadcast Priority 0 eFuse Fault Alert (0x005) once per fault. */

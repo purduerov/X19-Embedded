@@ -1,11 +1,12 @@
 #include "power_sequence.h"
 
 #include "bsp.h"
+#include "rov_safety.h"
+#include <math.h>
 
 #define LOGIC_MIN_VOLTAGE_MV  5000U
 #define LOGIC_STABLE_TIME_MS  500U
 #define BRICK_STAGGER_TIME_MS 50U
-#define PCB_MAX_TEMP_C        50.0f
 #define NUM_BRICKS            4U
 
 static power_seq_state_t g_state = PWR_SEQ_INIT;
@@ -45,7 +46,7 @@ void power_sequence_step(void) {
      * Guard against NaN (fail closed).
      */
     float pcb_temp_c = bsp_get_pcb_temperature_c();
-    if (!(pcb_temp_c < PCB_MAX_TEMP_C)) {
+    if (!isfinite(pcb_temp_c) || pcb_temp_c >= ROV_PCB_MAX_SAFE_TEMP_C) {
         enter_fault_state();
         return;
     }
@@ -159,15 +160,7 @@ void power_sequence_step(void) {
 }
 
 void power_sequence_emergency_stop(void) {
-    /*
-     * Latch the sequencer into PWR_SEQ_FAULT.
-     *
-     * Called by node3's app layer on any protection trip -- overcurrent,
-     * overtemperature, an unreadable brick, a failed LM74700 check -- and on
-     * CAN bring-up failure. NOT the CAN 0x001 Emergency Break handler: that frame
-     * is consumed by the safety layer, which reaches this path by way of the
-     * same fault checks.
-     */
+    /* Local faults and received emergency frames share this latch. */
     enter_fault_state();
 }
 

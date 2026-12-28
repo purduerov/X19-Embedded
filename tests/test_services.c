@@ -9,6 +9,7 @@
 #include "mock_bsp.h"
 #include "mock_ina237.h"
 #include "power_service.h"
+#include "rov_parameters.h"
 #include "safety_service.h"
 #include <assert.h>
 #include <math.h>
@@ -42,6 +43,14 @@ static void test_actuator_service_clamping(void) {
     solenoid_set_mask(0x015);
     assert(solenoid_get_mask() == 0x015);
     solenoid_set_mask(0x003);
+    assert(solenoid_get_mask() == 0);
+
+    /* A BSP cutoff can happen before the service sees the fault. */
+    pwm_set_pulse_us(1, 1750);
+    solenoid_set_mask(0x015U);
+    bsp_pwm_set_us(1, 1500);
+    bsp_solenoid_set(0);
+    assert(pwm_get_pulse_us(1) == 1500);
     assert(solenoid_get_mask() == 0);
 
     printf("  [PASS] Actuator service clamping and neutral safety\n");
@@ -81,6 +90,8 @@ static void test_power_service(void) {
 
     mock_bsp_set_logic_voltage_mv(5150);
     assert(power_get_logic_voltage_mv() == 5150);
+    mock_bsp_set_logic_voltage_mv(65536U);
+    assert(power_get_logic_voltage_mv() == 65536U);
 
     power_bricks_disable_all();
     for (uint8_t i = 0; i < 4; i++) {
@@ -121,9 +132,13 @@ static void test_env_service(void) {
 
     /* A failed re-init must clear initialized state so subsequent reads retry */
     mock_bsp_reset();
+    mock_bsp_set_time_ms(UINT32_MAX - 200U);
     assert(env_service_init() != ROV_OK);
     mock_bme280_present(0x76u);
     mock_bme280_set_reading(0x76u, 1013.25f, 42.0f, 26.5f);
+    mock_bsp_advance_time_ms(ROV_SENSOR_INIT_RETRY_MS - 1U);
+    assert(env_read_all(&temp_c, &press_hpa, &hum_pct) != ROV_OK);
+    mock_bsp_advance_time_ms(1U);
     assert(env_read_all(&temp_c, &press_hpa, &hum_pct) == ROV_OK);
 
     mock_bsp_reset();
@@ -156,6 +171,13 @@ static void test_power_service_rail(void) {
     assert(power_read_rail(&voltage_v, &current_a) == ROV_TIMEOUT);
     assert(voltage_v == 7.0f);
     assert(current_a == 7.0f);
+    assert(power_service_init() == ROV_TIMEOUT);
+    mock_bsp_i2c_set_fault(ROV_OK);
+    mock_ina237_set_reading(0x40u, 5.2f, 1.5f, 0.001f);
+    mock_bsp_advance_time_ms(ROV_SENSOR_INIT_RETRY_MS - 1U);
+    assert(power_read_rail(&voltage_v, &current_a) == ROV_TIMEOUT);
+    mock_bsp_advance_time_ms(1U);
+    assert(power_read_rail(&voltage_v, &current_a) == ROV_OK);
 
     mock_bsp_reset();
     printf("  [PASS] Power service rail ownership and fault handling\n");

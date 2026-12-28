@@ -375,7 +375,56 @@ void test_node3_app_fault_latches_the_sequencer(void) {
     printf("[PASS] test_node3_app_fault_latches_the_sequencer\n");
 }
 
+static void test_received_stop(void) {
+    const uint32_t ids[] = {ROV_CAN_ID_EMERGENCY_BREAK, ROV_CAN_ID_EFUSE_FAULT_ALERT};
+    uint8_t frames[][2] = {{0xAA, 0x55}, {0xEF, 0x01}};
+    for (unsigned i = 0; i < 2; ++i) {
+        setup();
+        node3_app_init();
+        advance_to_stagger_enable();
+        mock_bsp_advance_time_ms(50);
+        power_sequence_step();
+        assert(mock_bsp_is_power_brick_enabled(0));
+        mock_can_inject_rx(ids[i], frames[i], 1);
+        mock_can_inject_rx(ids[i], frames[1 - i], 2);
+        node3_app_step();
+        assert(mock_bsp_is_power_brick_enabled(0));
+        mock_can_inject_rx(ids[i], frames[i], 2);
+        node3_app_step();
+        assert(!mock_bsp_is_power_brick_enabled(0));
+        assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+        mock_bsp_advance_time_ms(50);
+        node3_app_step();
+        assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 1);
+    }
+}
+
+static void test_temperature_limits(void) {
+    setup();
+    for (uint8_t i = 0; i < 5; ++i) {
+        mock_sensors_set_tps25990(i, 48.0f, i == 0 ? 5.2f : 12.0f, 1.0f, 10.0f, 0);
+    }
+    node3_app_init();
+    mock_bsp_set_pcb_temperature_c(12.0f);
+    mock_bsp_advance_time_ms(50);
+    node3_app_step();
+    uint8_t data[64], len;
+    rov_power_telemetry_t pwr;
+    assert(mock_can_find_latest_tx(ROV_CAN_ID_POWER_TELEMETRY, data, &len));
+    assert(rov_can_unpack_power_telemetry(data, len, &pwr) == ROV_OK);
+    assert(pwr.pcb_temp_c == 120);
+    mock_bsp_set_pcb_temperature_c(50.0f);
+    node3_app_step();
+    assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+    mock_bsp_set_pcb_temperature_c(12.0f);
+    mock_bsp_advance_time_ms(50);
+    node3_app_step();
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 1);
+}
+
 int main(void) {
+    test_received_stop();
+    test_temperature_limits();
     printf("Running Node 3 (Power Slab) SIL Unit Tests...\n");
     test_node3_nominal_telemetry();
     test_node3_overcurrent_fault_alert();

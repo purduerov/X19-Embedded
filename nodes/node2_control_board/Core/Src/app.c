@@ -56,27 +56,22 @@ static void node2_force_neutral(void) {
     solenoid_set_mask(0);
 }
 
-static void node2_on_heartbeat_timeout(void) {
-    /* Isolated timeout handler: cuts outputs immediately without latching disarmed */
-    node2_force_neutral();
-}
-
 void node2_app_init(void) {
     bsp_init();
+    safety_service_init();
     rov_safety_init(&g_safety_state);
     rov_timesync_init(&g_timesync);
 
     g_can_ready = can_init();
     g_dshot_ready = bsp_dshot_init();
+    actuator_service_init();
 
-    g_esc_state = ESC_STATE_BOOT;
-
-    node2_force_thrusters_stop();
+    memset(&g_target_throttles, 0, sizeof(g_target_throttles));
+    memset(&g_active_throttles, 0, sizeof(g_active_throttles));
+    g_slew_remainder_ms = 0U;
 
     g_esc_arming_start_ms = time_get_ms();
     g_esc_state = ESC_STATE_ARMING;
-
-    solenoid_set_mask(0);
 
     if (!g_can_ready || !g_dshot_ready) {
         g_esc_state = ESC_STATE_DISARMED;
@@ -105,6 +100,15 @@ void node2_app_step(void) {
 
     if (g_esc_state == ESC_STATE_ARMING && (uint32_t)(current_time - g_esc_arming_start_ms) >= ESC_ARMING_TIME_MS) {
         g_esc_state = ESC_STATE_ACTIVE;
+        g_last_ramp_time = current_time;
+    }
+
+    /* A queued command must not hide a timeout during a delayed loop iteration. */
+    if (g_esc_state == ESC_STATE_ACTIVE && g_safety_state.heartbeat_initialized &&
+        rov_safety_is_heartbeat_lost(&g_safety_state, current_time) &&
+        (!g_safety_state.watchdog_expired || current_time - g_last_ramp_time > ROV_HEARTBEAT_TIMEOUT_MS)) {
+        g_safety_state.watchdog_expired = true;
+        node2_force_neutral();
         g_last_ramp_time = current_time;
     }
 
@@ -138,24 +142,13 @@ void node2_app_step(void) {
 
                 if (rov_can_unpack_thruster_cmd(rx_data, rx_len, &cmd) == ROV_OK) {
                     rov_safety_feed_heartbeat(&g_safety_state, current_time);
-
-                    for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
-                        int16_t target_throttle = cmd.throttle[i];
-
-                        if (target_throttle < ROV_THROTTLE_MIN) {
-                            target_throttle = ROV_THROTTLE_MIN;
-                        } else if (target_throttle > ROV_THROTTLE_MAX) {
-                            target_throttle = ROV_THROTTLE_MAX;
-                        }
-
-                        g_target_throttles.throttle[i] = target_throttle;
-                    }
+                    g_target_throttles = cmd;
                 }
             }
         } else if (rx_id == ROV_CAN_ID_SOLENOID_CMD) {
             rov_solenoid_cmd_t sol;
-            if (!g_safety_state.emergency_break_active &&
-                !(g_esc_state == ESC_STATE_ACTIVE && rov_safety_is_heartbeat_lost(&g_safety_state, current_time)) &&
+            if (g_esc_state == ESC_STATE_ACTIVE && !g_safety_state.emergency_break_active &&
+                !rov_safety_is_heartbeat_lost(&g_safety_state, current_time) &&
                 rov_can_unpack_solenoid_cmd(rx_data, rx_len, &sol) == ROV_OK) {
                 solenoid_set_mask(sol.solenoid_mask);
             } else {
@@ -191,18 +184,7 @@ void node2_app_step(void) {
 
     /* Check heartbeat timeout: if no thruster command in 250 ms, cut to stop (auto-recovers) */
     bool heartbeat_lost = rov_safety_is_heartbeat_lost(&g_safety_state, current_time);
-    if (g_esc_state == ESC_STATE_ACTIVE && heartbeat_lost) {
-        g_safety_state.watchdog_expired = true;
-        node2_on_heartbeat_timeout();
-    } else if (g_safety_state.emergency_break_active) {
-        node2_force_neutral();
-    }
-
-    /* Hold all ESCs at stop (0) throughout the mandatory arming period */
-    if (g_esc_state == ESC_STATE_ARMING) {
-        node2_force_thrusters_stop();
-        g_last_ramp_time = current_time;
-    } else if (g_esc_state == ESC_STATE_DISARMED) {
+    if (g_esc_state != ESC_STATE_ACTIVE || heartbeat_lost) {
         node2_force_neutral();
         g_last_ramp_time = current_time;
     }
@@ -211,19 +193,14 @@ void node2_app_step(void) {
         uint32_t dt_ms = current_time - g_last_ramp_time;
         g_last_ramp_time = current_time;
 
-        /* Hoist loop invariant: branch on safety state once outside the loop */
-        if (g_safety_state.emergency_break_active) {
-            node2_force_neutral();
-        } else if (!heartbeat_lost) {
-            uint64_t scaled = (uint64_t)dt_ms * (uint64_t)ROV_THRUSTER_SLEW_UNITS_PER_SEC + g_slew_remainder_ms;
-            uint64_t max_step_u64 = scaled / 1000ULL;
-            g_slew_remainder_ms = (uint32_t)(scaled % 1000ULL);
-            int16_t max_step = max_step_u64 > (uint64_t)INT16_MAX ? INT16_MAX : (int16_t)max_step_u64;
-            for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
-                g_active_throttles.throttle[i] =
-                    rov_throttle_step_ramp(g_active_throttles.throttle[i], g_target_throttles.throttle[i], max_step);
-                thruster_set_throttle((uint8_t)i, g_active_throttles.throttle[i]);
-            }
+        uint64_t scaled = (uint64_t)dt_ms * (uint64_t)ROV_THRUSTER_SLEW_UNITS_PER_SEC + g_slew_remainder_ms;
+        uint64_t max_step_u64 = scaled / 1000ULL;
+        g_slew_remainder_ms = (uint32_t)(scaled % 1000ULL);
+        int16_t max_step = max_step_u64 > (uint64_t)INT16_MAX ? INT16_MAX : (int16_t)max_step_u64;
+        for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
+            g_active_throttles.throttle[i] =
+                rov_throttle_step_ramp(g_active_throttles.throttle[i], g_target_throttles.throttle[i], max_step);
+            thruster_set_throttle((uint8_t)i, g_active_throttles.throttle[i]);
         }
     }
 
@@ -238,15 +215,13 @@ void node2_app_step(void) {
                                      !isfinite(g_imu_dev.gyro_y_dps) || !isfinite(g_imu_dev.gyro_z_dps))) {
             imu_status = ROV_ERROR;
         }
-        if (depth_status == ROV_OK) {
-            if (!isfinite(g_depth_dev.depth_meters) || g_depth_dev.depth_meters < -0.5f) {
-                depth_status = ROV_ERROR;
-            } else if (g_depth_dev.depth_meters < 0.0f) {
-                g_depth_dev.depth_meters = 0.0f;
-            }
+        /* Validate the retained sample on busy ticks too. */
+        if ((depth_status != ROV_OK && depth_status != ROV_BUSY) || !isfinite(g_depth_dev.depth_meters) ||
+            g_depth_dev.depth_meters < 0.0f) {
+            g_depth_dev.depth_meters = 0.0f;
         }
 
-        rov_nav_telemetry_t nav;
+        rov_nav_telemetry_t nav = {0};
         nav.timestamp_us = rov_timesync_get_time_us(&g_timesync, time_get_us());
         if (imu_status == ROV_OK) {
             nav.q_w = g_imu_dev.q_w;
@@ -265,12 +240,7 @@ void node2_app_step(void) {
             nav.gyro_y_rad_s = 0.0f;
             nav.gyro_z_rad_s = 0.0f;
         }
-        /* On ROV_BUSY, maintain the last valid compensated depth; on hard error, report 0.0f */
-        if (depth_status == ROV_OK || depth_status == ROV_BUSY) {
-            nav.depth_meters = g_depth_dev.depth_meters;
-        } else {
-            nav.depth_meters = 0.0f;
-        }
+        nav.depth_meters = g_depth_dev.depth_meters;
         nav.imu_status = imu_status == ROV_OK ? g_imu_dev.status_flags : 0U;
 
         uint8_t tx_buf[64];

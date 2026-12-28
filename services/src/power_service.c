@@ -7,6 +7,7 @@
 #include "power_service.h"
 #include "bsp.h"
 #include "ina237.h"
+#include "rov_parameters.h"
 #include <string.h>
 
 /*
@@ -18,18 +19,26 @@
 #define POWER_RAIL_SHUNT_OHMS  (0.001f)
 
 static ina237_dev_t g_rail_dev;
-static bool g_rail_initialized = false;
+static bool g_init_attempted;
+static uint32_t g_last_init_ms;
+static rov_status_t g_init_status;
 
 rov_status_t power_service_init(void) {
     memset(&g_rail_dev, 0, sizeof(g_rail_dev));
 
     rov_status_t status = ina237_init(&g_rail_dev, bsp_i2c_bus(), POWER_RAIL_INA237_ADDR, POWER_RAIL_SHUNT_OHMS);
-    g_rail_initialized = (status == ROV_OK);
+    g_init_attempted = true;
+    g_last_init_ms = time_get_ms();
+    g_init_status = status;
     return status;
 }
 
 rov_status_t power_read_rail(float *bus_voltage_v, float *current_a) {
-    if (!g_rail_initialized) {
+    if (g_init_attempted && g_init_status != ROV_OK &&
+        (uint32_t)(time_get_ms() - g_last_init_ms) < ROV_SENSOR_INIT_RETRY_MS) {
+        return g_init_status;
+    }
+    if (!g_init_attempted || g_init_status != ROV_OK) {
         rov_status_t init_status = power_service_init();
         if (init_status != ROV_OK) {
             return init_status;
@@ -61,6 +70,6 @@ bool power_lm74700_is_ok(void) {
     return bsp_lm74700_status_ok();
 }
 
-uint16_t power_get_logic_voltage_mv(void) {
+uint32_t power_get_logic_voltage_mv(void) {
     return bsp_get_logic_voltage_mv();
 }

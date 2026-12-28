@@ -17,7 +17,8 @@ extern "C" {
 
 #define ROV_LEAK_PRESSURE_DROP_THRESHOLD_HPA (15.0f)
 #define ROV_LEAK_HUMIDITY_MAX_PCT            (80.0f)
-#define ROV_PCB_MAX_SAFE_TEMP_C              (85.0f)
+#define ROV_PCB_MAX_SAFE_TEMP_C              (50.0f)
+#define ROV_BRICK_MAX_SAFE_TEMP_C            (85.0f)
 
 typedef struct {
     bool emergency_break_active;
