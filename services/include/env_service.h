@@ -33,6 +33,12 @@ rov_status_t env_service_init(void);
  */
 rov_status_t env_read_all(float *temp_c, float *press_hpa, float *hum_pct);
 
+/** Start a new enclosure assessment before the pump is connected. */
+void env_enclosure_reset(void);
+
+/** Update the pre-dive state and BME leak flag at 10 Hz. Zero pressure marks a failed read. */
+void env_enclosure_update(uint32_t now_ms, rov_env_telemetry_t *sample);
+
 /**
  * @brief Probe if an I2C device acknowledges at the given address.
  * @param addr 7-bit I2C device address.

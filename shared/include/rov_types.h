@@ -129,17 +129,27 @@ typedef struct __attribute__((packed)) {
     uint8_t reserved[6];   /**< CAN FD DLC=48 zero padding */
 } rov_nav_telemetry_t;
 
+typedef enum {
+    ROV_VAC_ATMOSPHERIC = 0, /* Legacy senders also use zero padding here. */
+    ROV_VAC_PUMPING = 1,
+    ROV_VAC_TESTING = 2,
+    ROV_VAC_PASSED = 3,
+    ROV_VAC_FAILED = 4,
+    ROV_VAC_UNAVAILABLE = 5
+} rov_vacuum_state_t;
+
 /**
- * @brief 10 Hz Environmental & Leak Telemetry from Pi Shield. Use the CAN codec for the wire layout.
- * The three reserved bytes align both in-memory rail fields. On the wire the
- * rail readings are at offsets 13 and 15, followed by three zero bytes.
+ * @brief 10 Hz Environmental & Leak Telemetry from Pi Shield.
+ * Use the CAN codec. Rail readings are aligned in RAM but start at wire
+ * offsets 13 and 15. Vacuum state occupies the former padding at byte 17.
  */
 typedef struct {
     float pressure_hpa;       /**< Enclosure internal pressure in hPa (BME280) */
     float humidity_pct;       /**< Enclosure relative humidity in % (BME280) */
     float temperature_c;      /**< Enclosure internal temperature in deg C (BME280) */
     uint8_t leak_flags;       /**< Bit 0: BME280 trigger, Bit 1: Floor leak trace 1, Bit 2: Floor leak trace 2 */
-    uint8_t reserved[3];      /**< CAN FD DLC=20 zero padding */
+    uint8_t vacuum_state;     /**< ROV_VAC_* pre-dive hold state */
+    uint8_t reserved[2];      /**< CAN FD DLC=20 zero padding */
     uint16_t rail_voltage_mv; /**< Node 1 Pi 5V rail voltage in mV (INA237); 0 when invalid */
     uint16_t rail_current_ma; /**< Node 1 Pi 5V rail current in mA (INA237); 0 when invalid */
 } rov_env_telemetry_t;

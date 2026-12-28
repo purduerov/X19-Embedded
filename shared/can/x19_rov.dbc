@@ -116,6 +116,7 @@ BO_ 528 ENV_TELEMETRY: 20 PI_SHIELD
  SG_ leak_flags_unused : 99|5@1+ (1,0) [0|31] "" PI_CORE
  SG_ rail_voltage_mv : 104|16@1+ (1,0) [0|65535] "mV" PI_CORE
  SG_ rail_current_ma : 120|16@1+ (1,0) [0|65535] "mA" PI_CORE
+ SG_ vacuum_state : 136|8@1+ (1,0) [0|5] "" PI_CORE
 
 BO_ 768 POWER_TELEMETRY: 20 POWER_SLAB
  SG_ tether_voltage_mv : 0|16@1+ (1,0) [0|65535] "mV" PI_CORE
@@ -179,6 +180,7 @@ BA_ "VFrameFormat" BO_ 784 14;
 BA_ "VFrameFormat" BO_ 1792 14;
 BA_ "VFrameFormat" BO_ 1793 14;
 
+CM_ SG_ 528 vacuum_state "0 idle or legacy, 1 pumping, 2 testing, 3 passed, 4 failed, 5 no measurement.";
 CM_ SG_ 512 depth_status "0 legacy, 1 measured, 2 pending, 3 unavailable. Ignore depth for any other code.";
 
 SIG_VALTYPE_ 512 q_w : 1;

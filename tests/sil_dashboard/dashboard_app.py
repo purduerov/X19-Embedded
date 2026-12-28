@@ -884,8 +884,12 @@ UPLINK (mock sensors to dashboard views):
                 col_env1.metric("Internal Pressure (BME280)", f"{env.pressure_hpa:.1f} hPa")
                 col_env2.metric("Relative Humidity", f"{env.humidity_pct:.1f} %")
                 col_env3.metric("Enclosure Temperature", f"{env.temperature_c:.1f} °C")
+                st.caption(f"Pre-dive vacuum test · {env.vacuum_label}")
                 if not env.leak_flags:
-                    st.success("No ingress reported in the latest sample.")
+                    if env.enclosure_status == "OK":
+                        st.success("No ingress reported in the latest sample.")
+                    else:
+                        st.warning(env.enclosure_status)
             else:
                 st.warning("BME280 unavailable or stale. Enclosure conditions are unknown.")
         else:

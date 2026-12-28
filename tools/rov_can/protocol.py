@@ -201,6 +201,12 @@ class EnvTelemetry:
     leak_flags: int
     rail_voltage_mv: int
     rail_current_ma: int
+    vacuum_state: int = 0
+
+    @property
+    def vacuum_label(self) -> str:
+        states = ("Idle or legacy", "Pumping", "Testing", "Passed", "Failed", "Unavailable")
+        return states[self.vacuum_state] if 0 <= self.vacuum_state < len(states) else "Unknown"
 
     @property
     def measurement_available(self) -> bool:
@@ -215,7 +221,11 @@ class EnvTelemetry:
     def enclosure_status(self) -> str:
         if self.leak_flags:
             return "LEAK ALERT!"
-        return "OK" if self.measurement_available else "BME280 unavailable"
+        if not self.measurement_available or self.vacuum_state == 5:
+            return "BME280 unavailable"
+        if self.vacuum_state == 4:
+            return "Vacuum test failed"
+        return "OK" if self.vacuum_state in (0, 1, 2, 3) else "Unknown vacuum state"
 
     @classmethod
     def unpack(cls, data: bytes) -> "EnvTelemetry":
@@ -229,6 +239,7 @@ class EnvTelemetry:
             leak_flags=flags,
             rail_voltage_mv=rail_mv,
             rail_current_ma=rail_ma,
+            vacuum_state=data[17] if len(data) == 20 else 0,
         )
 
 @dataclass

@@ -76,7 +76,7 @@ def test_env_telemetry_fidelity():
     db = cantools.database.load_file(str(DBC_PATH))
     msg = db.get_message_by_name("ENV_TELEMETRY")
 
-    # C struct: float press, float hum, float temp, uint8 leak, uint16 rail_mv, uint16 rail_ma, 3B pad (<3fBHH3x)
+    # Preserve the legacy offsets as the status bytes replace trailing padding.
     press = 1013.25
     hum = 45.5
     temp = 24.2
@@ -84,7 +84,7 @@ def test_env_telemetry_fidelity():
     rail_mv = 5120
     rail_ma = 1450
 
-    c_raw = struct.pack("<3fBHH3x", press, hum, temp, leak, rail_mv, rail_ma)
+    c_raw = struct.pack("<3fBHHB2x", press, hum, temp, leak, rail_mv, rail_ma, 3)
     decoded = msg.decode(c_raw)
 
     assert math.isclose(decoded["pressure_hpa"], press, abs_tol=1e-2)
@@ -94,6 +94,8 @@ def test_env_telemetry_fidelity():
     assert decoded["leak_floor_probe_0"] == 0
     assert decoded["rail_voltage_mv"] == rail_mv
     assert decoded["rail_current_ma"] == rail_ma
+    assert decoded["vacuum_state"] == 3
+    assert msg.decode(c_raw[:17] + bytes(3))["vacuum_state"] == 0
 
 
 def test_power_telemetry_fidelity():

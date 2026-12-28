@@ -558,7 +558,87 @@ static void test_leak_during_bus_off(void) {
     assert(mock_bsp_is_emergency_brake_tripped());
 }
 
+/* Run Node 1 with its real 10 Hz sensor and CAN path, using the virtual clock. */
+static rov_env_telemetry_t sample_enclosure(unsigned ticks) {
+    for (unsigned i = 0; i < ticks; ++i) {
+        mock_bsp_advance_time_ms(100U);
+        node1_app_step();
+    }
+    uint8_t data[64], len;
+    rov_env_telemetry_t env = {0};
+    assert(mock_can_find_latest_tx(ROV_CAN_ID_ENV_TELEMETRY, data, &len));
+    assert(len == 20U);
+    assert(rov_can_unpack_env_telemetry(data, len, &env) == ROV_OK);
+    return env;
+}
+
+static void start_vacuum_test(void) {
+    setup();
+    node1_app_init();
+    mock_bsp_set_time_ms(UINT32_MAX - 5000U);
+    assert(sample_enclosure(1).vacuum_state == ROV_VAC_ATMOSPHERIC);
+    set_bme280_reading(850.0f, 35.0f, 24.0f);
+    assert(sample_enclosure(1).vacuum_state == ROV_VAC_PUMPING);
+    assert(sample_enclosure(149).vacuum_state == ROV_VAC_PUMPING);
+    assert(sample_enclosure(1).vacuum_state == ROV_VAC_TESTING);
+}
+
+static void test_enclosure_hold_and_microleak(void) {
+    setup();
+    node1_app_init();
+    assert(sample_enclosure(1).vacuum_state == ROV_VAC_ATMOSPHERIC);
+    set_bme280_reading(850.0f, 35.0f, 24.0f);
+    assert(sample_enclosure(141).vacuum_state == ROV_VAC_PUMPING);
+    set_bme280_reading(849.5f, 35.0f, 24.0f);
+    assert(sample_enclosure(10).vacuum_state == ROV_VAC_PUMPING);
+    assert(sample_enclosure(149).vacuum_state == ROV_VAC_PUMPING);
+    assert(sample_enclosure(1).vacuum_state == ROV_VAC_TESTING);
+
+    start_vacuum_test();
+    set_bme280_reading(850.2f, 35.0f, 24.0f); /* 120 Pa/min in the first window. */
+    assert(sample_enclosure(5999).vacuum_state == ROV_VAC_TESTING);
+    assert(sample_enclosure(1).vacuum_state == ROV_VAC_PASSED);
+    assert(!mock_bsp_is_emergency_brake_tripped());
+    set_bme280_reading(850.6f, 35.0f, 24.0f);
+    assert(sample_enclosure(100).vacuum_state == ROV_VAC_FAILED);
+
+    start_vacuum_test();
+    set_bme280_reading(850.4f, 35.0f, 24.0f); /* 40 Pa in 10 s = 240 Pa/min. */
+    assert(sample_enclosure(99).vacuum_state == ROV_VAC_TESTING);
+    rov_env_telemetry_t env = sample_enclosure(1);
+    assert(env.vacuum_state == ROV_VAC_FAILED);
+    assert(env.leak_flags == 0);
+    assert(!mock_bsp_is_emergency_brake_tripped());
+
+    start_vacuum_test();
+    mock_bsp_i2c_set_fault(ROV_TIMEOUT);
+    assert(sample_enclosure(1).vacuum_state == ROV_VAC_FAILED);
+    mock_bsp_i2c_set_fault(ROV_OK);
+    assert(sample_enclosure(1).vacuum_state == ROV_VAC_FAILED);
+
+    start_vacuum_test();
+    mock_bsp_advance_time_ms(600000U);
+    assert(sample_enclosure(1).vacuum_state == ROV_VAC_FAILED);
+}
+
+static void test_rapid_humidity_rise_window(void) {
+    for (unsigned elapsed = 600U; elapsed <= 601U; elapsed++) {
+        setup();
+        node1_app_init();
+        mock_bsp_set_time_ms(UINT32_MAX - 1000U);
+        sample_enclosure(1);
+        set_bme280_reading(1013.25f, 42.0f, 24.0f);
+        sample_enclosure(elapsed - 1U);
+        set_bme280_reading(1013.25f, 52.0f, 24.0f);
+        rov_env_telemetry_t env = sample_enclosure(1);
+        assert((env.leak_flags == 1U) == (elapsed == 600U));
+        assert(mock_bsp_is_emergency_brake_tripped() == (elapsed == 600U));
+    }
+}
+
 int main(void) {
+    test_enclosure_hold_and_microleak();
+    test_rapid_humidity_rise_window();
     test_leak_during_bus_off();
     printf("Running Node 1 (Pi Shield) SIL Unit Tests...\n");
 

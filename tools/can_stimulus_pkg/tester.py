@@ -354,8 +354,10 @@ class VehicleStimulusTester:
                     False,
                     f"0x210 frame {index} reports leak_flags=0x{record.leak_flags:02X}; a nominal "
                     "enclosure must be dry. A set flag means the shield should already have "
-                    "broadcast an emergency break (node1 app.c:220-222).",
+                    "broadcast an emergency break.",
                 )
+            if record.enclosure_status != "OK":
+                return CheckResult(name, False, f"0x210 frame {index}: {record.enclosure_status}")
         last = records[-1]
         return CheckResult(
             name,
@@ -363,7 +365,7 @@ class VehicleStimulusTester:
             f"{len(records)} frame(s) decoded in {duration_s:.1f} s: "
             f"pressure={last.pressure_hpa:.2f} hPa humidity={last.humidity_pct:.1f} % "
             f"temperature={last.temperature_c:.1f} C leak_flags=0x{last.leak_flags:02X} "
-            f"rail={last.rail_voltage_mv} mV @ {last.rail_current_ma} mA",
+            f"rail={last.rail_voltage_mv} mV @ {last.rail_current_ma} mA vacuum={last.vacuum_label}",
         )
 
     # -- node 2: control board --------------------------------------------

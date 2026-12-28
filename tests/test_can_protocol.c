@@ -127,7 +127,8 @@ void test_env_telemetry_pack_unpack(void) {
                                     .humidity_pct = 45.5f,
                                     .temperature_c = 22.1f,
                                     .leak_flags = 5,
-                                    .reserved = {0xFF, 0xFF, 0xFF},
+                                    .vacuum_state = ROV_VAC_TESTING,
+                                    .reserved = {0xFF, 0xFF},
                                     .rail_voltage_mv = 5210u,
                                     .rail_current_ma = 1350u};
 
@@ -137,7 +138,7 @@ void test_env_telemetry_pack_unpack(void) {
     assert(status == ROV_OK);
     assert(len == sizeof(rov_env_telemetry_t));
     assert(len == 20);
-    const uint8_t expected[] = {5, 0x5A, 0x14, 0x46, 0x05, 0, 0, 0};
+    const uint8_t expected[] = {5, 0x5A, 0x14, 0x46, 0x05, 2, 0, 0};
     assert(memcmp(&buffer[12], expected, sizeof(expected)) == 0);
 
     rov_env_telemetry_t decoded;
@@ -147,6 +148,7 @@ void test_env_telemetry_pack_unpack(void) {
     assert(decoded.humidity_pct == original.humidity_pct);
     assert(decoded.temperature_c == original.temperature_c);
     assert(decoded.leak_flags == original.leak_flags);
+    assert(decoded.vacuum_state == original.vacuum_state);
     assert(decoded.rail_voltage_mv == original.rail_voltage_mv);
     assert(decoded.rail_current_ma == original.rail_current_ma);
     (void)status;

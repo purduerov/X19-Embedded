@@ -28,6 +28,41 @@ its scalar depth field has no presence or validity bit. This also pauses
 the angular velocity in that message. A separate IMU topic continues when
 the companion schema supplies it. Consumers must detect stale samples.
 
+## Enclosure pre-dive check
+
+Start Node 1 with the enclosure at ambient pressure. The first valid BME280
+sample establishes the reference. A drop greater than 100 hPa starts the
+check. The intended pump target in [issue 90](https://github.com/purduerov/X19-Embedded/issues/90)
+is about 170 hPa below ambient. Firmware checks the rate once per second
+and requires 15 consecutive readings below 10 Pa/s in magnitude. It then
+requires 60 consecutive ten-second windows with a rise of at most 170 Pa/min.
+A higher rate, lost vacuum, leak flag, failed sensor read or missed sampling
+interval during the hold fails the check. The assessment continues after
+a pass. Start a new assessment at ambient by restarting Node 1.
+
+CAN `0x210` keeps its 20-byte layout. Byte 17 carries the state.
+
+| Value | Meaning |
+|---|---|
+| 0 | Atmospheric or legacy sender |
+| 1 | Pumping or stabilizing |
+| 2 | Testing |
+| 3 | Passed |
+| 4 | Failed for this run |
+| 5 | No valid initial pressure measurement |
+
+A slow leak can fail the pre-dive check without triggering an emergency.
+The existing emergency path still handles a 15 hPa rebound from minimum
+pressure, at least 80% relative humidity and wet floor probes. A humidity
+rise of more than 15 percentage points within a continuous minute also sets
+the environmental leak bit. Node 1 keeps the cause of a latched emergency in
+telemetry even when a probe dries. A zero pressure reading means unavailable.
+
+The host tests run the register-level sensor model and advance virtual time.
+They do not establish enclosure integrity or actual BME280 noise under pump
+and temperature changes. Verify both a known hold and an induced leak
+before relying on the measured rates.
+
 ## 1. Overview
 
 SIL runs the node applications, CAN FD serialization and simulated companion links on a host. Physical peripheral timing and wiring require separate checks.

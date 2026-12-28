@@ -2551,6 +2551,15 @@ class TestStimulusVehicleCheckFailures(unittest.TestCase):
         self.assertFalse(result.passed)
         self.assertIn("non-finite humidity_pct", result.detail)
 
+    def test_node1_env_displays_hold_state_and_refuses_a_failed_or_unknown_hold(self):
+        for code, label in ((0, "Idle"), (1, "Pumping"), (2, "Testing"), (3, "Passed"),
+                            (4, "failed"), (5, "unavailable"), (255, "Unknown")):
+            payload = env_payload()[:17] + bytes([code, 0, 0])
+            with self.subTest(code=code):
+                result = self._telemetry_tester(CAN_ID_ENV_TELEMETRY, payload).monitor_node1_env(duration_s=0.05)
+                self.assertEqual(result.passed, code <= 3, result.detail)
+                self.assertIn(label, result.detail)
+
     def test_node1_env_fails_when_a_leak_is_flagged(self):
         payload = env_payload(leak_flags=0x06)
         result = self._telemetry_tester(CAN_ID_ENV_TELEMETRY, payload).monitor_node1_env(duration_s=0.05)
@@ -3175,7 +3184,7 @@ SIL_ENV_TEMPERATURE_TOL_C = 0.02
 # (shared/include/rov_safety.h:18) at node1 app.c:192-194, and both floor probes
 # read dry (tests/mocks/mock_bsp.c:33-34 via node1 app.c:204).
 SIL_ENV_LEAK_FLAGS = 0
-SIL_ENV_PAYLOAD_LEN = 20  # packed rov_env_telemetry_t (17 B fields + 3 B CAN FD DLC=20 padding)
+SIL_ENV_PAYLOAD_LEN = 20  # CAN FD length of 0x210
 
 # Node 3 (0x300) IS plant driven: the engine enables the plant
 # (tests/sil_bridge_server.c:218) and every 10 ms tick the plant overwrites the

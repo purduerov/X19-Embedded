@@ -156,14 +156,15 @@ rov_status_t rov_can_pack_env_telemetry(const rov_env_telemetry_t *env, uint8_t 
         return ROV_ERR_INVALID_ARG;
     if (max_len < sizeof(rov_env_telemetry_t))
         return ROV_ERR_INVALID_ARG;
-    /* Keep the established DBC and Python <fffBHH3x offsets. */
+    /* Keep the original pressure, leak and rail offsets. */
     memcpy(buffer, env, 12U);
     buffer[12] = env->leak_flags;
     buffer[13] = (uint8_t)env->rail_voltage_mv;
     buffer[14] = (uint8_t)(env->rail_voltage_mv >> 8U);
     buffer[15] = (uint8_t)env->rail_current_ma;
     buffer[16] = (uint8_t)(env->rail_current_ma >> 8U);
-    memset(buffer + 17, 0, 3U);
+    buffer[17] = env->vacuum_state;
+    memset(buffer + 18, 0, 2U);
     *packed_len = sizeof(rov_env_telemetry_t);
     return ROV_OK;
 }
@@ -177,6 +178,7 @@ rov_status_t rov_can_unpack_env_telemetry(const uint8_t *buffer, size_t len, rov
     env->leak_flags = buffer[12];
     env->rail_voltage_mv = (uint16_t)(buffer[13] | ((uint16_t)buffer[14] << 8U));
     env->rail_current_ma = (uint16_t)(buffer[15] | ((uint16_t)buffer[16] << 8U));
+    env->vacuum_state = buffer[17];
     memset(env->reserved, 0, sizeof(env->reserved));
     return ROV_OK;
 }

@@ -2,7 +2,7 @@
  * @file app.c
  * @brief Node 1 (Pi Shield) Application Layer Logic.
  *
- * Handles BME280 sealed enclosure vacuum/humidity leak testing, INA226 5V monitor,
+ * Handles BME280 sealed enclosure vacuum/humidity leak testing, INA237 5V monitor,
  * GPIO floor leak traces, 9-clock I2C recovery, 10 Hz Leak Telemetry CAN stream,
  * and immediate broadcast of Emergency Break (0x001) upon leak detection.
  * Pure application logic with zero vendor ST HAL calls.
@@ -22,11 +22,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 
-static rov_env_telemetry_t g_env_telemetry;
-
 static uint32_t g_last_telemetry_time = 0;
-static float g_baseline_pressure_hpa = 0.0f;
-static bool g_bme280_valid = false;
 static bool g_can_ready = false;
 static can_recovery_t g_can_recovery;
 
@@ -108,8 +104,7 @@ static void node1_trigger_emergency(uint8_t leak_bits) {
 /**
  * @brief Immediate physical floor-leak interrupt entry point.
  *
- * The STM32 BSP/EXTI layer calls this function when PA4 or PA5 generates
- * the configured leak-detection edge.
+ * The BSP calls this on a configured leak-detection edge.
  *
  * No debounce delay is intentionally used here. A detected water event
  * must immediately trigger the emergency path.
@@ -185,17 +180,8 @@ void node1_app_init(void) {
 
     env_service_init();
     power_service_init();
-    g_bme280_valid = false;
-
-    g_last_telemetry_time = 0;
-    g_baseline_pressure_hpa = 0.0f;
-
-    g_env_telemetry.pressure_hpa = 1013.25f;
-    g_env_telemetry.humidity_pct = 30.0f;
-    g_env_telemetry.temperature_c = 25.0f;
-    g_env_telemetry.leak_flags = 0;
-    g_env_telemetry.rail_voltage_mv = 0;
-    g_env_telemetry.rail_current_ma = 0;
+    env_enclosure_reset();
+    g_last_telemetry_time = 0U;
 }
 
 void node1_app_step(void) {
@@ -216,76 +202,21 @@ void node1_app_step(void) {
 
     /* Sample sensors and evaluate leak state at 10 Hz */
     if (current_time - g_last_telemetry_time >= (1000 / ROV_ENV_TELEMETRY_FREQ_HZ)) {
-        float temp_c = 0.0f;
-        float press_hpa = 0.0f;
-        float hum_pct = 0.0f;
-        float rail_v = 0.0f;
-        float rail_i = 0.0f;
-
         g_last_telemetry_time = current_time;
+        rov_env_telemetry_t env = {0};
+        if (env_read_all(&env.temperature_c, &env.pressure_hpa, &env.humidity_pct) != ROV_OK)
+            env.pressure_hpa = 0.0f;
+        /* Backup polling also covers a missed EXTI. Preserve a momentary
+         * wet probe when deciding whether the pre-dive test can pass. */
+        env.leak_flags = node1_get_floor_leak_bits() | g_pending_leak_bits;
+        env_enclosure_update(current_time, &env);
+        if (env.leak_flags != 0U && !g_emergency_latched && !g_pending_leak_bits)
+            node1_trigger_emergency(env.leak_flags);
 
-        g_bme280_valid = (env_read_all(&temp_c, &press_hpa, &hum_pct) == ROV_OK) && isfinite(press_hpa) &&
-                         isfinite(hum_pct) && isfinite(temp_c);
-        bool rail_valid = (power_read_rail(&rail_v, &rail_i) == ROV_OK) && isfinite(rail_v) && isfinite(rail_i);
-
-        /* Track the lowest valid pressure so a vacuum applied after startup is detectable. */
-        if (g_bme280_valid && press_hpa > 0.0f &&
-            (g_baseline_pressure_hpa <= 0.0f || press_hpa < g_baseline_pressure_hpa)) {
-            g_baseline_pressure_hpa = press_hpa;
-        }
-
-        uint8_t leak_bits = 0;
-
-        /*
-         * Check BME280 humidity threshold (> 80%).
-         *
-         * Environmental leak detection uses bit 0.
-         */
-        if (g_bme280_valid && hum_pct >= ROV_LEAK_HUMIDITY_MAX_PCT) {
-            leak_bits |= 0x01;
-        }
-
-        /*
-         * Check vacuum decay.
-         *
-         * If the enclosure was pulled to vacuum and pressure rises by
-         * more than the configured threshold, report an environmental
-         * leak using bit 0.
-         */
-        if (g_bme280_valid && g_baseline_pressure_hpa > 0.0f &&
-            (press_hpa - g_baseline_pressure_hpa) >= ROV_LEAK_PRESSURE_DROP_THRESHOLD_HPA) {
-            leak_bits |= 0x01;
-        }
-
-        /*
-         * Redundant polling backup for physical floor leak probes.
-         *
-         * The EXTI interrupt is the primary fast path. This 10 Hz read
-         * ensures a physical leak is still detected if an interrupt is
-         * missed or disabled.
-         */
-        leak_bits |= node1_get_floor_leak_bits();
-
-        g_env_telemetry.pressure_hpa = g_bme280_valid ? press_hpa : 0.0f;
-
-        g_env_telemetry.humidity_pct = g_bme280_valid ? hum_pct : 0.0f;
-
-        g_env_telemetry.temperature_c = g_bme280_valid ? temp_c : 0.0f;
-
-        g_env_telemetry.leak_flags = leak_bits;
-
-        g_env_telemetry.rail_voltage_mv = rail_valid ? node1_saturate_u16(rail_v * 1000.0f) : 0u;
-
-        g_env_telemetry.rail_current_ma = rail_valid ? node1_saturate_u16(rail_i * 1000.0f) : 0u;
-
-        /*
-         * Trigger the emergency response for any detected leak.
-         *
-         * g_emergency_latched prevents the 10 Hz loop from repeatedly
-         * flooding CAN ID 0x001 after the initial emergency frame.
-         */
-        if (leak_bits != 0u && !g_emergency_latched && !g_pending_leak_bits) {
-            node1_trigger_emergency(leak_bits);
+        float rail_v, rail_i;
+        if (power_read_rail(&rail_v, &rail_i) == ROV_OK && isfinite(rail_v) && isfinite(rail_i)) {
+            env.rail_voltage_mv = node1_saturate_u16(rail_v * 1000.0f);
+            env.rail_current_ma = node1_saturate_u16(rail_i * 1000.0f);
         }
 
         /*
@@ -295,7 +226,7 @@ void node1_app_step(void) {
         size_t packed_len = 0;
 
         if (!g_can_recovery.offline &&
-            rov_can_pack_env_telemetry(&g_env_telemetry, tx_buf, sizeof(tx_buf), &packed_len) == ROV_OK) {
+            rov_can_pack_env_telemetry(&env, tx_buf, sizeof(tx_buf), &packed_len) == ROV_OK) {
 
             can_send(ROV_CAN_ID_ENV_TELEMETRY, tx_buf, (uint8_t)packed_len);
         }

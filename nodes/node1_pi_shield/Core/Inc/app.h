@@ -35,8 +35,7 @@ void node1_app_step(void);
  * Called by the hardware EXTI/BSP layer when either physical floor leak
  * probe detects water.
  *
- * This function immediately trips the local emergency brake and
- * broadcasts the signed Emergency Break frame on CAN ID 0x001.
+ * Trip the local brake and save the cause. The main loop owns CAN TX.
  */
 void node1_leak_irq_handler(void);
 
