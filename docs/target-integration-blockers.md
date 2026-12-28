@@ -40,9 +40,12 @@ The F446 has classic CAN only. It cannot carry the vehicle CAN FD payloads.
 Node 2 selects `CAN_RX_CONTROL_BOARD` at startup. Both FDCAN builds
 reserve four dual-ID filters for stop and fault (`0x001`, `0x005`),
 time sync (`0x010`, `0x011`), controls (`0x100`, `0x110`), and
-the reserved boot protocol (`0x700`, `0x701`). Receiving boot IDs
-does not implement the bootloader. G474 diagnostics still use
-`CAN_RX_ALL_STANDARD`. On a bench, verify rejection of extended and
+the reserved boot protocol (`0x700`, `0x701`). The receiver checks
+FIFO 1 (stop and fault only) before FIFO 0 (ordinary traffic). This
+isolates stops from a full command queue. FIFO 1 can itself fill with
+three safety-ID frames. Node 3 only accepts stop and fault IDs.
+Receiving boot IDs does not implement the bootloader. G474 diagnostics
+still use `CAN_RX_ALL_STANDARD`. On a bench, verify rejection of extended and
 unrelated standard frames under load and check 100 Hz navigation output
 with synchronized timestamps. SIL tests the identifier table and queues.
 

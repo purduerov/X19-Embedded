@@ -13,20 +13,24 @@ extern FDCAN_HandleTypeDef hfdcan1;
 static can_rx_mode_t active_rx_mode;
 
 bool can_init(can_rx_mode_t mode) {
-    if (mode != CAN_RX_ALL_STANDARD && mode != CAN_RX_CONTROL_BOARD)
+    if (mode != CAN_RX_ALL_STANDARD && mode != CAN_RX_CONTROL_BOARD && mode != CAN_RX_SAFETY_ONLY)
         return false;
     if (hfdcan1.State == HAL_FDCAN_STATE_BUSY)
         return mode == active_rx_mode;
 
     uint32_t unmatched = FDCAN_ACCEPT_IN_RX_FIFO0;
-    if (mode == CAN_RX_CONTROL_BOARD) {
+    if (mode != CAN_RX_ALL_STANDARD) {
         if (hfdcan1.Init.StdFiltersNbr != ROV_CONTROL_FILTER_COUNT || hfdcan1.Init.ExtFiltersNbr != 0U)
             return false;
         unmatched = FDCAN_REJECT;
-        FDCAN_FilterTypeDef filter = {
-            .IdType = FDCAN_STANDARD_ID, .FilterType = FDCAN_FILTER_DUAL, .FilterConfig = FDCAN_FILTER_TO_RXFIFO0};
+        FDCAN_FilterTypeDef filter = {.IdType = FDCAN_STANDARD_ID, .FilterType = FDCAN_FILTER_DUAL};
         for (unsigned i = 0; i < ROV_CONTROL_FILTER_COUNT; ++i) {
             filter.FilterIndex = i;
+            /* Keep the safety pair out of the command queue, even under load. */
+            if (i == ROV_SAFETY_FILTER_INDEX)
+                filter.FilterConfig = FDCAN_FILTER_TO_RXFIFO1;
+            else
+                filter.FilterConfig = mode == CAN_RX_CONTROL_BOARD ? FDCAN_FILTER_TO_RXFIFO0 : FDCAN_FILTER_DISABLE;
             filter.FilterID1 = rov_control_filters[i][0];
             filter.FilterID2 = rov_control_filters[i][1];
             if (HAL_FDCAN_ConfigFilter(&hfdcan1, &filter) != HAL_OK)
@@ -93,12 +97,15 @@ bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
         return false;
     }
 
-    if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0) == 0) {
-        return false;
+    uint32_t fifo = FDCAN_RX_FIFO1;
+    if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, fifo) == 0U) {
+        fifo = FDCAN_RX_FIFO0;
+        if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, fifo) == 0U)
+            return false;
     }
 
     FDCAN_RxHeaderTypeDef rx_header;
-    if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &rx_header, data) != HAL_OK) {
+    if (HAL_FDCAN_GetRxMessage(&hfdcan1, fifo, &rx_header, data) != HAL_OK) {
         return false;
     }
 

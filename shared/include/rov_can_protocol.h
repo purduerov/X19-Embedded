@@ -34,6 +34,7 @@ extern "C" {
 
 /* Two exact standard IDs per FDCAN dual filter. Both Node 2 targets
  * and the simulated controller use this list before queueing a frame. */
+#define ROV_SAFETY_FILTER_INDEX  0U
 #define ROV_CONTROL_FILTER_COUNT 4U
 extern const uint16_t rov_control_filters[ROV_CONTROL_FILTER_COUNT][2];
 

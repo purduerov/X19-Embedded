@@ -397,7 +397,10 @@ static void test_received_stop(void) {
         mock_can_inject_rx(ids[i], frames[1 - i], 2);
         node3_app_step();
         assert(mock_bsp_is_power_brick_enabled(0));
-        mock_can_inject_rx(ids[i], frames[i], 2);
+        uint8_t nav[48] = {0};
+        for (unsigned frame = 0; frame < MOCK_CAN_QUEUE_SIZE; ++frame)
+            assert(!mock_can_inject_rx(ROV_CAN_ID_NAV_TELEMETRY, nav, sizeof(nav)));
+        assert(mock_can_inject_rx(ids[i], frames[i], 2));
         node3_app_step();
         assert(!mock_bsp_is_power_brick_enabled(0));
         assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 1);

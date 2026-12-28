@@ -546,7 +546,30 @@ static void test_control_board_acceptance_filters(void) {
     }
 }
 
+static void test_stop_has_space_even_when_the_command_fifo_is_full(void) {
+    const uint32_t ids[] = {ROV_CAN_ID_EMERGENCY_BREAK, ROV_CAN_ID_EFUSE_FAULT_ALERT};
+    const uint8_t stops[][2] = {{0xAA, 0x55}, {0xEF, 0x01}};
+    for (unsigned n = 0; n < 2; ++n) {
+        setup();
+        node2_app_init();
+        complete_esc_arming();
+        rov_thruster_cmd_t cmd = {.throttle = {600}};
+        uint8_t command[64];
+        size_t length;
+        assert(rov_can_pack_thruster_cmd(&cmd, command, sizeof(command), &length) == ROV_OK);
+        for (unsigned i = 0; i < MOCK_CAN_QUEUE_SIZE; ++i)
+            assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, command, (uint8_t)length));
+        assert(!mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, command, (uint8_t)length));
+        assert(mock_can_inject_rx(ids[n], stops[n], 2));
+        node2_app_step();
+        assert(mock_bsp_is_emergency_brake_tripped());
+        assert(mock_bsp_get_solenoid_mask() == 0U);
+        assert(mock_bsp_get_pwm_us(0U) == ROV_PWM_STOP_US);
+    }
+}
+
 int main(void) {
+    test_stop_has_space_even_when_the_command_fifo_is_full();
     test_control_board_acceptance_filters();
     printf("Running Node 2 (Control Board) SIL Unit Tests...\n");
     test_node2_boot_state();

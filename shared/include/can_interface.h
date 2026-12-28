@@ -18,7 +18,7 @@ extern "C" {
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef enum { CAN_RX_ALL_STANDARD, CAN_RX_CONTROL_BOARD } can_rx_mode_t;
+typedef enum { CAN_RX_ALL_STANDARD, CAN_RX_CONTROL_BOARD, CAN_RX_SAFETY_ONLY } can_rx_mode_t;
 
 /**
  * @brief Initialize the CAN hardware peripheral, filters, and bit timings.

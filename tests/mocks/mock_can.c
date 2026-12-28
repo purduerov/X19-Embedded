@@ -12,8 +12,12 @@
 typedef struct {
     mock_can_frame_t queue[MOCK_CAN_QUEUE_SIZE];
     uint8_t head;
-    uint8_t tail;
     uint8_t count;
+} mock_can_fifo_t;
+
+typedef struct {
+    mock_can_fifo_t normal;
+    mock_can_fifo_t safety;
     can_rx_mode_t rx_mode;
     bool is_bus_off;
     bool tx_fail;
@@ -60,23 +64,22 @@ rov_node_id_t mock_can_get_current_node(void) {
 
 static bool enqueue_node_frame(uint8_t node_idx, const mock_can_frame_t *frame) {
     mock_node_bus_state_t *st = &g_nodes[node_idx];
-    if (st->rx_mode == CAN_RX_CONTROL_BOARD) {
-        bool accepted = false;
-        for (unsigned i = 0U; i < ROV_CONTROL_FILTER_COUNT; ++i) {
-            if (frame->id == rov_control_filters[i][0] || frame->id == rov_control_filters[i][1]) {
-                accepted = true;
-                break;
-            }
-        }
-        if (!accepted)
+    mock_can_fifo_t *fifo = &st->normal;
+    if (st->rx_mode != CAN_RX_ALL_STANDARD) {
+        unsigned i = 0;
+        while (i < ROV_CONTROL_FILTER_COUNT && frame->id != rov_control_filters[i][0] &&
+               frame->id != rov_control_filters[i][1])
+            ++i;
+        if (i == ROV_SAFETY_FILTER_INDEX)
+            fifo = &st->safety;
+        else if (i == ROV_CONTROL_FILTER_COUNT || st->rx_mode == CAN_RX_SAFETY_ONLY)
             return false;
     }
-    if (st->count >= MOCK_CAN_QUEUE_SIZE) {
-        return false; /* FIFO full */
-    }
-    st->queue[st->tail] = *frame;
-    st->tail = (st->tail + 1) % MOCK_CAN_QUEUE_SIZE;
-    st->count++;
+    /* The FDCAN safety FIFO has three slots. Keep the existing SIL depth for normal traffic. */
+    if (fifo->count >= (fifo == &st->safety ? 3U : MOCK_CAN_QUEUE_SIZE))
+        return false;
+    fifo->queue[(fifo->head + fifo->count) % MOCK_CAN_QUEUE_SIZE] = *frame;
+    ++fifo->count;
     return true;
 }
 
@@ -225,11 +228,12 @@ bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
     uint8_t cur_idx = node_to_index(g_current_node);
     mock_node_bus_state_t *st = &g_nodes[cur_idx];
     /* A bus-off controller cannot receive frames until it recovers. */
-    if (st->is_bus_off || st->count == 0) {
+    mock_can_fifo_t *fifo = st->safety.count ? &st->safety : &st->normal;
+    if (st->is_bus_off || fifo->count == 0) {
         return false;
     }
 
-    mock_can_frame_t *frame = &st->queue[st->head];
+    mock_can_frame_t *frame = &fifo->queue[fifo->head];
     if (id)
         *id = frame->id;
     if (len)
@@ -238,8 +242,8 @@ bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
         memcpy(data, frame->data, frame->len);
     }
 
-    st->head = (st->head + 1) % MOCK_CAN_QUEUE_SIZE;
-    st->count--;
+    fifo->head = (fifo->head + 1) % MOCK_CAN_QUEUE_SIZE;
+    fifo->count--;
     return true;
 }
 

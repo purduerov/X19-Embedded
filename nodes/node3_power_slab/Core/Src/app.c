@@ -80,7 +80,7 @@ void node3_app_init(void) {
      */
     power_sequence_init();
 
-    g_can_ready = can_init(CAN_RX_ALL_STANDARD);
+    g_can_ready = can_init(CAN_RX_SAFETY_ONLY);
 
     g_bricks_ready = init_converters();
 

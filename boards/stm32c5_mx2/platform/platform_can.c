@@ -57,11 +57,11 @@ bool can_init(can_rx_mode_t mode) {
         policy.acceptance_remote_ext != HAL_FDCAN_REMOTE_REJECT)
         return false;
 
-    hal_fdcan_filter_t filter = {.id_type = HAL_FDCAN_ID_STANDARD,
-                                 .filter_type = HAL_FDCAN_FILTER_TYPE_DUAL,
-                                 .filter_config = HAL_FDCAN_FILTER_TO_RX_FIFO_0};
+    hal_fdcan_filter_t filter = {.id_type = HAL_FDCAN_ID_STANDARD, .filter_type = HAL_FDCAN_FILTER_TYPE_DUAL};
     for (unsigned i = 0; i < ROV_CONTROL_FILTER_COUNT; ++i) {
         filter.filter_index = i;
+        filter.filter_config =
+            i == ROV_SAFETY_FILTER_INDEX ? HAL_FDCAN_FILTER_TO_RX_FIFO_1 : HAL_FDCAN_FILTER_TO_RX_FIFO_0;
         filter.filter_id1 = rov_control_filters[i][0];
         filter.filter_id2 = rov_control_filters[i][1];
         if (HAL_FDCAN_SetFilter(bus, &filter) != HAL_OK)
@@ -126,13 +126,17 @@ bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
     }
 
     uint32_t fill_level = 0U;
-    HAL_FDCAN_GetRxFifoFillLevel(g_hfdcan1, HAL_FDCAN_RX_FIFO_0, &fill_level);
+    hal_fdcan_rx_location_t fifo = HAL_FDCAN_RX_FIFO_1;
+    HAL_FDCAN_GetRxFifoFillLevel(g_hfdcan1, fifo, &fill_level);
     if (fill_level == 0U) {
-        return false;
+        fifo = HAL_FDCAN_RX_FIFO_0;
+        HAL_FDCAN_GetRxFifoFillLevel(g_hfdcan1, fifo, &fill_level);
+        if (fill_level == 0U)
+            return false;
     }
 
     hal_fdcan_rx_header_t rx_header;
-    if (HAL_FDCAN_GetReceivedMessage(g_hfdcan1, HAL_FDCAN_RX_FIFO_0, &rx_header, data) != HAL_OK) {
+    if (HAL_FDCAN_GetReceivedMessage(g_hfdcan1, fifo, &rx_header, data) != HAL_OK) {
         return false;
     }
 

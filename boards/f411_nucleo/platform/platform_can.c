@@ -5,10 +5,11 @@
 
 #include "can.h"
 #include "can_interface.h"
+#include "rov_can_protocol.h"
 #include <string.h>
 
 bool can_init(can_rx_mode_t mode) {
-    if (mode != CAN_RX_ALL_STANDARD || hcan1.Instance != CAN1) {
+    if ((mode != CAN_RX_ALL_STANDARD && mode != CAN_RX_SAFETY_ONLY) || hcan1.Instance != CAN1) {
         /* Classic CAN cannot carry the Node 2 CAN FD commands. */
         return false;
     }
@@ -20,12 +21,16 @@ bool can_init(can_rx_mode_t mode) {
 
     CAN_FilterTypeDef filter = {0};
     filter.FilterBank = 0;
-    filter.FilterMode = CAN_FILTERMODE_IDMASK;
     filter.FilterScale = CAN_FILTERSCALE_32BIT;
-    filter.FilterIdHigh = 0x0000;
-    filter.FilterIdLow = 0x0000;
-    filter.FilterMaskIdHigh = 0x0000;
-    filter.FilterMaskIdLow = 0x0000;
+    if (mode == CAN_RX_SAFETY_ONLY) {
+        /* In list mode each 32-bit word holds an identifier. STID starts at bit 21. */
+        filter.FilterMode = CAN_FILTERMODE_IDLIST;
+        filter.FilterIdHigh = ROV_CAN_ID_EMERGENCY_BREAK << 5U;
+        filter.FilterMaskIdHigh = ROV_CAN_ID_EFUSE_FAULT_ALERT << 5U;
+    } else {
+        filter.FilterMode = CAN_FILTERMODE_IDMASK;
+        filter.FilterMaskIdLow = CAN_ID_EXT | CAN_RTR_REMOTE;
+    }
     filter.FilterFIFOAssignment = CAN_RX_FIFO0;
     filter.FilterActivation = ENABLE;
     filter.SlaveStartFilterBank = 14;
