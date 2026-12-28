@@ -14,6 +14,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "../../platform_systick.h"
+
 typedef struct {
     hal_gpio_t port;
     uint32_t pin;
@@ -69,7 +71,7 @@ uint32_t time_get_ms(void) {
 }
 
 uint64_t time_get_us(void) {
-    return (uint64_t)HAL_GetTick() * 1000ULL;
+    return platform_systick_us();
 }
 
 void delay_ms(uint32_t ms) {

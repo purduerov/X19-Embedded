@@ -34,6 +34,8 @@ extern TIM_HandleTypeDef htim8;
 extern I2C_HandleTypeDef hi2c1;
 #endif
 
+#include "../../../../boards/platform_systick.h"
+
 /* Cached PWM duty cycles for reading back */
 static uint16_t g_pwm_duty_us[8] = {1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500};
 static uint16_t g_solenoid_state_mask = 0;
@@ -68,7 +70,7 @@ void bsp_init(void) {
 }
 
 uint32_t time_get_ms(void) {
-#if defined(HAL_GetTick) || defined(STM32C5) || defined(STM32G4)
+#if defined(HAL_GetTick) || defined(STM32C5) || defined(STM32G4) || defined(USE_HAL_DRIVER)
     return HAL_GetTick();
 #else
     return 0;
@@ -76,11 +78,11 @@ uint32_t time_get_ms(void) {
 }
 
 uint64_t time_get_us(void) {
-    return (uint64_t)time_get_ms() * 1000ULL;
+    return platform_systick_us();
 }
 
 void delay_ms(uint32_t ms) {
-#if defined(HAL_Delay) || defined(STM32C5) || defined(STM32G4)
+#if defined(HAL_Delay) || defined(STM32C5) || defined(STM32G4) || defined(USE_HAL_DRIVER)
     HAL_Delay(ms);
 #else
     (void)ms;

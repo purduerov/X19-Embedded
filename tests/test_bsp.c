@@ -10,6 +10,35 @@
 #include <assert.h>
 #include <stdio.h>
 
+static struct {
+    uint32_t VAL, LOAD;
+} systick;
+static struct {
+    uint32_t ICSR;
+} scb;
+
+#define SysTick                (&systick)
+#define SCB                    (&scb)
+#define SCB_ICSR_PENDSTSET_Msk (1U << 26)
+#include "../boards/platform_systick.h"
+
+static void test_pending_systick(void) {
+    mock_bsp_set_time_ms(1U);
+    systick.LOAD = 169999U;
+    systick.VAL = 1U;
+    assert(platform_systick_us() == 1999U);
+    scb.ICSR = SCB_ICSR_PENDSTSET_Msk;
+    systick.VAL = 0U;
+    assert(platform_systick_us() == 2000U);
+    systick.VAL = systick.LOAD;
+    assert(platform_systick_us() == 2000U);
+    mock_bsp_advance_time_ms(1U);
+    scb.ICSR = 0U;
+    assert(platform_systick_us() == 2000U);
+    systick.VAL = 84999U;
+    assert(platform_systick_us() == 2500U);
+}
+
 static void setup(void) {
     mock_bsp_reset();
 }
@@ -52,6 +81,7 @@ void test_bsp_pwm_channel_mapping(void) {
 }
 
 int main(void) {
+    test_pending_systick();
     test_bsp_pwm_clamping();
     test_bsp_pwm_channel_mapping();
 

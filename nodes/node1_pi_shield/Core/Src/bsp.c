@@ -26,6 +26,8 @@
 #include "main.h"
 #endif
 
+#include "../../../../boards/platform_systick.h"
+
 static volatile bool g_emergency_brake_latched = false;
 
 void bsp_init(void) {
@@ -37,7 +39,7 @@ void bsp_init(void) {
 }
 
 uint32_t time_get_ms(void) {
-#if defined(HAL_GetTick) || defined(STM32C5) || defined(STM32G4)
+#if defined(HAL_GetTick) || defined(STM32C5) || defined(STM32G4) || defined(USE_HAL_DRIVER)
     return HAL_GetTick();
 #else
     return 0;
@@ -45,15 +47,11 @@ uint32_t time_get_ms(void) {
 }
 
 uint64_t time_get_us(void) {
-    /*
-     * For microsecond resolution, read DWT->CYCCNT or a high-resolution timer.
-     * Fallback to millisecond scaling when cycle counter is not configured.
-     */
-    return (uint64_t)time_get_ms() * 1000ULL;
+    return platform_systick_us();
 }
 
 void delay_ms(uint32_t ms) {
-#if defined(HAL_Delay) || defined(STM32C5) || defined(STM32G4)
+#if defined(HAL_Delay) || defined(STM32C5) || defined(STM32G4) || defined(USE_HAL_DRIVER)
     HAL_Delay(ms);
 #else
     (void)ms;

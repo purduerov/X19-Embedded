@@ -24,12 +24,14 @@
 #include "main.h"
 #endif
 
+#include "../../../../boards/platform_systick.h"
+
 void bsp_init(void) {
     /* Peripheral init is performed in main.c by STM32CubeMX generated code */
 }
 
 uint32_t time_get_ms(void) {
-#if defined(HAL_GetTick) || defined(STM32C5) || defined(STM32G4)
+#if defined(HAL_GetTick) || defined(STM32C5) || defined(STM32G4) || defined(USE_HAL_DRIVER)
     return HAL_GetTick();
 #else
     return 0;
@@ -37,11 +39,11 @@ uint32_t time_get_ms(void) {
 }
 
 uint64_t time_get_us(void) {
-    return (uint64_t)time_get_ms() * 1000ULL;
+    return platform_systick_us();
 }
 
 void delay_ms(uint32_t ms) {
-#if defined(HAL_Delay) || defined(STM32C5) || defined(STM32G4)
+#if defined(HAL_Delay) || defined(STM32C5) || defined(STM32G4) || defined(USE_HAL_DRIVER)
     HAL_Delay(ms);
 #else
     (void)ms;
