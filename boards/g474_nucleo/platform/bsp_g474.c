@@ -5,6 +5,7 @@
 
 #include "bsp.h"
 #include "main.h"
+#include "rov_parameters.h"
 #include <stdio.h>
 
 extern TIM_HandleTypeDef htim1;
@@ -12,6 +13,7 @@ extern TIM_HandleTypeDef htim8;
 
 UART_HandleTypeDef hlpuart1;
 static volatile bool g_emergency_tripped;
+static bool g_pwm_ready;
 
 void bsp_init(void) {
     /* Disable stdout buffering so printf flushes immediately to UART */
@@ -57,19 +59,22 @@ void bsp_init(void) {
         TIM_CHANNEL_4,
     };
 
-    for (uint8_t i = 0; i < 4; i++) {
-        __HAL_TIM_SET_COMPARE(&htim1, tim_channels[i], 1500U);
-        __HAL_TIM_SET_COMPARE(&htim8, tim_channels[i], 1500U);
-
-        HAL_TIM_PWM_Start(&htim1, tim_channels[i]);
-        HAL_TIM_PWM_Start(&htim8, tim_channels[i]);
+    for (uint8_t i = 0; i < ROV_NUM_THRUSTERS; i++) {
+        bsp_pwm_set_us(i, ROV_PWM_STOP_US);
     }
 
-    __HAL_TIM_MOE_ENABLE(&htim1);
-    __HAL_TIM_MOE_ENABLE(&htim8);
-
-    for (uint8_t i = 0; i < 8; i++) {
-        bsp_pwm_set_us(i, 1500U);
+    /* HAL_TIM_PWM_Start enables MOE per channel. A later failure must turn
+     * both timers off even when other channels have already started. */
+    g_pwm_ready = true;
+    for (uint8_t i = 0; i < 4; i++) {
+        if (HAL_TIM_PWM_Start(&htim1, tim_channels[i]) != HAL_OK ||
+            HAL_TIM_PWM_Start(&htim8, tim_channels[i]) != HAL_OK) {
+            __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim1);
+            __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim8);
+            g_pwm_ready = false;
+            bsp_emergency_brake_trip();
+            break;
+        }
     }
 
     bsp_watchdog_init(2000U);
@@ -97,8 +102,8 @@ uint16_t bsp_solenoid_get(void) {
 
 void bsp_emergency_brake_trip(void) {
     g_emergency_tripped = true;
-    for (uint8_t ch = 0; ch < 8; ch++) {
-        bsp_pwm_set_us(ch, 1500U);
+    for (uint8_t ch = 0; ch < ROV_NUM_THRUSTERS; ch++) {
+        bsp_pwm_set_us(ch, ROV_PWM_STOP_US);
     }
     bsp_solenoid_set(0);
 }
@@ -108,6 +113,9 @@ bool bsp_is_emergency_brake_tripped(void) {
 }
 
 bool bsp_emergency_brake_reset(void) {
+    if (!g_pwm_ready) {
+        return false;
+    }
     g_emergency_tripped = false;
     return true;
 }

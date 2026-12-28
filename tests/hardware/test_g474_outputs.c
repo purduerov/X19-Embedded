@@ -39,6 +39,7 @@ int main(void) {
     CHECK(__io_putchar('X') == 'X' && s_byte == 'X', "UART must transmit the requested byte");
     s_tx_failed = true;
     CHECK(__io_putchar('Y') == EOF, "Report UART transmission errors");
+    CHECK(fake_htim1.moe_enabled && fake_htim8.moe_enabled, "Both timers must be enabled after startup");
     CHECK(fake_htim1.pwm_started_mask == 0x0FU, "bsp_init must start all four TIM1 ESC outputs");
     CHECK(fake_htim8.pwm_started_mask == 0x0FU, "bsp_init must start all four TIM8 ESC outputs");
     for (uint8_t ch = 0; ch < 8U; ch++) {
@@ -68,6 +69,24 @@ int main(void) {
     }
     CHECK(bsp_emergency_brake_reset() && !bsp_is_emergency_brake_tripped(), "Explicit reset must clear the latch");
     CHECK(expected_compare(1U) == 1500U, "Reset must leave outputs neutral");
+
+    for (unsigned failed = 0; failed < 8; ++failed) {
+        fake_hal_reset();
+        TIM_HandleTypeDef *timer = (failed % 2 == 0) ? &htim1 : &htim8;
+        timer->pwm_fail_mask = 1U << (failed / 2);
+        bsp_init();
+        CHECK(bsp_is_emergency_brake_tripped(), "Any PWM startup failure must latch the brake");
+        CHECK(!fake_htim1.moe_enabled && !fake_htim8.moe_enabled, "Startup failure must disable both main outputs");
+        CHECK(fake_htim1.pwm_started_mask == (1U << ((failed + 1) / 2)) - 1U &&
+                  fake_htim8.pwm_started_mask == (1U << (failed / 2)) - 1U,
+              "Do not start more channels after a failure");
+        CHECK(!bsp_emergency_brake_reset(), "A reset cannot repair a failed PWM start");
+        bsp_pwm_set_us(2U, 1900U);
+        CHECK(bsp_pwm_get_us(2U) == 1500U && expected_compare(2U) == 1500U, "Failed outputs must remain neutral");
+    }
+    fake_hal_reset();
+    bsp_init();
+    CHECK(bsp_emergency_brake_reset(), "Reset is possible after a successful reinitialization");
 
     if (s_failures != 0U) {
         printf("G474 bench outputs: %u failure(s)\n", s_failures);

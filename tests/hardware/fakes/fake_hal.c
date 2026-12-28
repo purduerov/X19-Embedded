@@ -86,6 +86,11 @@ uint32_t HAL_TIM_PWM_Start(TIM_HandleTypeDef *timer, uint32_t channel) {
     if (timer == NULL || channel >= 4U) {
         return 1U;
     }
+    if ((timer->pwm_fail_mask & (1U << channel)) != 0U) {
+        return 1U;
+    }
+    /* HAL enables the main output on each successful advanced-timer start. */
+    timer->moe_enabled = true;
     timer->pwm_started_mask |= (uint8_t)(1U << channel);
     return HAL_OK;
 }

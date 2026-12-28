@@ -69,6 +69,8 @@ typedef struct {
     uint16_t compare[4];
     uint32_t autoreload;
     uint8_t pwm_started_mask;
+    uint8_t pwm_fail_mask;
+    bool moe_enabled;
 } TIM_HandleTypeDef;
 
 extern GPIO_TypeDef fake_gpio_a;
@@ -120,7 +122,8 @@ extern TIM_HandleTypeDef fake_htim8;
 #define LM74700_STAT_Pin       PIN_9
 
 #define __HAL_TIM_SET_COMPARE(timer, channel, value) fake_hal_set_compare((timer), (channel), (value))
-#define __HAL_TIM_MOE_ENABLE(timer)                  ((void)(timer))
+#define __HAL_TIM_MOE_ENABLE(timer)                  ((timer)->moe_enabled = true)
+#define __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(timer) ((timer)->moe_enabled = false)
 
 void HAL_GPIO_Init(GPIO_TypeDef *port, GPIO_InitTypeDef *init);
 void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint16_t pin, uint32_t state);
