@@ -319,7 +319,7 @@ x19_add_node_test(NAME test_sil_bridge_logical SUITE integration
 )
 
 set(C542_BOARD "${PROJECT_SOURCE_DIR}/boards/stm32c5_mx2")
-x19_add_node_test(NAME test_c542_outputs SUITE bsp
+x19_add_node_test(NAME test_c542_outputs NODE control_board SUITE bsp
     SOURCES hardware/test_c542_outputs.c
         ${C542_BOARD}/platform/platform_bsp.c
         ${C542_BOARD}/platform/platform_dshot.c
@@ -329,7 +329,7 @@ x19_add_node_test(NAME test_c542_outputs SUITE bsp
 )
 
 set(G474_PLATFORM "${PROJECT_SOURCE_DIR}/boards/g474_nucleo/platform")
-x19_add_node_test(NAME test_g474_outputs SUITE bsp
+x19_add_node_test(NAME test_g474_outputs NODE control_board SUITE bsp
     SOURCES hardware/test_g474_outputs.c hardware/fakes/fake_hal.c
         ${G474_PLATFORM}/bsp_g474.c
         ${G474_PLATFORM}/platform_pwm.c
@@ -416,6 +416,14 @@ add_g474_startup_check(root boards/g474_nucleo)
 add_g474_startup_check(standalone nodes/node2_control_board)
 
 add_target_startup_contract(3 node3_power_slab)
+
+# CTest intersects independent -L filters, including --target, --node and --suite.
+set_tests_properties(target_startup_node1 target_bsp_node1
+    PROPERTIES LABELS "target;node:pi_shield;suite:bsp")
+set_tests_properties(target_startup_node2 target_startup_g474_root target_startup_g474_standalone target_bsp_node2
+    PROPERTIES LABELS "target;node:control_board;suite:bsp")
+set_tests_properties(target_startup_node3 target_bsp_node3
+    PROPERTIES LABELS "target;node:power_slab;suite:bsp")
 
 # Test-time drift guard: the CMake test registry must agree with rov.toml.
 find_program(PYTHON3_EXECUTABLE NAMES python3 python)

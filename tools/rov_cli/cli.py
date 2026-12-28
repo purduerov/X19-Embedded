@@ -272,21 +272,19 @@ Examples:
                     pass
 
         compact = getattr(args, "compact", False) or os.environ.get("ROV_COMPACT") == "1"
-        cmd = ["ctest", "--test-dir", build_dir, "--output-on-failure"]
+        cmd = ["ctest", "--test-dir", build_dir, "--output-on-failure", "--no-tests=error"]
         if compact:
             cmd.append("--quiet")
-        if args.target and args.regex:
-            cmd += ["-R", f"^target_.*({args.regex})|({args.regex}).*target_"]
-        elif args.target:
-            cmd += ["-R", "^target_"]
+        if args.regex:
+            cmd += ["-R", args.regex]
+        if args.target:
+            cmd += ["-L", "^target$"]
         else:
-            if args.regex:
-                cmd += ["-R", args.regex]
             cmd += ["-E", "^target_bsp_"]
         if args.node and args.node != "all":
-            cmd += ["-L", f"node:{args.node}"]
+            cmd += ["-L", f"^node:{args.node}$"]
         if args.suite:
-            cmd += ["-L", f"suite:{args.suite}"]
+            cmd += ["-L", f"^suite:{args.suite}$"]
 
         if args.filter:
             os.environ["ROV_TEST_FILTER"] = args.filter

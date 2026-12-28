@@ -230,6 +230,10 @@ python rov.py test -k "test_heartbeat"
 
 # Run target startup and board-I/O readiness checks:
 python rov.py test --target
+python rov.py test --target --node control_board
+
+# Combine labels with an anchored CTest expression. Empty selections fail.
+python rov.py test --target --node control_board -R "^target_startup_node2$"
 
 # Inspect resolved CMake and CTest commands without running:
 python rov.py test --dry-run

@@ -1,4 +1,4 @@
-"""Drift guard: the silently enumerates suites named in the SIL guide must match CTest.
+"""Drift guard: the suites named in the SIL guide must match CTest.
 
 Run under CTest with the native build tree already configured:
     python tests/test_suite_manifest.py [--build-dir <path>]
@@ -6,6 +6,7 @@ It fails when CTest registers a `test_*` suite that the guide omits, or when the
 guide advertises a suite CTest does not know about.
 """
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -48,22 +49,28 @@ def _guide_suites() -> set[str]:
     return set(re.findall(r"`(test_\w+)`", text))
 
 
-def _ctest_suites() -> set[str]:
-    cmd = ["ctest", "-N"]
-    if BUILD_DIR.exists():
-        cmd.extend(["--test-dir", str(BUILD_DIR)])
-    out = subprocess.run(
-        cmd,
-        capture_output=True, text=True, check=True,
+def _ctest_suites(*filters: str) -> set[str]:
+    data = subprocess.check_output(
+        ["ctest", "--test-dir", str(BUILD_DIR), "--show-only=json-v1", *filters],
+        text=True,
     )
-    return set(re.findall(r"Test\s+#?\d+:\s+(test_\w+)", out.stdout))
+    return {test["name"] for test in json.loads(data)["tests"]}
 
 
 class TestSuiteManifest(unittest.TestCase):
     def test_guide_lists_every_ctest_suite(self):
-        guide = _guide_suites()
-        for name in sorted(_ctest_suites()):
-            self.assertIn(name, guide, f"{name} is registered with CTest but missing from the guide")
+        names = {name for name in _ctest_suites() if name.startswith("test_")}
+        self.assertTrue(names, f"No host tests registered in {BUILD_DIR}")
+        self.assertEqual(_guide_suites(), names)
+
+    def test_target_filters_select_each_boards_contracts(self):
+        for index, node in enumerate(("pi_shield", "control_board", "power_slab"), start=1):
+            with self.subTest(node=node):
+                expected = {f"target_startup_node{index}", f"target_bsp_node{index}"}
+                if node == "control_board":
+                    expected.update(("target_startup_g474_root", "target_startup_g474_standalone"))
+                self.assertEqual(_ctest_suites("-L", "^target$", "-L", f"^node:{node}$", "-L", "^suite:bsp$"),
+                                 expected)
 
 
 if __name__ == "__main__":

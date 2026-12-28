@@ -113,3 +113,25 @@ class FirmwareSelectionTests(unittest.TestCase):
                     cli.main()
             target.assert_not_called()
             program.assert_not_called()
+
+
+class TestCTestSelection(unittest.TestCase):
+    def command(self, *args):
+        with patch.object(sys, "argv", ["rov", "test", *args]), patch.object(cli, "run_cmd") as run:
+            cli.main()
+        return run.call_args.args[0]
+
+    def test_target_filter_keeps_anchored_regex_and_all_labels(self):
+        pattern = "^target_startup_node2$"
+        cmd = self.command("--target", "-R", pattern, "--node", "control_board", "--suite", "bsp")
+        self.assertEqual(cmd[cmd.index("-R") + 1], pattern)
+        self.assertEqual([cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-L"],
+                         ["^target$", "^node:control_board$", "^suite:bsp$"])
+        self.assertNotIn("-E", cmd)
+        self.assertIn("--no-tests=error", cmd)
+
+    def test_host_includes_startup_and_rejects_empty_selection(self):
+        cmd = self.command("--preset", "sil-debug")
+        self.assertEqual(cmd[cmd.index("--test-dir") + 1], "build/sil-debug")
+        self.assertEqual(cmd[cmd.index("-E") + 1], "^target_bsp_")
+        self.assertIn("--no-tests=error", cmd)
