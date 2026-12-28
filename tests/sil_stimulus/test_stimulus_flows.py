@@ -3311,17 +3311,15 @@ SIL_ENV_PAYLOAD_LEN = 20  # packed rov_env_telemetry_t (17 B fields + 3 B CAN FD
 # (tests/sil_bridge_server.c:218) and every 10 ms tick the plant overwrites the
 # brick sensors (tests/mocks/mock_bsp.c:50-53 -> mock_physics_step). With all
 # eight thrusters at neutral the load increases as the sequencer enables bricks.
-SIL_TETHER_MV = 48000  # mock_physics.c:80 holds the tether at 48.0 V;
-                       # nodes/node3_power_slab/Core/Src/app.c:176-181 scales it by 1000
-SIL_V5_MV = 5200       # mock_physics.c:350 writes 5.2 V for address 0x44 (the logic rail);
-                       # node3 app.c:100-105
-SIL_V5_MA = 2500       # mock_physics.c:350 writes 2.5 A for address 0x44; node3 app.c:101-106
-# mock_physics.c:176 sums two thruster currents per brick and
-# mock_physics.c:71-74 gives a neutral thruster 0.2 A, so 0.4 A per brick;
-# node3 app.c:111-115 scales that by 1000.
+SIL_TETHER_MV = 48000
+# mock_bsp.c supplies the independent logic voltage and mock_physics.c
+# sets logic current. Only the four 12 V converters are on PMBus.
+SIL_V5_MV = 5200
+SIL_V5_MA = 2500
+# Two neutral thrusters per converter draw 0.2 A each.
 SIL_V12_MA = (400, 400, 400, 400)
-# The logic brick reports 30.0 C and is the hottest sensor at idle.
-SIL_PCB_TENTHS_C = 300
+# The four converter sensors and the PCB TMP1075 start at 25.0 C.
+SIL_PCB_TENTHS_C = 250
 SIL_POWER_PAYLOAD_LEN = 20  # struct "<HHHH4HhH" (sil_protocol._STRUCT_POWER)
 # The emergency break latches for the life of the engine
 # (nodes/node2_control_board/Core/Src/app.c:116 sets ESC_STATE_DISARMED and
@@ -4052,7 +4050,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
                 self.assertEqual(
                     record.pcb_temp_c_tenths,
                     SIL_PCB_TENTHS_C,
-                    f"0x300 frame {index}: node3 app.c:183 publishes the hottest sensor in tenths "
+                    f"0x300 frame {index}: Node 3 publishes the hottest sensor in tenths "
                     f"of a degree, so {record.pcb_temp_c_tenths / 10.0:.1f} C",
                 )
                 self.assertEqual(
