@@ -118,6 +118,19 @@ def test_power_telemetry_fidelity():
     assert decoded["status_flags"] == status
 
 
+def test_bootloader_fidelity():
+    db = cantools.database.load_file(str(DBC_PATH))
+    cmd = db.get_message_by_name("BOOTLOADER_CMD")
+    wire = struct.pack("<BBBBIII", 6, 2, 2, 8, 0x01234567, 123, 0xABCD)
+    fields = cmd.decode(wire, decode_choices=False)
+    assert fields == dict(boot_cmd=6, target_node_id=2, protocol_version=2, reply_to=8,
+                          transfer_id=0x01234567, argument_0=123, argument_1=0xABCD)
+    data = db.get_message_by_name("BOOTLOADER_DATA")
+    wire = struct.pack("<BBHI48s6xH", 2, 48, 123, 0x01234567, bytes(range(48)), 0xABCD)
+    assert data.decode(wire) == dict(target_node_id=2, chunk_length=48, chunk_index=123,
+                                     transfer_id=0x01234567, chunk_crc16=0xABCD)
+
+
 if __name__ == "__main__":
     test_dbc_loads()
     test_thruster_cmd_fidelity()
@@ -125,4 +138,5 @@ if __name__ == "__main__":
     test_nav_telemetry_fidelity()
     test_env_telemetry_fidelity()
     test_power_telemetry_fidelity()
+    test_bootloader_fidelity()
     print("All DBC fidelity tests passed successfully!")

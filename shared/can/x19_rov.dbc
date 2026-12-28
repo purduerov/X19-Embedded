@@ -142,14 +142,20 @@ BO_ 784 USB_HUB_TELEMETRY: 24 USB_HUB
  SG_ port_power_mask : 160|8@1+ (1,0) [0|255] "" PI_CORE
  SG_ fault_flags : 168|8@1+ (1,0) [0|255] "" PI_CORE
 
-BO_ 1792 BOOTLOADER_CMD: 12 PI_CORE
+BO_ 1792 BOOTLOADER_CMD: 16 PI_CORE
  SG_ boot_cmd : 0|8@1+ (1,0) [0|255] "" Vector__XXX
  SG_ target_node_id : 8|8@1+ (1,0) [0|255] "" Vector__XXX
- SG_ total_bytes : 16|32@1+ (1,0) [0|4294967295] "B" Vector__XXX
- SG_ crc32 : 48|32@1+ (1,0) [0|4294967295] "" Vector__XXX
+ SG_ protocol_version : 16|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ reply_to : 24|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ transfer_id : 32|32@1+ (1,0) [0|4294967295] "" Vector__XXX
+ SG_ argument_0 : 64|32@1+ (1,0) [0|4294967295] "" Vector__XXX
+ SG_ argument_1 : 96|32@1+ (1,0) [0|4294967295] "" Vector__XXX
 
 BO_ 1793 BOOTLOADER_DATA: 64 PI_CORE
- SG_ chunk_index : 0|16@1+ (1,0) [0|65535] "" Vector__XXX
+ SG_ target_node_id : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ chunk_length : 8|8@1+ (1,0) [0|48] "B" Vector__XXX
+ SG_ chunk_index : 16|16@1+ (1,0) [0|65535] "" Vector__XXX
+ SG_ transfer_id : 32|32@1+ (1,0) [0|4294967295] "" Vector__XXX
  SG_ chunk_crc16 : 496|16@1+ (1,0) [0|65535] "" Vector__XXX
 
 BA_DEF_ "BusType" STRING ;

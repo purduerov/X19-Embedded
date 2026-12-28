@@ -47,6 +47,11 @@ jobs:
           cmake --build --preset arm-c542-debug --verbose
           cmake --preset arm-m4-debug -DX19_BUILD_NODE2_ROOT=ON
           cmake --build --preset arm-m4-debug
+          cmake --build --preset arm-m4-debug --target g474_node2_control_board_app
+          for image in g474_node2_control_board g474_node2_control_board_app; do
+            addr=$(arm-none-eabi-objdump -h "build/arm-m4-debug/boards/g474_nucleo/$image.elf" | awk '$2==".isr_vector"{print $4}')
+            if [[ "$image" == *_app ]]; then test "$addr" = 08004000; else test "$addr" = 08000000; fi
+          done
 
       - name: Configure Node 2 STM32G474
         working-directory: nodes/node2_control_board

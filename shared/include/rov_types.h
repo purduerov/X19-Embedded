@@ -190,7 +190,8 @@ typedef enum {
     ROV_BOOT_CMD_VERIFY_APP = 0x04,
     ROV_BOOT_CMD_JUMP_APP = 0x05,
     ROV_BOOT_ACK = 0x06,
-    ROV_BOOT_NACK = 0x07
+    ROV_BOOT_NACK = 0x07,
+    ROV_BOOT_CMD_WRITE = 0x08 /* Reply opcode for CAN 0x701 */
 } rov_boot_cmd_t;
 
 /* ========================================================================== */

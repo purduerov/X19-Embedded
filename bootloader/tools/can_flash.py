@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""
-Purdue ROV Remote CAN FD Bootloader Flashing Utility.
-Streams firmware binaries over CAN FD (5 Mbps data phase) to target STM32G4 nodes.
-Purdue ROV 2026-2027.
-"""
+"""SocketCAN host for the proposed X19 boot protocol v2. See bootloader/README.md."""
 from __future__ import annotations
 
 import argparse
+import binascii
+import secrets
+import struct
 import sys
 import time
-import binascii
-import struct
 import zlib
 
 try:
@@ -18,180 +15,136 @@ try:
 except ImportError:
     can = None
 
-CAN_ID_BOOT_CMD  = 0x700
+CAN_ID_BOOT_CMD = 0x700
 CAN_ID_BOOT_DATA = 0x701
 
-CMD_PING        = 0x01
-CMD_ERASE_APP   = 0x02
+CMD_PING = 0x01
+CMD_ERASE_APP = 0x02
 CMD_START_FLASH = 0x03
-CMD_VERIFY_APP  = 0x04
-CMD_JUMP_APP    = 0x05
-ACK             = 0x06
-NACK            = 0x07
+CMD_VERIFY_APP = 0x04
+CMD_JUMP_APP = 0x05
+ACK = 0x06
+NACK = 0x07
+CMD_WRITE = 0x08
 
-NODES = {
-    "pi_shield":     0x01,
-    "control_board": 0x02,
-    "power_slab":    0x03,
-    "usb_hub":       0x04
-}
+NODES = {"pi_shield": 1, "control_board": 2, "power_slab": 3, "usb_hub": 4}
+VERSION = 2
+APP_START = 0x08004000
+MAX_IMAGE_BYTES = 512 * 1024 - 0x4000  # upper bound from the G474 bench linker script
+ALIGNMENT = 16
+CHUNK_SIZE = 48
+COMMAND = struct.Struct("<BBBBIII")
+DATA_BODY = struct.Struct("<BBHI48s6x")
 
 
 def crc16_ccitt(data: bytes) -> int:
-    """
-    Computes CRC16-CCITT checksum for bytes using Python's C-optimized binascii module.
-    Eliminates Python loop overhead for significant speedup.
-    """
     return binascii.crc_hqx(data, 0xFFFF)
 
-def wait_for_ack(bus, expected_node_id: int, timeout: float = 2.0) -> bool:
-    """Wait for a positive or negative acknowledgement from one node."""
-    end_time = time.monotonic() + timeout
-    while time.monotonic() < end_time:
-        try:
-            msg = bus.recv(timeout=min(0.1, max(0.0, end_time - time.monotonic())))
-        except Exception as exc:
-            print(f"Error while waiting for ACK from node 0x{expected_node_id:02X}: {exc}")
-            return False
-        if msg is not None and msg.arbitration_id == CAN_ID_BOOT_CMD and len(msg.data) >= 2:
-            if msg.data[0] == ACK and msg.data[1] == expected_node_id:
-                return True
-            if msg.data[0] == NACK and msg.data[1] == expected_node_id:
-                print(f"Received NACK from node 0x{expected_node_id:02X}")
-                return False
-    return False
+
+def parse_node_id(value: str | int) -> int:
+    if value in NODES:
+        return NODES[value]
+    node_id = value if isinstance(value, int) else int(value, 0)
+    if node_id not in NODES.values():
+        raise ValueError(f"Unknown target node {value!r}")
+    return node_id
 
 
-def _send_can_frame(bus, message) -> None:
-    bus.send(message)
+def prepare_image(raw: bytes) -> bytes:
+    """Reject malformed images before opening the bus. The receiver must verify its own limits."""
+    if not 8 <= len(raw) <= MAX_IMAGE_BYTES:
+        raise ValueError(f"Expected 8 to {MAX_IMAGE_BYTES} firmware bytes, got {len(raw)}")
+    stack, reset = struct.unpack_from("<II", raw)
+    if not 0x20000000 < stack <= 0x20020000 or stack % 8:
+        raise ValueError("Invalid initial stack pointer for a G474 application")
+    if not reset & 1 or not APP_START + 8 <= (reset & ~1) < APP_START + len(raw):
+        raise ValueError(f"Reset vector outside the application at 0x{APP_START:08X}")
+    return raw + b"\xff" * (-len(raw) % ALIGNMENT)
 
 
-def _send_boot_command(bus, command: int, node_id: int, payload: bytes = b"") -> None:
-    data = struct.pack("<BB", command, node_id) + payload
-    if len(data) > 64:
-        raise ValueError(f"Boot command payload is too large: {len(data)} bytes")
-    _send_can_frame(
-        bus,
-        can.Message(
-            arbitration_id=CAN_ID_BOOT_CMD,
-            data=data,
-            is_extended_id=False,
-            is_fd=True,
-        ),
-    )
-
-
-def parse_node_id(node_val: str | int) -> int:
-    if isinstance(node_val, int):
-        return node_val
-    if node_val in NODES:
-        return NODES[node_val]
-    try:
-        return int(node_val, 0)
-    except ValueError:
-        raise ValueError(f"Unknown target node '{node_val}'. Valid nodes: {list(NODES.keys())} or numeric ID")
+def exchange(bus, node: int, session: int, opcode: int, arg0: int = 0, arg1: int = 0,
+             *, chunk: bytes | None = None, timeout: float = 2.0) -> None:
+    """Send one request and require its exact, session-specific response before continuing."""
+    if chunk is None:
+        arb_id = CAN_ID_BOOT_CMD
+        packet = COMMAND.pack(opcode, node, VERSION, 0, session, arg0, arg1)
+    else:
+        arb_id = CAN_ID_BOOT_DATA
+        body = DATA_BODY.pack(node, len(chunk), arg0, session, chunk.ljust(CHUNK_SIZE, b"\xff"))
+        arg1 = crc16_ccitt(body)
+        packet = body + struct.pack("<H", arg1)
+    bus.send(can.Message(arbitration_id=arb_id, data=packet, is_extended_id=False,
+                         is_fd=True, bitrate_switch=True), timeout=timeout)
+    expected = (node, VERSION, opcode, session, arg0, arg1)
+    deadline = time.monotonic() + timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        msg = bus.recv(timeout=remaining)
+        if msg is None:
+            break
+        if (msg.arbitration_id != CAN_ID_BOOT_CMD or msg.is_extended_id or msg.is_remote_frame
+                or msg.is_error_frame or not msg.is_fd or len(msg.data) != COMMAND.size):
+            continue
+        response = COMMAND.unpack(msg.data)
+        if response[1:] != expected:
+            continue
+        if response[0] == ACK:
+            return
+        if response[0] == NACK:
+            raise RuntimeError(f"Node {node} rejected command 0x{opcode:02X} (argument {arg0})")
+    raise TimeoutError(f"No matching ACK from node {node} for command 0x{opcode:02X} (argument {arg0})")
 
 
 def flash_node(interface: str, target_node: str | int, bin_path: str) -> bool:
     try:
-        node_id = parse_node_id(target_node)
-    except ValueError as exc:
-        print(f"Error: {exc}")
+        node = parse_node_id(target_node)
+        with open(bin_path, "rb") as f:
+            image = prepare_image(f.read(MAX_IMAGE_BYTES + 1))
+    except (ValueError, OSError) as exc:
+        print(f"Invalid target or firmware: {exc}", file=sys.stderr)
         return False
     if can is None:
-        print("Error: python-can is not installed. Install it before flashing hardware.")
+        print("Install python-can before using SocketCAN.", file=sys.stderr)
         return False
 
-    try:
-        with open(bin_path, "rb") as f:
-            firmware_data = f.read()
-    except OSError as exc:
-        print(f"Error: Could not read firmware '{bin_path}': {exc}")
-        return False
-
-    total_bytes = len(firmware_data)
-    if total_bytes == 0:
-        print("Error: Refusing to flash an empty firmware image.")
-        return False
-    if total_bytes > 0xFFFFFFFF:
-        print("Error: Firmware image is too large for the boot protocol's 32-bit length field.")
-        return False
-
-    chunk_size = 60
-    total_chunks = (total_bytes + chunk_size - 1) // chunk_size
-    if total_chunks > 65535:
-        print(f"Error: Firmware requires {total_chunks} chunks, exceeding maximum of 65535.")
-        return False
-
-    crc32_val = zlib.crc32(firmware_data) & 0xFFFFFFFF
-    print(f"Opening CAN interface {interface} (CAN FD)...")
+    session = secrets.randbits(32)
+    size = len(image)
+    crc = zlib.crc32(image)
     try:
         bus = can.Bus(channel=interface, interface="socketcan", fd=True)
     except Exception as exc:
-        print(f"Error: Could not open CAN interface {interface}: {exc}")
+        print(f"Could not open {interface}: {exc}", file=sys.stderr)
         return False
 
     try:
-        print(f"Pinging target {target_node} (Node ID: 0x{node_id:02X})...")
-        _send_boot_command(bus, CMD_PING, node_id)
-        if not wait_for_ack(bus, node_id):
-            print(f"Error: Failed to receive ACK for Ping from node {target_node}")
-            return False
-
-        print("Erasing application flash...")
-        _send_boot_command(bus, CMD_ERASE_APP, node_id)
-        if not wait_for_ack(bus, node_id, timeout=5.0):
-            print(f"Error: Failed to receive ACK for Erase from node {target_node}")
-            return False
-
-        print(f"Starting Flash: {total_bytes} bytes, CRC32: 0x{crc32_val:08X}...")
-        start_payload = struct.pack("<II", total_bytes, crc32_val)
-        _send_boot_command(bus, CMD_START_FLASH, node_id, start_payload)
-        if not wait_for_ack(bus, node_id, timeout=3.0):
-            print(f"Error: Failed to receive ACK for Start Flash from node {target_node}")
-            return False
-
-        for i in range(total_chunks):
-            iter_start = time.perf_counter()
-            chunk = firmware_data[i * chunk_size : (i + 1) * chunk_size]
-            if len(chunk) < chunk_size:
-                chunk = chunk.ljust(chunk_size, b"\xff")
-            chunk_crc = crc16_ccitt(chunk)
-            data_frame = struct.pack("<H", i) + chunk + struct.pack("<H", chunk_crc)
-            _send_can_frame(
-                bus,
-                can.Message(
-                    arbitration_id=CAN_ID_BOOT_DATA,
-                    data=data_frame,
-                    is_extended_id=False,
-                    is_fd=True,
-                ),
-            )
-            elapsed = time.perf_counter() - iter_start
-            if elapsed < 0.001:
-                time.sleep(0.001 - elapsed)
-
-        print("Firmware transfer complete. Verifying application image...")
-        _send_boot_command(bus, CMD_VERIFY_APP, node_id)
-        if not wait_for_ack(bus, node_id, timeout=10.0):
-            print(f"Error: Failed to receive ACK for Verify from node {target_node}")
-            return False
-
-        _send_boot_command(bus, CMD_JUMP_APP, node_id)
-        if not wait_for_ack(bus, node_id, timeout=5.0):
-            print("Error: Failed to receive ACK for Jump App; application launch is unconfirmed.")
-            return False
-
-        print("Application launched successfully!")
+        # A v2 receiver must confirm the partition and image size before erase.
+        exchange(bus, node, session, CMD_PING, APP_START, size)
+        exchange(bus, node, session, CMD_ERASE_APP, APP_START, size, timeout=5.0)
+        exchange(bus, node, session, CMD_START_FLASH, size, crc, timeout=3.0)
+        start = time.monotonic()
+        next_update = start
+        for offset in range(0, size, CHUNK_SIZE):
+            chunk = image[offset:offset + CHUNK_SIZE]
+            exchange(bus, node, session, CMD_WRITE, offset // CHUNK_SIZE, chunk=chunk)
+            done = offset + len(chunk)
+            now = time.monotonic()
+            if now >= next_update or done == size:
+                rate = done / 1024 / max(now - start, 1e-6)
+                print(f"\r{done}/{size} bytes ({done / size:.0%}) {rate:.1f} KiB/s",
+                      end="\n" if done == size else "", flush=True)
+                next_update = now + 0.25
+        exchange(bus, node, session, CMD_VERIFY_APP, size, crc, timeout=10.0)
+        exchange(bus, node, session, CMD_JUMP_APP, APP_START, timeout=5.0)
+        print("Image verified and jump acknowledged.")
         return True
     except Exception as exc:
-        print(f"Error: Flash operation failed for {target_node}: {exc}")
+        print(f"Flash operation failed for {target_node}: {exc}", file=sys.stderr)
         return False
     finally:
         try:
             bus.shutdown()
         except Exception as exc:
-            print(f"Warning: failed to close CAN interface {interface}: {exc}")
+            print(f"Could not close {interface}: {exc}", file=sys.stderr)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Purdue ROV CAN FD Remote Bootloader Flasher")
