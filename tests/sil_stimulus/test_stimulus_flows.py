@@ -66,10 +66,10 @@ from tools.can_stimulus import (  # noqa: E402
     main,
     pack_sil_can_frame,
     run_selected_action,
-    unpack_sil_can_frame,
 )
 from sil_protocol import (  # noqa: E402  (via can_stimulus's sys.path setup)
     SIL_OUTPUT_STATUS_STRUCT,
+    read_sil_frames,
     EnvTelemetry,
     PowerTelemetry,
     ThrusterCommand,
@@ -1303,7 +1303,7 @@ class _RecordingEngine:
         except OSError:  # pragma: no cover - only if the test tears down first
             return
         with conn:
-            buf = b""
+            buf = bytearray()
             conn.settimeout(self.RECV_POLL_S)
             while not self._stop.is_set():
                 try:
@@ -1314,12 +1314,8 @@ class _RecordingEngine:
                     return
                 if not chunk:
                     return
-                buf += chunk
-                while len(buf) >= SIL_PACKET_SIZE:
-                    can_id, payload = unpack_sil_can_frame(buf[:SIL_PACKET_SIZE])
-                    buf = buf[SIL_PACKET_SIZE:]
-                    with self._lock:
-                        self.frames.append((can_id, payload))
+                with self._lock:
+                    self.frames.extend(read_sil_frames(buf, chunk))
 
     def ids(self):
         with self._lock:
@@ -3305,7 +3301,7 @@ SIL_ENV_PAYLOAD_LEN = 20  # packed rov_env_telemetry_t (17 B fields + 3 B CAN FD
 # Node 3 (0x300) IS plant driven: the engine enables the plant
 # (tests/sil_bridge_server.c:218) and every 10 ms tick the plant overwrites the
 # brick sensors (tests/mocks/mock_bsp.c:50-53 -> mock_physics_step). With all
-# eight thrusters at neutral the reported numbers are fixed, not sampled.
+# eight thrusters at neutral the load increases as the sequencer enables bricks.
 SIL_TETHER_MV = 48000  # mock_physics.c:80 holds the tether at 48.0 V;
                        # nodes/node3_power_slab/Core/Src/app.c:176-181 scales it by 1000
 SIL_V5_MV = 5200       # mock_physics.c:350 writes 5.2 V for brick 0 (the logic rail);
@@ -3315,18 +3311,9 @@ SIL_V5_MA = 2500       # mock_physics.c:350 writes 2.5 A for brick 0; node3 app.
 # mock_physics.c:71-74 gives a neutral thruster 0.2 A, so 0.4 A per brick;
 # node3 app.c:111-115 scales that by 1000.
 SIL_V12_MA = (400, 400, 400, 400)
-# node3 app.c:87 seeds the maximum at 250 tenths, the logic brick reports 30.0 C
-# (mock_physics.c:350 -> 300 tenths) and node3 app.c:128-130 keeps the largest.
+# The logic brick reports 30.0 C and is the hottest sensor at idle.
 SIL_PCB_TENTHS_C = 300
 SIL_POWER_PAYLOAD_LEN = 20  # struct "<HHHH4HhH" (sil_protocol._STRUCT_POWER)
-# The tether current is a quotient rather than a literal: node3 app.c:121 sums
-# the five brick output powers and node3 app.c:160-161 divides by the measured
-# 48.0 V tether, giving about 32.2 W / 48.0 V = 0.671 A, which node3 app.c:182
-# truncates to milliamps. Asserted as a tight band because it is a float
-# truncation of a computed sum, not a constant anybody chose.
-SIL_TETHER_MA_MIN = 600
-SIL_TETHER_MA_MAX = 800
-
 # The emergency break latches for the life of the engine
 # (nodes/node2_control_board/Core/Src/app.c:116 sets ESC_STATE_DISARMED and
 # shared/src/rov_safety.c has no clear path), so it is always the last thing a
@@ -3683,7 +3670,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
         Two independent claims:
 
         1. the tool resends the 0x100 frame at 20 Hz, measured from the recorded
-           sends, and no gap between two commands reaches the firmware's 100 ms
+           sends, and no gap between two commands reaches the firmware's 250 ms
            heartbeat window (shared/include/rov_parameters.h:71);
         2. the ENGINE-produced 0x7FE readback shows the commanded value on the
            driven channel and 1500 us on the other seven, for several snapshots -
@@ -3759,7 +3746,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
                 max(gaps),
                 can_stimulus.HEARTBEAT_TIMEOUT_S,
                 f"the longest gap between 0x100 frames was {max(gaps) * 1000:.1f} ms, which the "
-                "100 ms watchdog (rov_parameters.h:71, node2 app.c:183-189) would have turned "
+                "250 ms watchdog (rov_parameters.h:71, node2 app.c:183-189) would have turned "
                 "into a neutral drop",
             )
             self.assertGreaterEqual(
@@ -3789,7 +3776,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
 
             # Why the resend exists: go silent and the board must fail safe.
             # The command is fed at the same 20 Hz the tool uses, because a
-            # slower feed would itself trip the 100 ms watchdog and the board
+            # slower feed would itself trip the 250 ms watchdog and the board
             # would never reach the target - which is the coupling this test
             # exists to make visible.
             thrust = ThrusterCommand(
@@ -3823,14 +3810,14 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
             dropped = backend.pump_until(lambda s: tuple(s.pwms) == NEUTRAL_PWMS, 2.0)
             self.assertIsNotNone(
                 dropped,
-                f"the 100 ms heartbeat did not fire: the board stayed at "
+                f"the 250 ms heartbeat did not fire: the board stayed at "
                 f"{list(silence_start.pwms)} after the command stopped arriving",
             )
             self.assertLessEqual(
                 dropped.sim_time_ms - silence_start.sim_time_ms,
-                250,
+                round(can_stimulus.HEARTBEAT_TIMEOUT_S * 1000) + 10,  # first 10 ms tick past the deadline
                 f"the watchdog took {dropped.sim_time_ms - silence_start.sim_time_ms} ms of sim time "
-                "to drop the channel; shared/src/rov_safety.c:34 fires on the first tick past 100 ms",
+                "to drop the channel. The first tick after the heartbeat deadline must stop it.",
             )
             # Between the last fed command and the trip the board must still be
             # HOLDING the commanded value: a decaying channel here would mean the
@@ -3842,7 +3829,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
             ]
             self.assertTrue(
                 stragglers,
-                "the channel dropped instantly instead of after the 100 ms heartbeat window, so "
+                "the channel dropped instantly instead of after the 250 ms heartbeat window, so "
                 "the drop below is not evidence that the watchdog fired",
             )
             for snapshot in stragglers:
@@ -4013,6 +4000,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
                 f"means the stream is dead, not that the host is slow; got {len(frames)} "
                 f"frame(s)",
             )
+            enabled = 0
             for index, payload in enumerate(frames):
                 self.assertEqual(
                     len(payload),
@@ -4036,30 +4024,16 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
                     SIL_V5_MA,
                     f"0x300 frame {index}: node3 app.c:106 publishes brick 0's load current",
                 )
-                self.assertEqual(
-                    tuple(record.v12_current_ma),
-                    SIL_V12_MA,
-                    f"0x300 frame {index}: node3 app.c:115 publishes one current per 12 V brick",
-                )
-                self.assertEqual(
-                    len(record.v12_current_ma), 4, "four 12 V bricks are reported (rov_parameters.h:25)"
-                )
-                self.assertGreaterEqual(
-                    record.tether_current_ma,
-                    SIL_TETHER_MA_MIN,
-                    f"0x300 frame {index} reports a tether current of "
-                    f"{record.tether_current_ma / 1000.0:.3f} A, below the "
-                    f"{SIL_TETHER_MA_MIN / 1000.0:.2f} A the plant's summed brick power "
-                    "produces (node3 app.c:121, :160-161)",
-                )
-                self.assertLessEqual(
-                    record.tether_current_ma,
-                    SIL_TETHER_MA_MAX,
-                    f"0x300 frame {index} reports a tether current of "
-                    f"{record.tether_current_ma / 1000.0:.3f} A. node3 app.c:160-161 divides "
-                    "the summed brick power by the 48.0 V tether, which is about "
-                    f"{SIL_TETHER_MA_MIN / 1000.0:.2f}-{SIL_TETHER_MA_MAX / 1000.0:.2f} A here",
-                )
+                # The first sample can arrive during the 500 ms stability
+                # interval or the following 50 ms stagger. Only a prefix of
+                # the four converters may be on, and none should switch off.
+                active = sum(current > 0 for current in record.v12_current_ma)
+                self.assertGreaterEqual(active, enabled)
+                enabled = active
+                self.assertEqual(tuple(record.v12_current_ma), SIL_V12_MA[:active] + (0,) * (4 - active))
+                # The logic rail stays on. The loaded 12 V rail drops 20 mV/A.
+                watts = 5.2 * 2.5 + active * (12.0 - 0.02 * 0.4) * 0.4
+                self.assertAlmostEqual(record.tether_current_ma, watts * 1000 / 48.0, delta=1.0)
                 self.assertLessEqual(
                     record.tether_current_ma,
                     25000,
@@ -4079,6 +4053,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
                     "node3 app.c:185-195 would have broadcast a 0x005 eFuse alert that trips this "
                     "board's brake (node2 app.c:121-126)",
                 )
+            self.assertEqual(enabled, 4, "all four bricks must be on by the second 1 Hz snapshot")
         _assert_engine_reaped(self, run)
 
     # -- the property this suite exists for --------------------------------

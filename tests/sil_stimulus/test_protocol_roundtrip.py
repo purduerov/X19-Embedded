@@ -174,13 +174,31 @@ class TestFrameIoHelpers(unittest.TestCase):
         self.addCleanup(right.close)
         self.assertEqual(recv_frames(right, 0.2), [])
 
-    def test_recv_frames_rejects_invalid_magic(self):
+    def test_recv_frames_recovers_after_invalid_magic_and_truncated_packet(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
         self.addCleanup(right.close)
         left.sendall(b"\xDE\xAD\xBE\xEF" + b"\x00" * (sil_test_support.SIL_PACKET_SIZE - 4))
-        with self.assertRaises(ValueError):
-            recv_frames(right, 2.0)
+        packet = sil_test_support.pack_sil_can_frame(CAN_ID_THRUSTER_CMD, b"good")
+        broken = bytearray(packet[:12])
+        broken[8] = 65
+        left.sendall(broken + packet)
+        left.shutdown(socket.SHUT_WR)
+        self.assertEqual(recv_frames(right, 1.0), [(CAN_ID_THRUSTER_CMD, b"good")])
+
+    def test_stream_buffer_stays_bounded_and_retains_partial_frame(self):
+        buffer = bytearray()
+        packet = sil_test_support.pack_sil_can_frame(CAN_ID_THRUSTER_CMD, b"good")
+        read = sil_test_support.read_sil_frames
+        self.assertEqual(read(buffer, b"x" * 100000 + packet[:7]), [])
+        self.assertEqual(buffer, packet[:7])
+        self.assertEqual(read(buffer, packet[7:]), [(CAN_ID_THRUSTER_CMD, b"good")])
+        self.assertFalse(buffer)
+        legacy = b"C91X" + packet[4:]
+        self.assertEqual(read(buffer, b"junk" * 1000 + legacy[:2]), [])
+        self.assertLessEqual(len(buffer), 3)
+        self.assertEqual(read(buffer, legacy[2:] + packet), [(CAN_ID_THRUSTER_CMD, b"good")] * 2)
+        self.assertFalse(buffer)
 
 
 class TestSilServerProcess(unittest.TestCase):

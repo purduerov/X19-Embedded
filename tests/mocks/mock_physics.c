@@ -81,7 +81,7 @@ void mock_physics_reset(void) {
     g_phys.q_w = 1.0f;
     g_phys.tether_voltage_48v = 48.0f;
     for (int i = 0; i < 4; i++) {
-        g_phys.brick_voltages_v[i] = 12.0f;
+        g_phys.brick_voltages_v[i] = 0.0f;
         g_phys.brick_temps_c[i] = 25.0f;
         g_phys.efuse_tripped[i] = false;
     }
@@ -166,6 +166,11 @@ void mock_physics_step(float dt_s) {
 
     /* 1. Ingest commanded thruster PWMs and compute thrust/current */
     for (int i = 0; i < 8; i++) {
+        if (!mock_bsp_is_power_brick_enabled((uint8_t)(i / 2)) || g_phys.efuse_tripped[i / 2]) {
+            g_phys.thruster_thrust_n[i] = 0.0f;
+            g_phys.thruster_currents_a[i] = 0.0f;
+            continue;
+        }
         uint16_t pwm = bsp_pwm_get_us((uint8_t)i);
         compute_thruster(pwm, &g_phys.thruster_thrust_n[i], &g_phys.thruster_currents_a[i]);
     }
@@ -183,7 +188,8 @@ void mock_physics_step(float dt_s) {
         }
 
         /* Load regulation voltage droop */
-        g_phys.brick_voltages_v[b] = 12.0f - 0.02f * g_phys.brick_currents_a[b];
+        bool powered = mock_bsp_is_power_brick_enabled((uint8_t)b) && !g_phys.efuse_tripped[b];
+        g_phys.brick_voltages_v[b] = powered ? 12.0f - 0.02f * g_phys.brick_currents_a[b] : 0.0f;
         total_12v_power += g_phys.brick_voltages_v[b] * g_phys.brick_currents_a[b];
 
         /* Thermal model */
@@ -356,10 +362,10 @@ void mock_physics_step(float dt_s) {
                                       g_phys.brick_currents_a[i], g_phys.brick_temps_c[i], status);
         }
 
-        /* INA226 12V bus monitor & INA237 48V tether monitor */
+        /* INA226 monitors 12 V. Node 1 INA237 sees the independent logic rail. */
         float total_12v_cur = g_phys.brick_currents_a[0] + g_phys.brick_currents_a[1] + g_phys.brick_currents_a[2] +
                               g_phys.brick_currents_a[3];
         mock_ina226_set_reading(0x41u, g_phys.brick_voltages_v[0], total_12v_cur, 0.002f);
-        mock_ina237_set_reading(0x40u, g_phys.brick_voltages_v[0], total_12v_cur, 0.001f);
+        mock_ina237_set_reading(0x40u, 5.2f, 2.5f, 0.001f);
     }
 }

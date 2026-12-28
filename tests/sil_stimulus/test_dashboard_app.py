@@ -57,7 +57,6 @@ try:
         ThrusterCommand,
         pack_sil_can_frame,
         require_server_executable,
-        unpack_sil_can_frame,
     )
 except ImportError:  # pragma: no cover - direct execution fallback
     from sil_test_support import (  # type: ignore[no-redef]
@@ -70,7 +69,6 @@ except ImportError:  # pragma: no cover - direct execution fallback
         ThrusterCommand,
         pack_sil_can_frame,
         require_server_executable,
-        unpack_sil_can_frame,
     )
 
 # tests/sil_stimulus/test_dashboard_app.py -> tests/sil_stimulus -> tests
@@ -360,11 +358,7 @@ class _WireRecorder:
             if not chunk:
                 return
             with self._lock:
-                self._buffer.extend(chunk)
-                while len(self._buffer) >= SIL_PACKET_SIZE:
-                    packet = bytes(self._buffer[:SIL_PACKET_SIZE])
-                    del self._buffer[:SIL_PACKET_SIZE]
-                    self._frames.append(unpack_sil_can_frame(packet))
+                self._frames.extend(sil_protocol.read_sil_frames(self._buffer, chunk))
 
     def frames(self) -> List[Tuple[int, bytes]]:
         with self._lock:

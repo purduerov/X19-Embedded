@@ -54,6 +54,7 @@ _STRUCT_NAV_LEGACY = struct.Struct("<8fB")
 _STRUCT_ENV = struct.Struct("<3fBHH")
 _STRUCT_POWER = struct.Struct("<HHHH4HhH")
 _STRUCT_SIL_PACKET = struct.Struct(SIL_PACKET_FMT)
+_SIL_HEADERS = tuple(struct.pack('<I', magic) for magic in (SIL_MAGIC_HEADER, SIL_MAGIC_HEADER_LEGACY))
 SIL_OUTPUT_STATUS_STRUCT = struct.Struct("<8HBHI")
 
 def unpack_sil_output_status(data: bytes) -> Tuple[List[int], bool, int, int]:
@@ -252,3 +253,29 @@ def unpack_sil_can_frame(chunk: bytes) -> Tuple[int, bytes]:
     if length > 64:
         raise ValueError(f"Invalid payload length: {length} (exceeds 64)")
     return can_id, data[:length]
+
+
+def read_sil_frames(buffer: bytearray, chunk: bytes) -> List[Tuple[int, bytes]]:
+    """Consume complete frames and retain at most one incomplete packet."""
+    limit = 65536
+    buffer.extend(chunk[-limit:])
+    if len(buffer) > limit:
+        del buffer[:-limit]
+    frames = []
+    offset = 0
+    # Discard noise immediately so a reader requesting one packet at a
+    # time can read more than a single byte on its next recv().
+    while len(buffer) - offset >= 4:
+        if not buffer.startswith(_SIL_HEADERS, offset):
+            offset += 1
+            continue
+        if len(buffer) - offset < SIL_PACKET_SIZE:
+            break
+        _, can_id, length, payload = _STRUCT_SIL_PACKET.unpack_from(buffer, offset)
+        if length > 64:
+            offset += 1
+            continue
+        frames.append((can_id, payload[:length]))
+        offset += SIL_PACKET_SIZE
+    del buffer[:offset]
+    return frames

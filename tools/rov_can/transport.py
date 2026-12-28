@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import socket
 import sys
+import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Optional, Tuple
@@ -106,7 +107,7 @@ class SilTcpTransport(CanTransport):
 
         self._proto = sil_protocol
         self._size = sil_protocol.SIL_PACKET_SIZE
-        self._buf = b""
+        self._buf = bytearray()
         try:
             self._sock = socket.create_connection((host, port), timeout=connect_timeout_s)
         except OSError as exc:
@@ -117,17 +118,20 @@ class SilTcpTransport(CanTransport):
         self._sock.sendall(self._proto.pack_sil_can_frame(can_id, payload))
 
     def receive_message(self, timeout_s: float = 1.0) -> Optional[Frame]:
-        self._sock.settimeout(max(0.0, timeout_s))
-        while len(self._buf) < self._size:
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        while True:
+            self._sock.settimeout(max(0.0, deadline - time.monotonic()))
             try:
                 chunk = self._sock.recv(self._size - len(self._buf))
             except (socket.timeout, BlockingIOError):
                 return None
             if not chunk:
                 raise ConnectionError("SIL bridge closed the connection")
-            self._buf += chunk
-        frame, self._buf = self._buf[: self._size], self._buf[self._size :]
-        return self._proto.unpack_sil_can_frame(frame)
+            frames = self._proto.read_sil_frames(self._buf, chunk)
+            if frames:
+                return frames[0]
+            if time.monotonic() >= deadline:
+                return None
 
     def close(self) -> None:
         try:

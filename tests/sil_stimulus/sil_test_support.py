@@ -40,6 +40,7 @@ from sil_protocol import (  # noqa: E402  (path setup must precede the import)
     SolenoidCommand,
     ThrusterCommand,
     pack_sil_can_frame,
+    read_sil_frames,
     unpack_sil_can_frame,
     unpack_sil_output_status,
 )
@@ -183,12 +184,7 @@ def recv_frames(sock: socket.socket, timeout: float) -> List[Tuple[int, bytes]]:
     two calls is reassembled.  The buffer must not be per-call; that would drop
     the partial tail and desynchronise every later frame boundary.
 
-    Buffer-poisoning policy: a malformed packet (bad magic, or a length field
-    above 64) raises ``ValueError`` from :func:`unpack_sil_can_frame` and the
-    offending bytes are deliberately *left in place* with no resynchronisation
-    scan.  The stream is therefore unrecoverable at that point: callers must
-    close and reopen the socket rather than keep reading, because the framing
-    offset is no longer known.  There is no attempt to skip to the next magic.
+    Malformed stream bytes are skipped until the next valid frame header.
     """
     buffer = _rx_buffer(sock)
     frames: List[Tuple[int, bytes]] = []
@@ -206,10 +202,7 @@ def recv_frames(sock: socket.socket, timeout: float) -> List[Tuple[int, bytes]]:
         if not chunk:
             break
 
-        buffer.extend(chunk)
-        while len(buffer) >= SIL_PACKET_SIZE:
-            frames.append(unpack_sil_can_frame(bytes(buffer[:SIL_PACKET_SIZE])))
-            del buffer[:SIL_PACKET_SIZE]
+        frames.extend(read_sil_frames(buffer, chunk))
 
     return frames
 

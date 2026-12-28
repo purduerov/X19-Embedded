@@ -94,13 +94,15 @@ void test_efuse_overcurrent_trip(void) {
     assert(rov_can_unpack_power_telemetry(pwr_data, pwr_len, &pwr) == ROV_OK);
     assert(pwr.tether_voltage_mv >= 40000);
 
-    int brick_current_detected = 0;
     for (int b = 0; b < ROV_NUM_12V_BRICKS; b++) {
-        if (pwr.v12_current_ma[b] > 0) {
-            brick_current_detected = 1;
-        }
+        assert(!mock_bsp_is_power_brick_enabled((uint8_t)b));
+        assert(pwr.v12_current_ma[b] == 0U);
     }
-    assert(brick_current_detected);
+    assert(mock_can_find_latest_tx(ROV_CAN_ID_ENV_TELEMETRY, pwr_data, &pwr_len));
+    rov_env_telemetry_t env;
+    assert(rov_can_unpack_env_telemetry(pwr_data, pwr_len, &env) == ROV_OK);
+    assert(env.rail_voltage_mv == 5200U);
+    assert(env.rail_current_ma == 2500U);
 
     mock_physics_set_enabled(false);
     printf("[PASS] test_efuse_overcurrent_trip\n");

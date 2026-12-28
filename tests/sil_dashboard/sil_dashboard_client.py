@@ -50,15 +50,13 @@ from sil_protocol import (
     CAN_ID_POWER_TELEMETRY,
     CAN_ID_SIL_OUTPUT_STATUS,
     SIL_PACKET_SIZE,
-    SIL_MAGIC_HEADER,
-    SIL_MAGIC_HEADER_LEGACY,
     ThrusterCommand,
     SolenoidCommand,
     NavTelemetry,
     EnvTelemetry,
     PowerTelemetry,
     pack_sil_can_frame,
-    unpack_sil_can_frame,
+    read_sil_frames,
     unpack_sil_output_status,
 )
 
@@ -373,7 +371,7 @@ class SilDashboardClient:
                 text=True,
                 bufsize=1,
             )
-            stdout_reader = threading.Thread(target=self._read_c_stdout, daemon=True)
+            stdout_reader = threading.Thread(target=self._read_c_stdout, args=(self.server_proc.stdout,), daemon=True)
             stdout_reader.start()
             # Restarting the engine is one of the two explicit, operator-driven
             # ways out of a latched ESTOP (the other is a fresh connect()).
@@ -382,16 +380,14 @@ class SilDashboardClient:
             return True
         return True
 
-    def _read_c_stdout(self):
-        if not self.server_proc or not self.server_proc.stdout:
-            return
-        for line in iter(self.server_proc.stdout.readline, ''):
-            if not line:
-                break
-            stripped = line.strip()
-            if stripped:
-                with self.lock:
-                    self.c_stdout_log.append(f"[{time.strftime('%H:%M:%S')}] {stripped}")
+    def _read_c_stdout(self, stream):
+        # Each reader owns its original pipe, even across rapid restarts.
+        with stream:
+            for line in stream:
+                stripped = line.strip()
+                if stripped:
+                    with self.lock:
+                        self.c_stdout_log.append(f"[{time.strftime('%H:%M:%S')}] {stripped}")
 
     def stop_server_process(self):
         self.disconnect()
@@ -401,7 +397,8 @@ class SilDashboardClient:
                 self.server_proc.wait(timeout=1.5)
             except subprocess.TimeoutExpired:
                 self.server_proc.kill()
-            self.server_proc = None
+                self.server_proc.wait()
+        self.server_proc = None
 
     def connect(self) -> bool:
         with self.lock:
@@ -962,21 +959,7 @@ class SilDashboardClient:
                 chunk = self.sock.recv(SIL_PACKET_SIZE * 4)
                 if not chunk:
                     break
-                buf.extend(chunk)
-
-                while len(buf) >= SIL_PACKET_SIZE:
-                    magic = int.from_bytes(buf[:4], byteorder="little")
-                    if magic not in (SIL_MAGIC_HEADER, SIL_MAGIC_HEADER_LEGACY):
-                        del buf[:1]
-                        continue
-
-                    packet_chunk = bytes(buf[:SIL_PACKET_SIZE])
-                    del buf[:SIL_PACKET_SIZE]
-                    try:
-                        can_id, payload = unpack_sil_can_frame(packet_chunk)
-                    except ValueError:
-                        continue
-
+                for can_id, payload in read_sil_frames(buf, chunk):
                     self.frame_count += 1
                     self.last_rx_monotonic[can_id] = time.monotonic()
                     summary = ""

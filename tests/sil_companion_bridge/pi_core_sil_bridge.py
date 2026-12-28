@@ -37,16 +37,13 @@ from sil_protocol import (
     CAN_ID_ENV_TELEMETRY,
     CAN_ID_POWER_TELEMETRY,
     CAN_ID_SIL_OUTPUT_STATUS,
-    SIL_MAGIC_HEADER,
-    SIL_MAGIC_HEADER_LEGACY,
-    SIL_PACKET_SIZE,
     ThrusterCommand,
     SolenoidCommand,
     NavTelemetry,
     EnvTelemetry,
     PowerTelemetry,
     pack_sil_can_frame,
-    unpack_sil_can_frame,
+    read_sil_frames,
     unpack_sil_output_status,
 )
 
@@ -304,28 +301,13 @@ class PiCoreSilBridge:
                         pass
                     self.sock = None
                     break
-                self._rx_buf.extend(chunk)
+                for can_id, payload in read_sil_frames(self._rx_buf, chunk):
+                    try:
+                        self._process_can_frame(can_id, payload)
+                    except ValueError:
+                        continue
         except (BlockingIOError, OSError):
             pass
-
-        # Protect against runaway buffer memory in case of noisy stream
-        if len(self._rx_buf) > 65536:
-            self._rx_buf.clear()
-
-        # Parse all complete packets from stream accumulation buffer
-        while len(self._rx_buf) >= SIL_PACKET_SIZE:
-            magic = int.from_bytes(self._rx_buf[:4], byteorder="little")
-            if magic in (SIL_MAGIC_HEADER, SIL_MAGIC_HEADER_LEGACY):
-                pkt_bytes = bytes(self._rx_buf[:SIL_PACKET_SIZE])
-                del self._rx_buf[:SIL_PACKET_SIZE]
-                try:
-                    can_id, payload = unpack_sil_can_frame(pkt_bytes)
-                    self._process_can_frame(can_id, payload)
-                except ValueError:
-                    pass
-            else:
-                # Discard corrupted byte to re-synchronize on next magic header
-                del self._rx_buf[:1]
 
     def close(self):
         if self.sock:

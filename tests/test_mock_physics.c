@@ -16,9 +16,16 @@
  * Call mock_physics_get_state() inline and (void)-cast local variables
  * that are only verified via assert(). */
 
+static void setup_powered_plant(void) {
+    mock_bsp_reset();
+    mock_physics_set_enabled(true);
+    for (uint8_t i = 0; i < 4; ++i) {
+        bsp_power_brick_enable(i);
+    }
+}
+
 static void test_physics_initial_state(void) {
     mock_bsp_reset();
-    mock_physics_reset();
     mock_physics_set_enabled(true);
 
     assert(fabsf(mock_physics_get_state()->x) < 1e-4f);
@@ -35,16 +42,14 @@ static void test_physics_initial_state(void) {
 
     for (int i = 0; i < 4; i++) {
         assert(mock_physics_get_state()->efuse_tripped[i] == false);
-        assert(mock_physics_get_state()->brick_voltages_v[i] > 11.9f);
+        assert(mock_physics_get_state()->brick_voltages_v[i] == 0.0f);
     }
 
     printf("[PASS] test_physics_initial_state\n");
 }
 
 static void test_buoyancy_surface_restoration(void) {
-    mock_bsp_reset();
-    mock_physics_reset();
-    mock_physics_set_enabled(true);
+    setup_powered_plant();
 
     mock_physics_set_depth(1.0f);
 
@@ -60,9 +65,7 @@ static void test_buoyancy_surface_restoration(void) {
 }
 
 static void test_horizontal_thruster_surge(void) {
-    mock_bsp_reset();
-    mock_physics_reset();
-    mock_physics_set_enabled(true);
+    setup_powered_plant();
 
     bsp_pwm_set_us(0, 1750);
     bsp_pwm_set_us(1, 1750);
@@ -80,9 +83,7 @@ static void test_horizontal_thruster_surge(void) {
 }
 
 static void test_vertical_dive_and_depth_sensor_sync(void) {
-    mock_bsp_reset();
-    mock_physics_reset();
-    mock_physics_set_enabled(true);
+    setup_powered_plant();
 
     bsp_pwm_set_us(4, 1750);
     bsp_pwm_set_us(5, 1750);
@@ -110,9 +111,7 @@ static void test_vertical_dive_and_depth_sensor_sync(void) {
 }
 
 static void test_electrical_power_distribution(void) {
-    mock_bsp_reset();
-    mock_physics_reset();
-    mock_physics_set_enabled(true);
+    setup_powered_plant();
 
     bsp_pwm_set_us(0, 1800);
     bsp_pwm_set_us(1, 1800);
@@ -132,9 +131,7 @@ static void test_electrical_power_distribution(void) {
 }
 
 static void test_closed_loop_depth_pid(void) {
-    mock_bsp_reset();
-    mock_physics_reset();
-    mock_physics_set_enabled(true);
+    setup_powered_plant();
 
     const float target_depth_m = 1.5f;
     const float kp = 400.0f;
@@ -184,9 +181,7 @@ static void test_closed_loop_depth_pid(void) {
 }
 
 static void test_tps25990_brick_indexing(void) {
-    mock_bsp_reset();
-    mock_physics_reset();
-    mock_physics_set_enabled(true);
+    setup_powered_plant();
 
     /* Advance 1 step (10 ms) so physics updates mock sensors */
     mock_bsp_advance_time_ms(10);
@@ -216,9 +211,7 @@ static void test_tps25990_brick_indexing(void) {
 }
 
 static void test_pitched_surge_thrust_depth_coupling(void) {
-    mock_bsp_reset();
-    mock_physics_reset();
-    mock_physics_set_enabled(true);
+    setup_powered_plant();
 
     /* Set vehicle depth to 1.0 m */
     mock_physics_set_depth(1.0f);
@@ -248,9 +241,7 @@ static void test_pitched_surge_thrust_depth_coupling(void) {
 }
 
 static void test_added_mass_dynamics(void) {
-    mock_bsp_reset();
-    mock_physics_reset();
-    mock_physics_set_enabled(true);
+    setup_powered_plant();
 
     /* Apply forward surge thrust on 4 horizontal thrusters for 1 step (10 ms) */
     bsp_pwm_set_us(0, 1750);
@@ -266,9 +257,7 @@ static void test_added_mass_dynamics(void) {
     assert(u1 > 0.0120f && u1 < 0.0135f);
 
     /* Reset and test heave apparent mass: dry mass (18.5 kg) + added mass (24.0 kg) = 42.5 kg */
-    mock_bsp_reset();
-    mock_physics_reset();
-    mock_physics_set_enabled(true);
+    setup_powered_plant();
 
     bsp_pwm_set_us(4, 1750);
     bsp_pwm_set_us(5, 1750);
@@ -287,9 +276,7 @@ static void test_added_mass_dynamics(void) {
 }
 
 static void test_orientation_and_sensor_sync(void) {
-    mock_bsp_reset();
-    mock_physics_reset();
-    mock_physics_set_enabled(true);
+    setup_powered_plant();
 
     /* Pitch vehicle nose down by 30 degrees: q_w = cos(-15 deg), q_y = sin(-15 deg) */
     const float q_w = 0.9659258f;
@@ -320,10 +307,29 @@ static void test_orientation_and_sensor_sync(void) {
     printf("[PASS] test_orientation_and_sensor_sync\n");
 }
 
+static void test_disabled_brick(void) {
+    mock_bsp_reset();
+    mock_physics_set_enabled(true);
+    bsp_pwm_set_us(0, 1700);
+    bsp_pwm_set_us(2, 1700);
+    bsp_power_brick_enable(1);
+    mock_bsp_advance_time_ms(10);
+    const mock_physics_state_t *phys = mock_physics_get_state();
+    assert(phys->brick_currents_a[0] == 0.0f);
+    assert(phys->thruster_thrust_n[0] == 0.0f);
+    assert(phys->thruster_thrust_n[2] > 0.0f);
+    bsp_power_brick_disable_all();
+    mock_bsp_advance_time_ms(10);
+    assert(phys->brick_voltages_v[1] == 0.0f);
+    assert(phys->brick_currents_a[1] == 0.0f);
+    assert(phys->thruster_thrust_n[2] == 0.0f);
+}
+
 int main(void) {
     printf("Running 6-DOF Hydrodynamic and Electrical Plant Model Tests...\n");
 
     test_physics_initial_state();
+    test_disabled_brick();
     test_buoyancy_surface_restoration();
     test_horizontal_thruster_surge();
     test_vertical_dive_and_depth_sensor_sync();
