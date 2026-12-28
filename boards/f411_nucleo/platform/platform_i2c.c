@@ -150,7 +150,7 @@ uint8_t bsp_i2c_scan(void) {
     return count;
 }
 
-bool bsp_i2c_write(uint8_t addr, const uint8_t *data, uint16_t len) {
+static bool i2c_write(uint8_t addr, const uint8_t *data, uint16_t len, bool stop) {
     if (!i2c_ready || hcan1.Instance == CAN1) {
         return false;
     }
@@ -200,11 +200,18 @@ bool bsp_i2c_write(uint8_t addr, const uint8_t *data, uint16_t len) {
         }
     }
 
-    /* STOP */
-    i2c_sda(false);
-    i2c_scl(true);
-    i2c_sda(true);
+    /* After the ACK, SCL is low and SDA released. The read can issue
+     * its repeated START directly when no STOP is requested. */
+    if (stop) {
+        i2c_sda(false);
+        i2c_scl(true);
+        i2c_sda(true);
+    }
     return true;
+}
+
+bool bsp_i2c_write(uint8_t addr, const uint8_t *data, uint16_t len) {
+    return i2c_write(addr, data, len, true);
 }
 
 bool bsp_i2c_read(uint8_t addr, uint8_t *data, uint16_t len) {
@@ -271,7 +278,7 @@ rov_status_t bsp_i2c_mem_read(uint8_t addr, uint8_t reg, uint8_t *data, uint16_t
         return ROV_ERR_INVALID_ARG;
     }
 
-    if (!bsp_i2c_write(addr, &reg, 1U)) {
+    if (!i2c_write(addr, &reg, 1U, false)) {
         return ROV_ERROR;
     }
 

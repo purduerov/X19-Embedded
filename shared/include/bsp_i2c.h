@@ -53,7 +53,7 @@ void bsp_i2c_init(void);
 uint8_t bsp_i2c_scan(void);
 
 /**
- * @brief Read registers from an I2C peripheral.
+ * @brief Send a one-byte command and read the reply with a repeated START.
  * @param addr 7-bit I2C device address.
  * @param reg Starting register address.
  * @param data Destination buffer.

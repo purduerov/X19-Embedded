@@ -31,6 +31,9 @@ struct rov_i2c_bus {
     rov_status_t (*write)(void *ctx, uint8_t addr, const uint8_t *data, uint16_t len);
     rov_status_t (*read)(void *ctx, uint8_t addr, uint8_t *data, uint16_t len);
     bool (*probe)(void *ctx, uint8_t addr);
+    /* Optional command + repeated START + read. PMBus requires this transfer,
+     * unlike devices that retain a register pointer across a STOP. */
+    rov_status_t (*read_command)(void *ctx, uint8_t addr, uint8_t command, uint8_t *data, uint16_t len);
 };
 
 /**

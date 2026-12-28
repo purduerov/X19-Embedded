@@ -49,12 +49,3 @@ bool bsp_lm74700_status_ok(void) {
 float bsp_get_pcb_temperature_c(void) {
     return 24.5f;
 }
-
-bool bsp_pmbus_read_word(uint8_t pmbus_addr, uint8_t command, uint16_t *raw_word) {
-    (void)pmbus_addr;
-    (void)command;
-    if (raw_word) {
-        *raw_word = 0x0000;
-    }
-    return false;
-}

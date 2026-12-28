@@ -7,7 +7,7 @@
 #ifndef PMBUS_BRICK_H
 #define PMBUS_BRICK_H
 
-#include "rov_types.h"
+#include "rov_i2c.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -43,6 +43,7 @@ extern "C" {
 #define PMBUS_STATUS_TEMP    0x0004U
 
 typedef struct {
+    const rov_i2c_bus_t *bus;
     uint8_t pmbus_addr;
 
     float input_voltage_v;
@@ -56,10 +57,11 @@ typedef struct {
 /**
  * @brief Initialize a PMBus converter brick device.
  * @param dev Device structure.
+ * @param bus Transport supporting combined command reads.
  * @param pmbus_addr PMBus address from 0x40 through 0x44.
  * @return ROV_OK on success or an error status.
  */
-rov_status_t pmbus_brick_init(pmbus_brick_dev_t *dev, uint8_t pmbus_addr);
+rov_status_t pmbus_brick_init(pmbus_brick_dev_t *dev, const rov_i2c_bus_t *bus, uint8_t pmbus_addr);
 
 /**
  * @brief Read telemetry from a PMBus converter brick.

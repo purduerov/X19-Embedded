@@ -34,6 +34,11 @@ hal_status_t HAL_I2C_MASTER_PollForSlaveReady(hal_i2c_handle_t *bus, uint32_t ad
     bus->address = addr;
     return addr == (0x76U << 1) ? HAL_OK : HAL_ERROR;
 }
+hal_status_t HAL_I2C_MASTER_MemRead(hal_i2c_handle_t *bus, uint32_t addr, uint32_t reg, uint32_t size, void *data,
+                                    uint32_t len, uint32_t ms) {
+    assert(size == HAL_I2C_MEM_ADDR_8BIT && reg == 0x20U && data && len == 1U);
+    return HAL_I2C_MASTER_PollForSlaveReady(bus, addr, ms);
+}
 hal_status_t HAL_I2C_MASTER_Transmit(hal_i2c_handle_t *bus, uint32_t addr, const void *data, uint32_t len,
                                      uint32_t ms) {
     assert(data && len);
@@ -124,6 +129,9 @@ int main(void) {
     setup();
     uint8_t byte = 0;
     assert(bsp_i2c_probe(0x76U) && bsp_i2c_write(0x76U, &byte, 1) && bsp_i2c_read(0x76U, &byte, 1));
+    assert(bsp_i2c_mem_read(0x76U, 0x20U, &byte, 1U) == ROV_OK);
+    assert(bsp_i2c_mem_read(0x77U, 0x20U, &byte, 1U) == ROV_ERROR);
+    assert(bsp_i2c_mem_read(0x76U, 0x20U, NULL, 1U) == ROV_ERR_INVALID_ARG);
     assert(!bsp_i2c_read(0x77U, &byte, 1) && !bsp_i2c_write(0x76U, NULL, 1));
     assert(!bsp_i2c_read(0x76U, &byte, 0) && !bsp_i2c_probe(0x78U));
 

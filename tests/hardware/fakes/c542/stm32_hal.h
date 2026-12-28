@@ -35,6 +35,9 @@ void HAL_Delay(uint32_t ms);
 typedef struct {
     uint32_t address;
 } hal_i2c_handle_t;
+#define HAL_I2C_MEM_ADDR_8BIT 1U
+hal_status_t HAL_I2C_MASTER_MemRead(hal_i2c_handle_t *bus, uint32_t addr, uint32_t reg, uint32_t size, void *data,
+                                    uint32_t len, uint32_t ms);
 hal_status_t HAL_I2C_MASTER_Transmit(hal_i2c_handle_t *bus, uint32_t addr, const void *data, uint32_t len, uint32_t ms);
 hal_status_t HAL_I2C_MASTER_Receive(hal_i2c_handle_t *bus, uint32_t addr, void *data, uint32_t len, uint32_t ms);
 hal_status_t HAL_I2C_MASTER_PollForSlaveReady(hal_i2c_handle_t *bus, uint32_t addr, uint32_t ms);

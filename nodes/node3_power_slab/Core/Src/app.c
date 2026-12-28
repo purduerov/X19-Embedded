@@ -69,7 +69,9 @@ void node3_app_init(void) {
     g_can_ready = can_init();
 
     for (uint8_t i = 0; i < PMBUS_BRICK_COUNT; ++i) {
-        pmbus_brick_init(&g_pmbus_bricks[i], (uint8_t)(PMBUS_BRICK_ADDR_12V_0 + i));
+        if (pmbus_brick_init(&g_pmbus_bricks[i], bsp_i2c_bus(), (uint8_t)(PMBUS_BRICK_ADDR_12V_0 + i)) != ROV_OK) {
+            power_sequence_emergency_stop();
+        }
     }
 
     g_last_power_time = 0;

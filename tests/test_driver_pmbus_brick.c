@@ -4,6 +4,7 @@
  * @organization Purdue ROV
  */
 
+#include "bsp_i2c.h"
 #include "pmbus_brick.h"
 
 #include "mocks/mock_sensors.h"
@@ -33,7 +34,7 @@ static void test_pmbus_brick_driver(void) {
     pmbus_brick_dev_t dev;
 
     /* Negative test: NULL pointer */
-    assert(pmbus_brick_init(NULL, PMBUS_BRICK_ADDR_12V_0) == ROV_ERR_INVALID_ARG);
+    assert(pmbus_brick_init(NULL, bsp_i2c_bus(), PMBUS_BRICK_ADDR_12V_0) == ROV_ERR_INVALID_ARG);
 
     assert(pmbus_brick_read_telemetry(NULL) == ROV_ERR_INVALID_ARG);
 
@@ -42,7 +43,7 @@ static void test_pmbus_brick_driver(void) {
     assert(pmbus_brick_read_telemetry(&zeroed_dev) == ROV_ERR_INVALID_ARG);
 
     /* Valid initialization leaves unmeasured telemetry zeroed */
-    assert(pmbus_brick_init(&dev, PMBUS_BRICK_ADDR_12V_1) == ROV_OK);
+    assert(pmbus_brick_init(&dev, bsp_i2c_bus(), PMBUS_BRICK_ADDR_12V_1) == ROV_OK);
 
     assert(dev.pmbus_addr == PMBUS_BRICK_ADDR_12V_1);
     assert(float_near(dev.input_voltage_v, 0.0f));
@@ -137,23 +138,23 @@ static void test_pmbus_address_validation(void) {
 static void test_pmbus_brick_voltage_mapping(void) {
     pmbus_brick_dev_t dev;
 
-    assert(pmbus_brick_init(&dev, PMBUS_BRICK_ADDR_12V_0) == ROV_OK);
+    assert(pmbus_brick_init(&dev, bsp_i2c_bus(), PMBUS_BRICK_ADDR_12V_0) == ROV_OK);
     assert(float_near(dev.output_voltage_v, 0.0f));
 
-    assert(pmbus_brick_init(&dev, PMBUS_BRICK_ADDR_12V_1) == ROV_OK);
+    assert(pmbus_brick_init(&dev, bsp_i2c_bus(), PMBUS_BRICK_ADDR_12V_1) == ROV_OK);
     assert(float_near(dev.output_voltage_v, 0.0f));
 
-    assert(pmbus_brick_init(&dev, PMBUS_BRICK_ADDR_12V_2) == ROV_OK);
+    assert(pmbus_brick_init(&dev, bsp_i2c_bus(), PMBUS_BRICK_ADDR_12V_2) == ROV_OK);
     assert(float_near(dev.output_voltage_v, 0.0f));
 
-    assert(pmbus_brick_init(&dev, PMBUS_BRICK_ADDR_12V_3) == ROV_OK);
+    assert(pmbus_brick_init(&dev, bsp_i2c_bus(), PMBUS_BRICK_ADDR_12V_3) == ROV_OK);
     assert(float_near(dev.output_voltage_v, 0.0f));
 
-    assert(pmbus_brick_init(&dev, PMBUS_BRICK_ADDR_5V2) == ROV_OK);
+    assert(pmbus_brick_init(&dev, bsp_i2c_bus(), PMBUS_BRICK_ADDR_5V2) == ROV_OK);
     assert(float_near(dev.output_voltage_v, 0.0f));
 
     /* Invalid address */
-    assert(pmbus_brick_init(&dev, 0x45U) == ROV_ERR_INVALID_ARG);
+    assert(pmbus_brick_init(&dev, bsp_i2c_bus(), 0x45U) == ROV_ERR_INVALID_ARG);
 
     printf("[PASS] test_pmbus_brick_voltage_mapping\n");
 }
@@ -224,9 +225,83 @@ static void test_pmbus_status_word_faults(void) {
     printf("[PASS] test_pmbus_status_word_faults\n");
 }
 
+typedef struct {
+    uint8_t mode;
+    uint8_t fail_command;
+    uint16_t vout;
+    unsigned reads;
+} brick_fixture_t;
+
+static rov_status_t read_response(void *ctx, uint8_t addr, uint8_t command, uint8_t *data, uint16_t len) {
+    brick_fixture_t *brick = ctx;
+    assert(addr == 0x43U);
+    brick->reads++;
+    assert(len == (command == 0x20U ? 1U : 2U));
+    if (command == brick->fail_command)
+        return ROV_TIMEOUT;
+
+    switch (command) {
+    case 0x20U:
+        *data = brick->mode;
+        break;
+    case 0x88U:
+        data[0] = 0x00;
+        data[1] = 0xE3;
+        break;
+    case 0x8BU:
+        data[0] = (uint8_t)brick->vout;
+        data[1] = (uint8_t)(brick->vout >> 8U);
+        break;
+    case 0x8CU:
+        data[0] = 0x80;
+        data[1] = 0xC5;
+        break;
+    case 0x8DU:
+        data[0] = 0xD0;
+        data[1] = 0xE2;
+        break;
+    case 0x79U:
+        data[0] = 0x10;
+        data[1] = 0x40;
+        break;
+    default:
+        return ROV_ERROR;
+    }
+    return ROV_OK;
+}
+
+static void test_wire_transactions(void) {
+    brick_fixture_t fixture = {.mode = 0x14U, .vout = 0xC000U};
+    const rov_i2c_bus_t bus = {.ctx = &fixture, .read_command = read_response};
+    const rov_i2c_bus_t no_combined_reads = {0};
+    pmbus_brick_dev_t dev;
+    assert(pmbus_brick_init(&dev, NULL, 0x43U) == ROV_ERR_INVALID_ARG);
+    assert(pmbus_brick_init(&dev, &no_combined_reads, 0x43U) == ROV_ERR_INVALID_ARG);
+    assert(pmbus_brick_init(&dev, &bus, 0x43U) == ROV_OK);
+    assert(pmbus_brick_read_telemetry(&dev) == ROV_OK);
+    assert(fixture.reads == 6U);
+    assert(dev.input_voltage_v == 48.0f && dev.output_voltage_v == 12.0f);
+    assert(dev.output_current_a == -2.5f && dev.temperature_c == 45.0f && dev.status_word == 0x4010U);
+
+    fixture.mode = 0x1FU;
+    fixture.vout = 21;
+    assert(pmbus_brick_read_telemetry(&dev) == ROV_OK && dev.output_voltage_v == 10.5f);
+
+    /* Do not overwrite a good sample when the final status word times out. */
+    fixture.vout = 99;
+    fixture.fail_command = 0x79U;
+    assert(pmbus_brick_read_telemetry(&dev) == ROV_ERROR && dev.output_voltage_v == 10.5f);
+    fixture.mode = 0x20U;
+    fixture.reads = 0U;
+    fixture.fail_command = 0U;
+    assert(pmbus_brick_read_telemetry(&dev) == ROV_ERROR && fixture.reads == 1U);
+    assert(dev.output_voltage_v == 10.5f);
+}
+
 int main(void) {
     printf("Running PMBus Brick Driver Unit Tests...\n");
 
+    test_wire_transactions();
     test_pmbus_brick_driver();
     test_pmbus_linear11_conversion();
     test_pmbus_linear16_conversion();

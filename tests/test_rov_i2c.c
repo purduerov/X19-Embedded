@@ -62,7 +62,7 @@ static bool fake_probe(void *ctx, uint8_t addr) {
 static void test_mem_read_issues_pointer_write_then_read(void) {
     fake_bus_t b;
     uint8_t out[2] = {0};
-    rov_i2c_bus_t bus = {&b, fake_write, fake_read, fake_probe};
+    rov_i2c_bus_t bus = {&b, fake_write, fake_read, fake_probe, NULL};
 
     memset(&b, 0, sizeof(b));
     b.regs[0x10] = 0xABu;
@@ -78,7 +78,7 @@ static void test_mem_read_issues_pointer_write_then_read(void) {
 static void test_mem_write_sends_pointer_then_data(void) {
     fake_bus_t b;
     uint8_t value = 0x57u;
-    rov_i2c_bus_t bus = {&b, fake_write, fake_read, fake_probe};
+    rov_i2c_bus_t bus = {&b, fake_write, fake_read, fake_probe, NULL};
 
     memset(&b, 0, sizeof(b));
 
@@ -90,7 +90,7 @@ static void test_mem_write_sends_pointer_then_data(void) {
 static void test_mem_write_rejects_over_long_payload(void) {
     fake_bus_t b;
     uint8_t value[16] = {0};
-    rov_i2c_bus_t bus = {&b, fake_write, fake_read, fake_probe};
+    rov_i2c_bus_t bus = {&b, fake_write, fake_read, fake_probe, NULL};
 
     memset(&b, 0, sizeof(b));
 
@@ -101,7 +101,7 @@ static void test_mem_write_rejects_over_long_payload(void) {
 static void test_zero_length_transfers_are_rejected(void) {
     fake_bus_t b;
     uint8_t out[1] = {0};
-    rov_i2c_bus_t bus = {&b, fake_write, fake_read, fake_probe};
+    rov_i2c_bus_t bus = {&b, fake_write, fake_read, fake_probe, NULL};
 
     memset(&b, 0, sizeof(b));
 
@@ -120,7 +120,7 @@ static void test_null_bus_is_rejected(void) {
 static void test_write_error_propagates_before_read(void) {
     fake_bus_t b;
     uint8_t out[1] = {0};
-    rov_i2c_bus_t bus = {&b, fake_write, fake_read, fake_probe};
+    rov_i2c_bus_t bus = {&b, fake_write, fake_read, fake_probe, NULL};
 
     memset(&b, 0, sizeof(b));
     b.write_status = ROV_TIMEOUT;

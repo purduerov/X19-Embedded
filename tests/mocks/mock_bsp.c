@@ -488,9 +488,12 @@ static bool mock_bus_probe(void *ctx, uint8_t addr) {
     return is_depth_sensor(ctx, addr) || g_mock_i2c_present[addr];
 }
 
+static rov_status_t mock_bus_command(void *ctx, uint8_t addr, uint8_t command, uint8_t *data, uint16_t len);
+
 const rov_i2c_bus_t *bsp_i2c_bus(void) {
-    static const rov_i2c_bus_t bus = {NULL, mock_bus_write, mock_bus_read, mock_bus_probe};
-    static const rov_i2c_bus_t control_bus = {&depth_address, mock_bus_write, mock_bus_read, mock_bus_probe};
+    static const rov_i2c_bus_t bus = {NULL, mock_bus_write, mock_bus_read, mock_bus_probe, mock_bus_command};
+    static const rov_i2c_bus_t control_bus = {&depth_address, mock_bus_write, mock_bus_read, mock_bus_probe,
+                                              mock_bus_command};
     return mock_can_get_current_node() == ROV_NODE_CONTROL_BOARD ? &control_bus : &bus;
 }
 
@@ -540,7 +543,7 @@ static bool mock_linear11(float value, uint16_t *word) {
     return false;
 }
 
-bool bsp_pmbus_read_word(uint8_t addr, uint8_t command, uint16_t *raw_word) {
+static bool mock_brick_response(uint8_t addr, uint8_t command, uint16_t *raw_word) {
     if (raw_word == NULL || addr < PMBUS_BRICK_ADDR_12V_0 || addr > PMBUS_BRICK_ADDR_5V2) {
         return false;
     }
@@ -577,6 +580,22 @@ bool bsp_pmbus_read_word(uint8_t addr, uint8_t command, uint16_t *raw_word) {
     default:
         return false;
     }
+}
+
+static rov_status_t mock_bus_command(void *ctx, uint8_t addr, uint8_t command, uint8_t *data, uint16_t len) {
+    (void)ctx;
+    if (!data || len != (command == PMBUS_CMD_VOUT_MODE ? 1U : 2U)) {
+        return ROV_ERR_INVALID_ARG;
+    }
+    uint16_t word;
+    if (!mock_brick_response(addr, command, &word)) {
+        return ROV_ERROR;
+    }
+    data[0] = (uint8_t)word;
+    if (len == 2U) {
+        data[1] = (uint8_t)(word >> 8U);
+    }
+    return ROV_OK;
 }
 
 void bsp_watchdog_init(uint32_t timeout_ms) {

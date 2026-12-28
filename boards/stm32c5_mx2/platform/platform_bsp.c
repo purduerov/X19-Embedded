@@ -89,6 +89,15 @@ bool bsp_i2c_read(uint8_t addr, uint8_t *data, uint16_t len) {
     return HAL_I2C_MASTER_Receive(mx_i2c1_i2c_gethandle(), (uint32_t)addr << 1U, data, len, 5U) == HAL_OK;
 }
 
+rov_status_t bsp_i2c_mem_read(uint8_t addr, uint8_t reg, uint8_t *data, uint16_t len) {
+    if (addr > 0x7FU || !data || !len)
+        return ROV_ERR_INVALID_ARG;
+    return HAL_I2C_MASTER_MemRead(mx_i2c1_i2c_gethandle(), (uint32_t)addr << 1U, reg, HAL_I2C_MEM_ADDR_8BIT, data, len,
+                                  5U) == HAL_OK
+               ? ROV_OK
+               : ROV_ERROR;
+}
+
 bool bsp_i2c_probe(uint8_t addr) {
     return addr >= 0x08U && addr <= 0x77U &&
            HAL_I2C_MASTER_PollForSlaveReady(mx_i2c1_i2c_gethandle(), (uint32_t)addr << 1U, 5U) == HAL_OK;

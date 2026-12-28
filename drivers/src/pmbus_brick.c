@@ -1,11 +1,10 @@
 /**
  * @file pmbus_brick.c
- * @brief Mornsun Isolated DC-DC Converter Brick PMBus Driver Implementation.
+ * @brief Isolated DC-DC Converter Brick PMBus Driver Implementation.
  * @organization Purdue ROV
  */
 
 #include "pmbus_brick.h"
-#include "bsp.h"
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>
@@ -23,64 +22,41 @@ float pmbus_linear11_to_float(uint16_t raw_value) {
     return ldexpf(result, exponent);
 }
 
-rov_status_t pmbus_brick_init(pmbus_brick_dev_t *dev, uint8_t pmbus_addr) {
-    if (dev == NULL) {
+rov_status_t pmbus_brick_init(pmbus_brick_dev_t *dev, const rov_i2c_bus_t *bus, uint8_t pmbus_addr) {
+    if (!dev || !bus || !bus->read_command || !pmbus_brick_address_valid(pmbus_addr)) {
         return ROV_ERR_INVALID_ARG;
     }
-
-    if (!pmbus_brick_address_valid(pmbus_addr)) {
-        return ROV_ERR_INVALID_ARG;
-    }
-
     memset(dev, 0, sizeof(*dev));
-
+    dev->bus = bus;
     dev->pmbus_addr = pmbus_addr;
-
     return ROV_OK;
 }
 
+static bool read_word(const pmbus_brick_dev_t *dev, uint8_t command, uint16_t *word) {
+    uint8_t bytes[2];
+    if (dev->bus->read_command(dev->bus->ctx, dev->pmbus_addr, command, bytes, sizeof(bytes)) != ROV_OK) {
+        return false;
+    }
+    *word = (uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8U);
+    return true;
+}
+
 rov_status_t pmbus_brick_read_telemetry(pmbus_brick_dev_t *dev) {
-    if (dev == NULL) {
+    if (!dev || !dev->bus || !dev->bus->read_command || !pmbus_brick_address_valid(dev->pmbus_addr)) {
         return ROV_ERR_INVALID_ARG;
     }
 
-    if (!pmbus_brick_address_valid(dev->pmbus_addr)) {
-        return ROV_ERR_INVALID_ARG;
-    }
-
-    uint16_t raw_vout_mode = 0U;
-    uint16_t raw_vin = 0U;
-    uint16_t raw_vout = 0U;
-    uint16_t raw_iout = 0U;
-    uint16_t raw_temp = 0U;
-    uint16_t raw_status = 0U;
-
-    if (!bsp_pmbus_read_word(dev->pmbus_addr, PMBUS_CMD_VOUT_MODE, &raw_vout_mode)) {
+    /* VOUT_MODE is a Read Byte command. Only LINEAR16 is supported. */
+    uint8_t raw_vout_mode;
+    if (dev->bus->read_command(dev->bus->ctx, dev->pmbus_addr, PMBUS_CMD_VOUT_MODE, &raw_vout_mode, 1U) != ROV_OK ||
+        (raw_vout_mode & 0xE0U) != 0U) {
         return ROV_ERROR;
     }
 
-    /* Only LINEAR16 mode (bits 7:5 == 0) is supported. */
-    if ((raw_vout_mode & 0xE0U) != 0U) {
-        return ROV_ERROR;
-    }
-
-    if (!bsp_pmbus_read_word(dev->pmbus_addr, PMBUS_CMD_READ_VIN, &raw_vin)) {
-        return ROV_ERROR;
-    }
-
-    if (!bsp_pmbus_read_word(dev->pmbus_addr, PMBUS_CMD_READ_VOUT, &raw_vout)) {
-        return ROV_ERROR;
-    }
-
-    if (!bsp_pmbus_read_word(dev->pmbus_addr, PMBUS_CMD_READ_IOUT, &raw_iout)) {
-        return ROV_ERROR;
-    }
-
-    if (!bsp_pmbus_read_word(dev->pmbus_addr, PMBUS_CMD_READ_TEMPERATURE1, &raw_temp)) {
-        return ROV_ERROR;
-    }
-
-    if (!bsp_pmbus_read_word(dev->pmbus_addr, PMBUS_CMD_STATUS_WORD, &raw_status)) {
+    uint16_t raw_vin, raw_vout, raw_iout, raw_temp, raw_status;
+    if (!read_word(dev, PMBUS_CMD_READ_VIN, &raw_vin) || !read_word(dev, PMBUS_CMD_READ_VOUT, &raw_vout) ||
+        !read_word(dev, PMBUS_CMD_READ_IOUT, &raw_iout) || !read_word(dev, PMBUS_CMD_READ_TEMPERATURE1, &raw_temp) ||
+        !read_word(dev, PMBUS_CMD_STATUS_WORD, &raw_status)) {
         return ROV_ERROR;
     }
 
