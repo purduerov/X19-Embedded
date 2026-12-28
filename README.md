@@ -347,13 +347,13 @@ cmake -B build-native -G Ninja
 cmake --build build-native
 
 # Run the host-side logic, protocol, and driver regression suite
-ctest --test-dir build-native -E "^target_" --output-on-failure
+ctest --test-dir build-native -E "^target_bsp_" --no-tests=error --output-on-failure
 
-# Run target startup and board-I/O readiness checks (expected to fail until implemented)
-ctest --test-dir build-native -R "^target_" --output-on-failure
+# Check remaining board-I/O requirements separately
+ctest --test-dir build-native -R "^target_bsp_" --no-tests=error --output-on-failure
 ```
 
-The `target_*` acceptance checks compile each node's real `main.c` and `bsp.c` against a strict fake HAL. They check startup peripheral initialization, GPIO setup, CAN bring-up, actuator outputs, and live power-sensor values. These checks are intentionally red while target firmware integration is incomplete; their assertion output identifies the missing contract. The 25 host-side CTest executables exercise application logic with mocked hardware and are not evidence that target firmware is ready.
+The required suite includes startup checks for all three nodes and both G474 entry points. Three `target_bsp_*` checks remain red. Node 1 lacks verified leak and cutoff pins. Node 2 needs an independent physical stop for both timer banks. Node 3 lacks logic-rail sensing, independent enables and diode status.
 
 The host SIL now rejects solenoid commands that energize both coils of a double-acting valve and verifies that an E-stop clears pneumatics and prevents later commands from re-energizing them. The deterministic frame fuzzer also checks that oversized frames are rejected and records accepted input volume.
 
@@ -378,8 +378,6 @@ The `build_and_lint.yml` workflow runs the Python SIL surface as a **blocking** 
 
 Every server-backed test skips cleanly when the native engine is missing, and `python -m unittest` still exits 0 on a skip, so the CI step does not trust the exit code alone: it counts the results and fails when fewer than 250 tests reported `ok` or when anything skipped at all.
 
-Host SIL results and target readiness are different things. A green run above is evidence about application logic, CAN protocol serialization, the 20 Hz deadman contract, and the dashboard and stimulus tooling, all against mocked peripherals. It is not evidence about STM32 startup, vendor HAL integration, peripheral timing, pin configuration, FDCAN, or electrical behavior, and no physical hardware has been validated. Target readiness is the separate `continue-on-error` step, where five of the six acceptance contracts fail today, each for its own reason: nodes 1 and 3 for the missing CubeMX startup and peripheral-init calls, node 1's BSP for its leak-probe inputs and emergency-cutoff output, node 2's for the solenoid outputs and the emergency-brake cutoff and latch, and node 3's for INA237 and TMP1075 sourcing, the converter enable pins, and the ideal-diode status pin.
-
 [`docs/sil_simulation_guide.md`](docs/sil_simulation_guide.md) documents the working commands, the deadman and arming semantics, the exit-status contract, and how to tell a real pass from a silent skip.
 
 Target-only startup, pin, FDCAN, and hardware sensor integration blockers are tracked in [`docs/target-integration-blockers.md`](docs/target-integration-blockers.md).
@@ -400,38 +398,13 @@ Target-only startup, pin, FDCAN, and hardware sensor integration blockers are tr
    - Inject synthetic physics into Bosch BME280, TE MS5837-30BA, TI INA226/237, ST/Bosch 6-axis IMUs, and TI TPS25990 PMBus bricks.
    - Verifies driver conversions (hydrostatic depth formula, power calculations, quaternion normalization) against exact mathematical baselines.
 
-### Test Coverage Summary (25 CTest Executables)
+### Test coverage
 
-| Test Executable | Target Layer | Verification Scope |
-| :--- | :--- | :--- |
-| `test_can_protocol` | Shared Core | Zero-copy byte serialization and bit fidelity for all CAN arbitration IDs (`0x100`, `0x110`, `0x200`, `0x210`, `0x300`). |
-| `test_pwm_ramp` | Shared Math | 1 kHz slew-rate limiter ($2\,\mu\text{s/ms}$), parametric cubic exponential curve ($a=0.65$), bounds clamping. |
-| `test_safety` | Shared Safety | Watchdog timer expiration, heartbeat loss tracking ($>100\,\text{ms}$), emergency break latch. |
-| `test_i2c_recovery` | Shared Recovery | Automated 9-clock bus-clearing sequence for unsticking hung I2C slave devices. |
-| `test_timesync` | Shared Time Sync | Master, request, response processing, and clock-offset behavior. |
-| `test_bsp` | Board Support Package | Mock clock, PWM, solenoid, leak probe, and emergency brake behavior. |
-| `test_driver_bme280` | Driver Layer | Bosch BME280 enclosure pressure, humidity, and temperature acquisition with NULL guards. |
-| `test_driver_ms5837` | Driver Layer | Hydrostatic depth conversion from absolute millibar pressure ($h = \Delta P / (\rho g)$). |
-| `test_driver_ina226` | Driver Layer | Bus voltage, shunt current, and wattage calculation ($P = V \times I$). |
-| `test_driver_tcan1044` | Driver Layer | TI TCAN1044 high-speed CAN FD transceiver state machine and standby mode control. |
-| `test_driver_tps25990` | Driver Layer | TI TPS25990 PMBus converter brick telemetry and status reporting. |
-| `test_driver_lsm6dsoxtr`| Driver Layer | 6-axis IMU angular rate acquisition and Madgwick quaternion normalization. |
-| `test_driver_bmi270` | Driver Layer | BMI270 initialization and inertial data conversion through mocked sensor registers. |
-| `test_driver_ina237` | Driver Layer | INA237 voltage, current, power, and status conversions. |
-| `test_driver_tmp1075` | Driver Layer | TMP1075 temperature-register conversion and edge handling. |
-| `test_driver_dshot` | Driver Layer | DShot / BDShot ESC protocol and telemetry decoder driver. |
-| `test_driver_pmbus_brick` | Driver Layer | PMBus brick command, telemetry, and status decoding. |
-| `test_mock_physics` | SIL Plant Model | Buoyancy, motion, orientation, thruster load, and sensor synchronization. |
-| `test_node1_pi_shield` | Node 1 App | Sealed enclosure vacuum decay, humidity spike ($>80\%$), floor leak probe contact, 10 Hz telemetry, instant `0x001` E-Stop broadcast. |
-| `test_node2_control_board`| Node 2 App | 8x PWM slew ramping, 250 ms heartbeat timeout and automatic recovery, `0x001` emergency break cutoff, 10-ch solenoids, 100 Hz nav telemetry stream. |
-| `test_node3_power_slab` | Node 3 App | 5-brick PMBus telemetry, 48V tether monitoring, 25A overcurrent trip, 85 C overtemp protection, `0x005` eFuse Fault Alert broadcast. |
-| `test_multi_node_bus` | Full Vehicle Stack | Concurrent multi-node simulation (Pi Core + Node 1 + Node 2 + Node 3) verifying pilot control, depth changes, leak event, and instant distributed cutoff. |
-| `test_sil_safety` | SIL Safety | Heartbeat watchdog shutdown, emergency-break latency, and solenoid interlocks across nodes. |
-| `test_sil_power` | SIL Power | eFuse overcurrent response and power telemetry cadence. |
-| `test_sil_fuzz` | SIL Fault Injection | Deterministic malformed-frame input and Control Board bus-off failsafe/recovery. |
-| `test_sil_burnin` | SIL Stability | 100,000 neutral cycles and 10,000 alternating command/ramp cycles. |
-
-These 25 native executables are registered with CTest. The Python bridge integration test runs separately from CTest, from the multi-repository workspace rather than from this repository's CI, and can be run locally with `python tests/sil_companion_bridge/test_full_system_sil.py`. It covers ZMQ/Protobuf, simulated pilot commands, telemetry, emergency stop, and solenoid output through the host bridge server.
+The [SIL guide](docs/sil_simulation_guide.md#6-ctest-suite) lists the registered
+host suites. A CTest manifest check keeps that table in sync. Run
+`python tests/sil_companion_bridge/test_full_system_sil.py` from the
+multi-repository workspace to exercise the X19-Core and X19-Surface
+ZeroMQ/Protobuf path.
 
 ---
 

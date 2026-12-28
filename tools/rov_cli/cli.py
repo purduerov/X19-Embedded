@@ -282,7 +282,7 @@ Examples:
         else:
             if args.regex:
                 cmd += ["-R", args.regex]
-            cmd += ["-E", "^target_"]
+            cmd += ["-E", "^target_bsp_"]
         if args.node and args.node != "all":
             cmd += ["-L", f"node:{args.node}"]
         if args.suite:

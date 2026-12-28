@@ -30,7 +30,7 @@ the companion schema supplies it. Consumers must detect stale samples.
 
 ## 1. Overview
 
-The X19 SIL framework enables testing **100% of subsea STM32 microcontroller firmware state machines**, CAN FD protocol serialization, and companion computer communications on host machines (Windows, macOS, Linux/WSL2, and CI).
+SIL runs the node applications, CAN FD serialization and simulated companion links on a host. Physical peripheral timing and wiring require separate checks.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -234,9 +234,9 @@ For automated continuous integration, long-term stability runs, and rapid batch 
 
 ---
 
-## 6. Comprehensive CTest Suite (36 Test Targets)
+## 6. CTest suite
 
-The host SIL suite comprises 36 `test_*` targets testing the test framework itself, shared firmware libraries, hardware drivers, the mock BSP, domain services, plant physics, and cross-node integration:
+CTest registers the following host suites. Section 7.8 covers the additional startup and board-I/O checks.
 
 | # | Test Target | Description |
 |---|---|---|
@@ -377,70 +377,49 @@ The same gate under bash, which is what CI runs, can use the glob directly:
 python -m py_compile tests/sil_dashboard/*.py tests/sil_companion_bridge/*.py tools/can_stimulus.py tools/node2_stimulus.py
 ```
 
-The `tests/sil_stimulus/` suites import only the Python standard library, this repository's own modules, and `streamlit` (which `tests/sil_dashboard/dashboard_app.py` imports at module scope). `streamlit` is therefore required, not optional: `test_dashboard_app.py` raises `SkipTest` from `setUpModule` when `dashboard_app.py` cannot be imported, which costs all 55 of its tests at once. Install it before running the discovery:
+Install the packages used by the Python CI checks before discovery.
 
-```powershell
-python -m pip install --upgrade "streamlit>=1.40,<2"
+```bash
+python -m pip install --upgrade "streamlit>=1.40,<2" python-can cantools
 ```
 
-That bound is the single source of truth for CI: the workflow step holds it in one variable, installs from it, and then greps this guide for the same string, so the two cannot drift apart silently. If you change one, change both or the step fails. Use `--upgrade` locally too, or a Streamlit already installed outside the range will simply be kept.
+CI uses Python 3.14. The companion suite also needs `pyzmq`, `protobuf`,
+and the sibling X19-Core and X19-Surface checkouts. The single-repository
+CI job syntax-checks the companion scripts. Run the full bridge test in a
+multi-repository workspace.
 
-The 26 tests in `test_dashboard_control.py` cover the 20 Hz deadman in the client itself and need no Streamlit at all, so a missing install degrades to 229 passing plus 55 skipped rather than to a total loss.
+### 7.7 Detecting skipped tests
 
-CI runs Python 3.14, because that is the interpreter this suite was verified on: the passing result, the timing, the companion result, and the log shape all come from 3.14. The pin is a choice, not a necessity — the suite was also run end to end on 3.11.15 and passed there too, so the code is not version-fragile.
+Run discovery with `-v` and set `X19_SIL_SERVER` to the built executable.
+A missing server skips the integration tests. A missing Streamlit installation
+can skip a whole module with a single skip entry. Python can exit successfully
+in either case. Read the final summary and check that the expected modules
+ran. CI fails on any skip or fewer than 250 passing SIL tests.
 
-The counts below are the size of the suite **at the moment each row was measured**. The suite has grown since the 3.11 row was taken, so treat that row as evidence that the *code* runs on 3.11, not as the current count. The current count is 336, verified on 3.14.
-
-| Interpreter | Streamlit | Result |
-| :--- | :--- | :--- |
-| 3.14.x (the newest 3.14 release; CI pins `'3.14'`) | 1.64.0 | `Ran 336 tests in 217.312s` — `OK`, `skipped=0`, exit 0 |
-| 3.14.0 | 1.64.0 | `Ran 284 tests in 213.870s` — `OK`, exit 0 |
-| 3.11.15 | 1.64.0 | `Ran 284 tests in 212.034s` — `OK`, exit 0 |
-
-If you add tests, re-run the discovery on every row you want to keep quoting and update the counts. A stale count in this table is worse than no table: it is the kind of second, quietly-drifting description of coverage that the rest of this section exists to prevent.
-
-CI pins `3.14`, not `3.14.0`: `actions/setup-python` resolves a partial version to the newest release in that series, so a runner is on whatever 3.14.x is current. The second row is a 3.14.0 measurement, and the exact patch release a runner lands on is the one thing in this table CI does not pin — which is why the count and skip assertions below exist rather than a version assertion.
-
-If you change the pin, re-run the discovery on the new version before trusting it. A version error that raises is loud and self-correcting; the dangerous direction is one that turns into a skip, which is why the CI step asserts on the executed-test count and on the skip count rather than on the exit code.
-
-`tests/sil_companion_bridge/` additionally needs `pyzmq`, `protobuf`, and sibling `X19-Core` and `X19-Surface` checkouts, so run it from the multi-repository workspace rather than from this repository alone.
-
-Continuous integration runs the same discovery with `streamlit` installed, and that step is **blocking**: it is the only automated path over these suites, and it runs on every push and pull request. The suite takes roughly 3.5 minutes on a developer machine, most of it the unavoidable 3000 ms simulated arming gate that several tests must pay against a fresh engine of their own. That cost is acceptable here — the same job already cross-compiles every node and runs CTest — and no subset is carved out, because a maintained allowlist would silently drop checks from CI, which is the failure class this flow exists to prevent.
-
-### 7.7 A pass and a skip are not the same thing
-
-Every server-backed test skips cleanly, per test, when the native engine cannot be found — and **`python -m unittest` still exits 0 on a skip**, so an all-skipped run is indistinguishable from green by exit code alone. A skip means "this was not verified here", never "this passed".
-
-To tell a real pass from a silent skip:
-
-- Run with `-v`. Each skip prints its reason, so the log names exactly what was not verified.
-- Read the trailing summary. A bare `OK` means everything ran; `OK (skipped=N)` means N checks were not verified.
-- Check that the count is non-trivial. A real run is 336 `ok` lines; a run where every line says `skipped` is a skip, not a pass.
-- Remember that one missing dependency can cost a whole module. `test_dashboard_app.py` skips all 55 of its tests at once when `streamlit` is absent, and reports that as a single skip, so `OK (skipped=1)` does not mean one test was skipped.
-- Confirm the engine was found. Point `X19_SIL_SERVER` at the binary (7.5) instead of relying on the default search, so a renamed or relocated build tree cannot silently convert the suite into skips.
-
-Continuous integration applies the same rule, and enforces it rather than only reporting it. The step prints its `ok` and `skipped` counts and then asserts on both: it fails when fewer than **250** tests reported `ok`, and it fails on **any** skip at all. The floor catches the catastrophic cases (a total skip reads `ok=0`; a whole-module skip reads `ok=229`); the zero-skip rule catches the partial cases no floor can, such as a future release renaming `streamlit.testing.v1`, where only the 7 AppTest tests skip and the count still reads a comfortable 277.
-
-### 7.8 Host SIL results are not target readiness
-
-These suites verify the **host** simulation: application logic, CAN protocol serialization, the deadman contract, and the dashboard and stimulus tooling, all against mocked peripherals. They do not build or validate STM32 startup code, vendor HAL integration, peripheral timing, pin configuration, FDCAN, or electrical behavior.
-
-Target readiness is a separate, currently **red** CTest group:
+### 7.8 Startup and hardware readiness
 
 ```powershell
-ctest --test-dir build-native -R "^target_" --output-on-failure
+ctest --test-dir build-native -E "^target_bsp_" --no-tests=error --output-on-failure
+ctest --test-dir build-native -R "^target_bsp_" --no-tests=error --output-on-failure
 ```
 
-Five of the six fail today, and each fails for its own reason, so read the one you are chasing rather than assuming a shared cause:
+The first command is required in CI. It includes all five startup checks.
+Node 1 and Node 3 call fake HAL functions from their real entry points.
+The C542 test runs the real Node 2 entry point and generated `mx_system_init`
+with fake peripherals. It injects an error at each stage and checks the
+successful path reaches `app_main`. The root and standalone G474 checks
+scan their respective entry points for ordered calls. The latter two
+can catch a deleted call but cannot establish runtime behavior.
 
-| Test | Fails because |
-| :--- | :--- |
-| `target_startup_node1` | `HAL_Init`, `SystemClock_Config`, `MX_GPIO_Init`, `MX_FDCAN1_Init`, and `MX_I2C1_Init` never run before `app_main` (5 failures) |
-| `target_startup_node3` | the same five startup calls (5 failures) |
-| `target_bsp_node1` | no CAN controller in `bsp_init`, leak probes 0 and 1 not configured as pulled-up inputs, emergency cutoff not configured as an output (4 failures). **No solenoid assertion at all** — this is the Pi Shield, which has none. |
-| `target_bsp_node2` | no CAN controller, solenoid outputs not initialized as GPIO outputs, **nine of the ten** solenoid bits do not drive their own output, the emergency brake does not assert the hardware cutoff and does not expose the latch (13 failures) |
-| `target_bsp_node3` | no CAN controller, logic voltage not sourced from INA237 data, PCB temperature not sourced from TMP1075 data, converter enable pins not initialized as outputs, ideal-diode status pin not initialized as a pulled-up input (5 failures). **Neither solenoids nor the emergency brake** — this is the Power Slab, which has neither. |
+The second command reports three outstanding board requirements. CI
+shows the failures separately with `continue-on-error`.
 
-`target_startup_node2` passes, and it is not the same kind of check as its two siblings. Nodes 1 and 3 are compiled contracts: `tests/CMakeLists.txt` builds `hardware/test_target_startup.c` against the node's real `main.c` under a strict fake HAL. Node 2's is a **text scan** — `cmake -P tests/hardware/check_node2_startup.cmake` reads `nodes/node2_control_board/Core/Src/main.c` and asserts, by `string(FIND)`, that eight calls appear in order (`HAL_Init`, `SystemClock_Config`, `MX_GPIO_Init`, `MX_FDCAN1_Init`, `MX_I2C1_Init`, `MX_TIM1_Init`, `MX_TIM8_Init`, `app_main`). It passes because node 2's `main.c` is fully CubeMX-generated at 553 lines, while the `main.c` of nodes 1 and 3 are 26-line hand-written stubs that call `app_main()` and nothing else. So node 2 passing is weaker evidence than a compiled pass, not a different flavour of the same evidence.
+| Test | Remaining requirement |
+|---|---|
+| `target_bsp_node1` | Map both leak probes and the emergency cutoff to verified pins. |
+| `target_bsp_node2` | Verify an independent physical stop for both DShot banks. The C542 pin map lacks TIM1_BKIN. |
+| `target_bsp_node3` | Provide an independent logic-rail measurement, controllable converter enables and a real diode-status source. |
 
-In CI that whole step is deliberately `continue-on-error`. A green host SIL run is not evidence that any of the failing contracts work, and **no physical hardware has been validated**. The remaining blockers are tracked in [`target-integration-blockers.md`](target-integration-blockers.md).
+The active C542 and G474 platform tests exercise output requests with fake
+HALs. Physical power removal, pin routing, bus timing and startup on each
+board require [target integration and bench checks](target-integration-blockers.md).

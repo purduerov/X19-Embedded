@@ -26,7 +26,7 @@
       "configurePreset": "sil-debug",
       "filter": {
         "exclude": {
-          "name": "^target_"
+          "name": "^target_bsp_"
         }
       },
       "output": {"outputOnFailure": true}
@@ -37,7 +37,7 @@
       "configurePreset": "sil-release",
       "filter": {
         "exclude": {
-          "name": "^target_"
+          "name": "^target_bsp_"
         }
       },
       "output": {"outputOnFailure": true}
@@ -48,7 +48,7 @@
       "configurePreset": "coverage",
       "filter": {
         "exclude": {
-          "name": "^target_"
+          "name": "^target_bsp_"
         }
       },
       "output": {"outputOnFailure": true}

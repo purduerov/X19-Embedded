@@ -385,12 +385,35 @@ endfunction()
 
 add_target_startup_contract(1 node1_pi_shield)
 
-add_test(
-    NAME target_startup_node2
-    COMMAND ${CMAKE_COMMAND}
-        "-DMAIN_SOURCE=${PROJECT_SOURCE_DIR}/nodes/node2_control_board/Core/Src/main.c"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/hardware/check_node2_startup.cmake"
+# MX2 uses HAL2 system initialization and TIM2/TIM1. Both G474 builds
+# instead use the HAL1 entry points with static TIM1/TIM8 initializers.
+set_source_files_properties(${C542_BOARD}/main.c PROPERTIES COMPILE_DEFINITIONS "main=target_firmware_entrypoint")
+# The vendor status enum exceeds signed int in pre-C23 builds. Restrict
+# this exception to the generated source that directly includes mx_def.h.
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(${C542_BOARD}/generated/hal/mx_system.c PROPERTIES COMPILE_OPTIONS "-Wno-pedantic")
+endif()
+add_executable(test_target_startup_node2
+    hardware/test_c542_startup.c
+    ${C542_BOARD}/main.c
+    ${C542_BOARD}/generated/hal/mx_system.c
 )
+target_include_directories(test_target_startup_node2 BEFORE PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/hardware/fakes/c542
+    ${PROJECT_SOURCE_DIR}/nodes/node2_control_board/Core/Inc
+)
+target_include_directories(test_target_startup_node2 SYSTEM PRIVATE ${C542_BOARD}/generated/hal)
+add_test(NAME target_startup_node2 COMMAND test_target_startup_node2)
+set_tests_properties(target_startup_node2 PROPERTIES TIMEOUT 5)
+function(add_g474_startup_check variant g474_entry)
+    add_test(NAME target_startup_g474_${variant}
+        COMMAND ${CMAKE_COMMAND}
+            "-DMAIN_SOURCE=${PROJECT_SOURCE_DIR}/${g474_entry}/Core/Src/main.c"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/hardware/check_node2_startup.cmake"
+    )
+endfunction()
+add_g474_startup_check(root boards/g474_nucleo)
+add_g474_startup_check(standalone nodes/node2_control_board)
 
 add_target_startup_contract(3 node3_power_slab)
 

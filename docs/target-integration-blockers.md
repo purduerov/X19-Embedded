@@ -99,7 +99,8 @@ local CAN backend cannot prove delivery, motion or cutoff.
 
 ## Verification boundary
 
-The host build and non-target CTest suite pass. The target readiness checks are
-intentionally not treated as passing evidence, and the ARM cross-toolchain
-build requires the repository's `arm-none-eabi` toolchain and generated target
-files.
+The [startup checks](sil_simulation_guide.md#78-startup-and-hardware-readiness)
+run in the required host suite. Each `target_bsp_*` test still reports a
+board integration gap. A fake HAL cannot prove electrical behavior.
+The C542 cross build also requires the vendor packs described in the
+[CubeMX2 workflow](cubemx2_workflow.md).

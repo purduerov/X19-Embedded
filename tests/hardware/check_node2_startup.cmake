@@ -17,7 +17,9 @@ set(EXPECTED_CALLS
     "MX_GPIO_Init()"
     "MX_FDCAN1_Init()"
     "MX_I2C1_Init()"
+    "MX_SPI1_Init()"
     "MX_TIM1_Init()"
+    "MX_TIM6_Init()"
     "MX_TIM8_Init()"
     "app_main()"
 )
@@ -38,4 +40,4 @@ foreach(CALL IN LISTS EXPECTED_CALLS)
     set(PREVIOUS_POSITION ${POSITION})
 endforeach()
 
-message(STATUS "Node 2 generated startup order passed")
+message(STATUS "G474 startup order passed for ${MAIN_SOURCE}")

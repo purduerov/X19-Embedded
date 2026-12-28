@@ -4,7 +4,7 @@
 
 int target_firmware_entrypoint(void);
 
-enum { EVENT_HAL_INIT, EVENT_CLOCK, EVENT_GPIO, EVENT_FDCAN, EVENT_I2C, EVENT_TIM1, EVENT_TIM8, EVENT_APP };
+enum { EVENT_HAL_INIT, EVENT_CLOCK, EVENT_GPIO, EVENT_FDCAN, EVENT_I2C, EVENT_APP };
 static int s_events[16];
 static unsigned s_event_count;
 static unsigned s_failures;
@@ -41,12 +41,6 @@ void MX_FDCAN1_Init(void) {
 void MX_I2C1_Init(void) {
     RECORD(EVENT_I2C);
 }
-void MX_TIM1_Init(void) {
-    RECORD(EVENT_TIM1);
-}
-void MX_TIM8_Init(void) {
-    RECORD(EVENT_TIM8);
-}
 void bsp_emergency_brake_trip(void) {}
 void bsp_power_brick_disable_all(void) {}
 
@@ -76,10 +70,6 @@ int main(void) {
     require_before_app(EVENT_GPIO, "MX_GPIO_Init");
     require_before_app(EVENT_FDCAN, "MX_FDCAN1_Init");
     require_before_app(EVENT_I2C, "MX_I2C1_Init");
-#if TARGET_NODE == 2
-    require_before_app(EVENT_TIM1, "MX_TIM1_Init");
-    require_before_app(EVENT_TIM8, "MX_TIM8_Init");
-#endif
 
     if (s_failures != 0U) {
         printf("Node %d target startup readiness: %u failure(s)\n", TARGET_NODE, s_failures);

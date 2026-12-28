@@ -121,7 +121,7 @@ ctest --preset sil-debug
 
 `sil-release` provides the corresponding release configuration in a separate build directory.
 
-Host SIL targets compile and link natively out-of-the-box. Running `ctest --preset sil-debug` executes the 25 host test suites while excluding unfinished `target_*` acceptance contracts until physical target bring-up is completed.
+`ctest --preset sil-debug` runs the host and startup checks. Use `python rov.py test --target` to include the outstanding board-I/O readiness checks described in [target integration blockers](target-integration-blockers.md).
 
 ---
 

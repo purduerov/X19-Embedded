@@ -7,6 +7,17 @@
 #include <stdint.h>
 
 typedef enum { HAL_OK, HAL_ERROR } hal_status_t;
+/* Only the interfaces called by the generated mx_system.c startup path. */
+#define __WEAK
+#define HAL_ICACHE_IT_NONE 0U
+typedef struct {
+    unsigned instance;
+} hal_icache_handle_t, hal_fdcan_handle_t;
+hal_status_t HAL_Init(void);
+hal_status_t HAL_ICACHE_Start(hal_icache_handle_t *cache, uint32_t interrupts);
+void HAL_IncTick(void);
+void HAL_CORTEX_SYSTICK_IRQHandler(void);
+
 typedef enum { HAL_GPIOA, HAL_GPIOB } hal_gpio_t;
 typedef enum { HAL_GPIO_PIN_RESET, HAL_GPIO_PIN_SET } hal_gpio_pin_state_t;
 enum { HAL_GPIO_MODE_OUTPUT, HAL_GPIO_OUTPUT_PUSHPULL, HAL_GPIO_PULL_NO, HAL_GPIO_SPEED_FREQ_LOW };
