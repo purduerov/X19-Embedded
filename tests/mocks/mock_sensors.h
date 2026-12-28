@@ -39,7 +39,7 @@ void mock_sensors_set_imu(const imu_data_t *data);
 bool mock_sensors_get_imu(imu_data_t *data);
 
 /**
- * @brief Inject TPS25990 PMBus converter brick telemetry.
+ * @brief Inject converter telemetry by PMBus address offset (0..3 for 12 V, 4 for 5.2 V).
  */
 void mock_sensors_set_tps25990(uint8_t brick_idx, float v_in, float v_out, float i_out, float temp_c, uint16_t status);
 bool mock_sensors_get_tps25990(uint8_t brick_idx, float *v_in, float *v_out, float *i_out, float *temp_c,

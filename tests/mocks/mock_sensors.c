@@ -25,7 +25,7 @@ static struct {
     float temp_c;
     uint16_t status;
     bool valid;
-} g_mock_tps[5];
+} g_mock_tps[PMBUS_BRICK_COUNT];
 
 void mock_sensors_reset(void) {
     /* Nominal atmospheric defaults */
@@ -43,9 +43,9 @@ void mock_sensors_reset(void) {
     g_mock_imu.data.status = 3;
     g_mock_imu.valid = true;
 
-    for (int i = 0; i < 5; i++) {
+    for (uint8_t i = 0; i < PMBUS_BRICK_COUNT; i++) {
         g_mock_tps[i].v_in = 48.0f;
-        g_mock_tps[i].v_out = (i == 0) ? 5.2f : 12.0f;
+        g_mock_tps[i].v_out = (i == PMBUS_BRICK_5V2_INDEX) ? 5.2f : 12.0f;
         g_mock_tps[i].i_out = 2.0f;
         g_mock_tps[i].temp_c = 35.0f;
         g_mock_tps[i].status = 0;
@@ -88,7 +88,7 @@ bool mock_sensors_get_imu(imu_data_t *data) {
 }
 
 void mock_sensors_set_tps25990(uint8_t brick_idx, float v_in, float v_out, float i_out, float temp_c, uint16_t status) {
-    if (brick_idx < 5) {
+    if (brick_idx < PMBUS_BRICK_COUNT) {
         g_mock_tps[brick_idx].v_in = v_in;
         g_mock_tps[brick_idx].v_out = v_out;
         g_mock_tps[brick_idx].i_out = i_out;
@@ -100,7 +100,7 @@ void mock_sensors_set_tps25990(uint8_t brick_idx, float v_in, float v_out, float
 
 bool mock_sensors_get_tps25990(uint8_t brick_idx, float *v_in, float *v_out, float *i_out, float *temp_c,
                                uint16_t *status) {
-    if (brick_idx >= 5 || !g_mock_tps[brick_idx].valid)
+    if (brick_idx >= PMBUS_BRICK_COUNT || !g_mock_tps[brick_idx].valid)
         return false;
     if (v_in)
         *v_in = g_mock_tps[brick_idx].v_in;

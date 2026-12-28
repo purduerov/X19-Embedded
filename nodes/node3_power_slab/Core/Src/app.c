@@ -20,10 +20,9 @@
 #include "rov_safety.h"
 #include "safety_service.h"
 #include <math.h>
-#include <string.h>
 
-static rov_power_telemetry_t g_power_telemetry;
-static pmbus_brick_dev_t g_pmbus_bricks[5];
+_Static_assert(PMBUS_BRICK_5V2_INDEX == 4U, "four 12 V rails must precede the logic rail");
+static pmbus_brick_dev_t g_pmbus_bricks[PMBUS_BRICK_COUNT];
 static uint32_t g_last_power_time = 0;
 static bool g_can_ready = false;
 static bool g_fault_alert_latched = false;
@@ -59,18 +58,14 @@ void node3_app_init(void) {
 
     g_can_ready = can_init();
 
-    for (int i = 0; i < 5; i++) {
-        pmbus_brick_init(&g_pmbus_bricks[i], (uint8_t)(0x40 + i));
+    for (uint8_t i = 0; i < PMBUS_BRICK_COUNT; ++i) {
+        pmbus_brick_init(&g_pmbus_bricks[i], (uint8_t)(PMBUS_BRICK_ADDR_12V_0 + i));
     }
 
-    memset(&g_power_telemetry, 0, sizeof(g_power_telemetry));
-    g_power_telemetry.tether_voltage_mv = 48000;
-    g_power_telemetry.v5_voltage_mv = 5200;
     g_last_power_time = 0;
     g_fault_alert_latched = false;
     if (!g_can_ready) {
         power_sequence_emergency_stop();
-        g_power_telemetry.status_flags = 0x0001U;
     }
 }
 
@@ -101,6 +96,7 @@ void node3_app_step(void) {
     if (current_time - g_last_power_time >= (1000 / ROV_POWER_TELEMETRY_FREQ_HZ)) {
         g_last_power_time = current_time;
 
+        rov_power_telemetry_t sample = {0};
         float total_tether_power_w = 0.0f;
         float total_tether_current_a = 0.0f;
         float measured_tether_voltage_v = 0.0f;
@@ -110,18 +106,12 @@ void node3_app_step(void) {
         int16_t max_temp_c_tenths = INT16_MIN;
         bool temp_valid = false;
 
-        for (int i = 0; i < 5; i++) {
+        for (uint8_t i = 0; i < PMBUS_BRICK_COUNT; ++i) {
             rov_status_t status = pmbus_brick_read_telemetry(&g_pmbus_bricks[i]);
             if (status != ROV_OK || !isfinite(g_pmbus_bricks[i].input_voltage_v) ||
                 !isfinite(g_pmbus_bricks[i].output_voltage_v) || !isfinite(g_pmbus_bricks[i].output_current_a) ||
                 !isfinite(g_pmbus_bricks[i].temperature_c)) {
                 fault_detected = true;
-                if (i == 0) {
-                    g_power_telemetry.v5_voltage_mv = 0;
-                    g_power_telemetry.v5_current_ma = 0;
-                } else {
-                    g_power_telemetry.v12_current_ma[i - 1] = 0;
-                }
                 continue;
             }
 
@@ -130,14 +120,14 @@ void node3_app_step(void) {
                 measured_tether_voltage_v = g_pmbus_bricks[i].input_voltage_v;
             }
 
-            if (i == 0) {
+            if (i == PMBUS_BRICK_5V2_INDEX) {
                 float v5_voltage_mv = g_pmbus_bricks[i].output_voltage_v * 1000.0f;
                 float v5_current_ma = g_pmbus_bricks[i].output_current_a * 1000.0f;
                 if (!node3_u16_value_valid(v5_voltage_mv) || !node3_u16_value_valid(v5_current_ma)) {
                     fault_detected = true;
                 }
-                g_power_telemetry.v5_voltage_mv = node3_to_u16(v5_voltage_mv);
-                g_power_telemetry.v5_current_ma = node3_to_u16(v5_current_ma);
+                sample.v5_voltage_mv = node3_to_u16(v5_voltage_mv);
+                sample.v5_current_ma = node3_to_u16(v5_current_ma);
                 if (g_pmbus_bricks[i].output_current_a > ROV_LOGIC_RAIL_MAX_CURRENT_A) {
                     overcurrent_fault = true;
                 }
@@ -146,7 +136,7 @@ void node3_app_step(void) {
                 if (!node3_u16_value_valid(v12_current_ma)) {
                     fault_detected = true;
                 }
-                g_power_telemetry.v12_current_ma[i - 1] = node3_to_u16(v12_current_ma);
+                sample.v12_current_ma[i] = node3_to_u16(v12_current_ma);
                 if (g_pmbus_bricks[i].output_current_a > ROV_BRICK_MAX_CURRENT_A) {
                     overcurrent_fault = true;
                 }
@@ -206,30 +196,28 @@ void node3_app_step(void) {
         }
 
         fault_detected = fault_detected || thermal_fault || overcurrent_fault;
-        g_power_telemetry.tether_voltage_mv = node3_to_u16(tether_voltage_mv);
-        g_power_telemetry.tether_current_ma = node3_to_u16(tether_current_ma);
-        g_power_telemetry.pcb_temp_c = temp_valid ? max_temp_c_tenths : 0;
+        sample.tether_voltage_mv = node3_to_u16(tether_voltage_mv);
+        sample.tether_current_ma = node3_to_u16(tether_current_ma);
+        sample.pcb_temp_c = temp_valid ? max_temp_c_tenths : 0;
 
         if (fault_detected) {
-            g_power_telemetry.status_flags |= 0x0001; /* Fault bit */
+            sample.status_flags |= 0x0001; /* Fault bit */
             power_sequence_emergency_stop();
             safety_emergency_trip();
 
             /* Broadcast Priority 0 eFuse Fault Alert (0x005) once per fault. */
             if (!g_fault_alert_latched) {
-                uint8_t alert[8] = {0xEF, 0x01, (uint8_t)(g_power_telemetry.status_flags & 0xFF), 0, 0, 0, 0, 0};
+                uint8_t alert[8] = {0xEF, 0x01, (uint8_t)(sample.status_flags & 0xFF), 0, 0, 0, 0, 0};
                 if (can_send_emergency(ROV_CAN_ID_EFUSE_FAULT_ALERT, alert, sizeof(alert))) {
                     g_fault_alert_latched = true;
                 }
             }
-        } else {
-            g_power_telemetry.status_flags &= (uint16_t)~0x0001U;
         }
 
         /* Stream 0x300 Power Telemetry over CAN FD */
         uint8_t tx_buf[64];
         size_t packed_len = 0;
-        if (rov_can_pack_power_telemetry(&g_power_telemetry, tx_buf, sizeof(tx_buf), &packed_len) == ROV_OK) {
+        if (rov_can_pack_power_telemetry(&sample, tx_buf, sizeof(tx_buf), &packed_len) == ROV_OK) {
             can_send(ROV_CAN_ID_POWER_TELEMETRY, tx_buf, (uint8_t)packed_len);
         }
 

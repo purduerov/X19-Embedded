@@ -28,11 +28,12 @@ static void setup(void) {
 void test_node3_nominal_telemetry(void) {
     setup();
 
-    /* Configure 5 PMBus bricks: 5.2V @ 2A, and 4x 12V @ 5A */
-    mock_sensors_set_tps25990(0, 48.0f, 5.2f, 2.0f, 32.0f, 0);
-    for (int i = 1; i < 5; i++) {
-        mock_sensors_set_tps25990((uint8_t)i, 48.0f, 12.0f, 5.0f, 38.0f, 0);
+    /* The four 12 V channels at 0x40..0x43 must each keep their own slot.
+     * The adjacent 5.2 V converter is at 0x44. */
+    for (uint8_t i = 0; i < 4; i++) {
+        mock_sensors_set_tps25990(i, 48.0f, 12.0f, 5.0f + (float)i, 38.0f, 0);
     }
+    mock_sensors_set_tps25990(4, 48.0f, 5.2f, 2.0f, 32.0f, 0);
 
     node3_app_init();
 
@@ -54,7 +55,9 @@ void test_node3_nominal_telemetry(void) {
     assert(pwr.tether_voltage_mv == 48000);
     assert(pwr.v5_voltage_mv == 5200);
     assert(pwr.v5_current_ma == 2000);
-    assert(pwr.v12_current_ma[0] == 5000);
+    for (uint8_t i = 0; i < 4; ++i) {
+        assert(pwr.v12_current_ma[i] == 5000U + i * 1000U);
+    }
     assert(pwr.pcb_temp_c == 380); /* 38.0 C */
     assert((pwr.status_flags & 0x0001) == 0);
 
@@ -334,8 +337,8 @@ void test_node3_app_fault_latches_the_sequencer(void) {
     setup();
 
     /* Nominal bricks, then one overcurrent on the 12 V rail. */
-    mock_sensors_set_tps25990(0, 48.0f, 5.2f, 2.0f, 32.0f, 0);
-    for (int i = 1; i < 5; i++) {
+    mock_sensors_set_tps25990(PMBUS_BRICK_5V2_INDEX, 48.0f, 5.2f, 2.0f, 32.0f, 0);
+    for (int i = 0; i < 4; ++i) {
         mock_sensors_set_tps25990((uint8_t)i, 48.0f, 12.0f, 5.0f, 38.0f, 0);
     }
 
@@ -402,7 +405,7 @@ static void test_received_stop(void) {
 static void test_temperature_limits(void) {
     setup();
     for (uint8_t i = 0; i < 5; ++i) {
-        mock_sensors_set_tps25990(i, 48.0f, i == 0 ? 5.2f : 12.0f, 1.0f, 10.0f, 0);
+        mock_sensors_set_tps25990(i, 48.0f, i == PMBUS_BRICK_5V2_INDEX ? 5.2f : 12.0f, 1.0f, 10.0f, 0);
     }
     node3_app_init();
     mock_bsp_set_pcb_temperature_c(12.0f);

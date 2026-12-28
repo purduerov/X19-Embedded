@@ -354,11 +354,11 @@ void mock_physics_step(float dt_s) {
         imu.status = 3;
         mock_sensors_set_imu(&imu);
 
-        /* TPS25990 Bricks: brick 0 is 5.2V logic rail; bricks 1..4 are 12V thruster bricks */
-        mock_sensors_set_tps25990(0, g_phys.tether_voltage_48v, 5.2f, 2.5f, 30.0f, 0x0000);
+        /* Address slots 0..3 feed thrusters. Slot 4 supplies the logic rail. */
+        mock_sensors_set_tps25990(PMBUS_BRICK_5V2_INDEX, g_phys.tether_voltage_48v, 5.2f, 2.5f, 30.0f, 0x0000);
         for (uint8_t i = 0; i < 4; i++) {
             uint16_t status = g_phys.efuse_tripped[i] ? 0x0800 : 0x0000;
-            mock_sensors_set_tps25990((uint8_t)(i + 1), g_phys.tether_voltage_48v, g_phys.brick_voltages_v[i],
+            mock_sensors_set_tps25990(i, g_phys.tether_voltage_48v, g_phys.brick_voltages_v[i],
                                       g_phys.brick_currents_a[i], g_phys.brick_temps_c[i], status);
         }
 

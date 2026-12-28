@@ -3304,9 +3304,9 @@ SIL_ENV_PAYLOAD_LEN = 20  # packed rov_env_telemetry_t (17 B fields + 3 B CAN FD
 # eight thrusters at neutral the load increases as the sequencer enables bricks.
 SIL_TETHER_MV = 48000  # mock_physics.c:80 holds the tether at 48.0 V;
                        # nodes/node3_power_slab/Core/Src/app.c:176-181 scales it by 1000
-SIL_V5_MV = 5200       # mock_physics.c:350 writes 5.2 V for brick 0 (the logic rail);
+SIL_V5_MV = 5200       # mock_physics.c:350 writes 5.2 V for address 0x44 (the logic rail);
                        # node3 app.c:100-105
-SIL_V5_MA = 2500       # mock_physics.c:350 writes 2.5 A for brick 0; node3 app.c:101-106
+SIL_V5_MA = 2500       # mock_physics.c:350 writes 2.5 A for address 0x44; node3 app.c:101-106
 # mock_physics.c:176 sums two thruster currents per brick and
 # mock_physics.c:71-74 gives a neutral thruster 0.2 A, so 0.4 A per brick;
 # node3 app.c:111-115 scales that by 1000.
@@ -4017,12 +4017,12 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
                 self.assertEqual(
                     record.v5_voltage_mv,
                     SIL_V5_MV,
-                    f"0x300 frame {index}: node3 app.c:105 publishes brick 0's output rail",
+                    f"0x300 frame {index}: node3 app.c:105 publishes the logic converter's output rail",
                 )
                 self.assertEqual(
                     record.v5_current_ma,
                     SIL_V5_MA,
-                    f"0x300 frame {index}: node3 app.c:106 publishes brick 0's load current",
+                    f"0x300 frame {index}: node3 app.c:106 publishes the logic converter's load current",
                 )
                 # The first sample can arrive during the 500 ms stability
                 # interval or the following 50 ms stagger. Only a prefix of

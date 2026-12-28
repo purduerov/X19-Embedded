@@ -186,17 +186,17 @@ static void test_tps25990_brick_indexing(void) {
     /* Advance 1 step (10 ms) so physics updates mock sensors */
     mock_bsp_advance_time_ms(10);
 
-    /* Brick 0 must be 5.2V logic rail (5.2V, 2.5A, 30.0C) */
+    /* Address 0x44 must be 5.2V logic rail (5.2V, 2.5A, 30.0C) */
     float v_in = 0.0f, v_out = 0.0f, i_out = 0.0f, temp_c = 0.0f;
     uint16_t status = 0;
-    assert(mock_sensors_get_tps25990(0, &v_in, &v_out, &i_out, &temp_c, &status));
+    assert(mock_sensors_get_tps25990(PMBUS_BRICK_5V2_INDEX, &v_in, &v_out, &i_out, &temp_c, &status));
     assert(fabsf(v_out - 5.2f) < 0.01f);
     assert(fabsf(i_out - 2.5f) < 0.01f);
     assert(fabsf(temp_c - 30.0f) < 0.01f);
     assert(fabsf(v_in - 48.0f) < 0.01f);
 
-    /* Bricks 1..4 are 12V thruster bricks */
-    for (uint8_t b = 1; b <= 4; b++) {
+    /* Bricks 0..3 are 12V thruster bricks */
+    for (uint8_t b = 0; b < 4; b++) {
         assert(mock_sensors_get_tps25990(b, &v_in, &v_out, &i_out, &temp_c, &status));
         assert(v_out > 11.9f);
         assert(temp_c >= 25.0f);
