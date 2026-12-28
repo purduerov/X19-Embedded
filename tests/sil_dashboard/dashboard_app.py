@@ -808,7 +808,10 @@ UPLINK (mock sensors to dashboard views):
 
         st.divider()
         st.subheader("10-Channel Pneumatic Solenoid Drivers (AO3400A)")
-        st.caption("5 Double-Acting SMC SY3400-6U1-NA Valves switched via CAN ID 0x110.")
+        st.caption(
+            "CAN 0x110 controls five valve pairs. A selected coil stays on until the command "
+            "changes, the thrust heartbeat expires, or a safety stop clears the outputs."
+        )
 
         sol_cols = st.columns(5)
         new_mask = 0
@@ -823,12 +826,7 @@ UPLINK (mock sensors to dashboard views):
                     new_mask |= (1 << (valve * 2 + 1))
 
         if new_mask != client.solenoid_mask:
-            # send_solenoids refuses a mask that energises both coils of any valve
-            # (rov_can_protocol.c:120-126 zeroes the whole mask for one) and leaves
-            # the recorded target alone, so this diff keeps proposing the same mask
-            # on the next render until the operator clears a coil.  The reason is
-            # shown below rather than swallowed: a silently ignored toggle is the
-            # same "the UI says one thing and the board does another" failure.
+            # Keep the last valid target until the operator resolves a conflict.
             client.send_solenoids(new_mask)
         st.caption(
             f"Command target 0x{client.solenoid_mask:03X} · mock readback 0x{client.actual_solenoid_mask:03X} · "

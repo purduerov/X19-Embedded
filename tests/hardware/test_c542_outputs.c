@@ -60,6 +60,13 @@ void HAL_GPIO_WritePin(hal_gpio_t port, uint32_t pins, hal_gpio_pin_state_t stat
         outputs[port] |= pins;
     else
         outputs[port] &= ~pins;
+
+    /* Check each intermediate write, including valves split across ports. */
+    assert(!((outputs[HAL_GPIOA] & HAL_GPIO_PIN_7) && (outputs[HAL_GPIOB] & HAL_GPIO_PIN_0)));
+    assert(!((outputs[HAL_GPIOB] & HAL_GPIO_PIN_1) && (outputs[HAL_GPIOB] & HAL_GPIO_PIN_2)));
+    assert(!((outputs[HAL_GPIOB] & HAL_GPIO_PIN_3) && (outputs[HAL_GPIOA] & HAL_GPIO_PIN_15)));
+    assert(!((outputs[HAL_GPIOB] & HAL_GPIO_PIN_15) && (outputs[HAL_GPIOB] & HAL_GPIO_PIN_14)));
+    assert(!((outputs[HAL_GPIOB] & HAL_GPIO_PIN_13) && (outputs[HAL_GPIOB] & HAL_GPIO_PIN_12)));
 }
 void HAL_GPIO_TogglePin(hal_gpio_t port, uint32_t pins) {
     outputs[port] ^= pins;
@@ -144,6 +151,14 @@ int main(void) {
         assert((configured[port] & pin) && outputs[port] == pin && outputs[1 - port] == 0U);
         assert(bsp_solenoid_get() == (1U << i));
     }
+
+    bsp_solenoid_set(0x02AAU);
+    bsp_solenoid_set(0x0155U);
+    assert(bsp_solenoid_get() == 0x0155U);
+    bsp_solenoid_set(0x02AAU);
+    assert(bsp_solenoid_get() == 0x02AAU);
+    bsp_solenoid_set(0x0003U);
+    assert(bsp_solenoid_get() == 0U && !outputs[0] && !outputs[1]);
 
     /* A distinct high bit per ESC checks every DMA slot and both reset rows. */
     for (unsigned ch = 0; ch < 8; ++ch)

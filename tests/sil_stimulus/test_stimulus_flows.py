@@ -672,21 +672,15 @@ class TestStimulusPwmAndSolenoidValidation(unittest.TestCase):
 
     def test_solenoid_check_explains_the_interlock_instead_of_reporting_a_zero_mask(self):
         """
-        Invariant: an invalid mask fails *before* the wire and names the interlock.
-
-        ``rov_can_unpack_solenoid_cmd`` zeroes the whole mask and returns
-        ``ROV_ERR_INVALID_ARG`` when both coils of a valve are energised, and
-        ``node2_app_step`` then skips ``bsp_solenoid_set`` entirely.  The readback
-        would therefore still show whatever mask was there before, which says
-        nothing about the frame just sent.  Reporting that stale (or zero) mask
-        as a pass or as an actuation failure would be the wrong reason.
+        Reject an invalid mask locally and explain why the firmware would
+        clear all solenoid outputs.
         """
         backend = FakeBackend(statuses=[status(solenoids=0)] * 8)
         tester = VehicleStimulusTester(backend)
         result = tester.test_node2_solenoid(0x0003)
         self.assertFalse(result.passed)
         self.assertIn("valve 0", result.detail)
-        self.assertIn("rov_can_unpack_solenoid_cmd", result.detail)
+        self.assertIn("would clear all outputs", result.detail)
         self.assertEqual(backend.sent, [], "An invalid mask must never reach the transport")
 
     def test_solenoid_check_fails_when_no_readback_arrives(self):
@@ -3866,16 +3860,8 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
         """
         A single-coil valve mask, on the real board.
 
-        ``SMOKE_SOLENOID_MASK`` (0x0001, valve 0 coil A) is the known-good input:
-        it energises exactly one of the two opposing coils per valve, so the
-        interlock at shared/src/rov_can_protocol.c:120-126 accepts it and
-        nodes/node2_control_board/Core/Src/app.c:150-153 actually calls
-        ``bsp_solenoid_set``. A mask with both coils of a pair set would be
-        zeroed and rejected, and the readback would then report the *previous*
-        mask - which is why the mask is validated before it is used as evidence.
-
-        Asserts the change rather than the value: a snapshot showing the mask
-        must be preceded by one that did not, and followed by one back at 0x0000.
+        Valve 0 coil A (0x0001) passes the interlock. Require an observed
+        transition to that mask and then back to zero.
         """
         mask = can_stimulus.SMOKE_SOLENOID_MASK
         self.assertIsNone(

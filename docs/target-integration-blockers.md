@@ -74,6 +74,22 @@ generated map. Its software brake shuts down both DShot timers, but
 the pin map has no TIM1_BKIN input. The separate Node 2 hardware readiness
 check remains red pending an independent cutoff for both banks.
 
+## Pneumatic timing
+
+Node 2 treats CAN 0x110 as a level command. With the ESC gate open, the
+selected coils stay on until the mask changes, the thrust heartbeat expires
+(after 250 ms) or a safety stop clears them. A fresh heartbeat alone does
+not restore a cleared mask. Sending both coils of a pair clears the bank.
+The C542 releases outgoing GPIOs before asserting new ones. This ordering
+does not establish dead time at the coil or prove the valve has shifted.
+
+Keep this behavior for #81 pending a bench check. The specified SY3400
+family has an exhaust center, so ending a 100 ms pulse could vent the work
+ports before travel finishes. Confirm the fitted valve, coil duty rating,
+plumbing and safe position with pressure removed before testing powered
+operation. See the [SMC ordering table](https://smc-static-resources-prd.s3.eu-central-1.amazonaws.com/products/catalogues/SY-3-position_leaflet_en.pdf#page=3)
+and [valve diagrams](https://content2.smcetech.com/pdf/SY_3000.pdf#page=95).
+
 ## Sensor integration
 
 The BME280, INA226, INA237, and TMP1075 drivers read the injected I2C bus

@@ -7,6 +7,7 @@
 #include "bsp_actuator.h"
 #include "dshot.h"
 #include "rov_parameters.h"
+#include "rov_safety.h"
 #include "safety_service.h"
 
 static int16_t g_thruster_throttle[ROV_NUM_THRUSTERS];
@@ -71,21 +72,9 @@ int16_t thruster_get_throttle(uint8_t channel) {
 }
 
 void solenoid_set_mask(uint16_t mask) {
-    if (safety_is_tripped()) {
-        bsp_solenoid_set(0);
-        return;
-    }
-
-    uint16_t clean_mask = (uint16_t)(mask & 0x03FFU);
-    for (uint8_t valve = 0U; valve < ROV_NUM_SOLENOIDS; valve++) {
-        uint16_t pair_mask = (uint16_t)(0x3U << (valve * 2U));
-        if ((clean_mask & pair_mask) == pair_mask) {
-            bsp_solenoid_set(0);
-            return;
-        }
-    }
-
-    bsp_solenoid_set(clean_mask);
+    if (safety_is_tripped() || rov_solenoid_has_conflict(mask))
+        mask = 0U;
+    bsp_solenoid_set(mask & ROV_SOLENOID_MASK);
 }
 
 uint16_t solenoid_get_mask(void) {

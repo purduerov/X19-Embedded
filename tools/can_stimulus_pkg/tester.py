@@ -693,18 +693,8 @@ class VehicleStimulusTester:
         """
         Actuate a solenoid mask and require the board to report exactly that mask.
 
-        The mask is validated against the real interlock first, because an invalid
-        mask cannot be used as evidence.  ``shared/src/rov_can_protocol.c:118-126``
-        masks to ten channels and then rejects any valve with both opposing coils
-        energised by zeroing the *whole* mask and returning ``ROV_ERR_INVALID_ARG``;
-        ``app.c:150-153`` only calls ``bsp_solenoid_set`` on ``ROV_OK``, so the
-        hardware keeps its previous mask.  A tool that sent such a mask and then
-        read back a stale or all-zero mask would be reporting the wrong thing
-        entirely, so the check refuses it up front and says why.
-
-        A neutral thruster command is resent while polling: once the ESC gate is
-        open, a heartbeat lapse calls ``node2_force_neutral()``, which zeroes the
-        solenoids (``app.c:49-52,182-189``).
+        Reject conflicting pairs locally. Sending one would clear all solenoid
+        outputs. Send neutral thrust while polling to keep the heartbeat live.
         """
         name = "node2_solenoid"
         if not isinstance(mask, int) or isinstance(mask, bool):
@@ -736,10 +726,8 @@ class VehicleStimulusTester:
                 False,
                 f"mask 0x{mask:04X} energises both opposing coils of valve {conflict} "
                 f"(bits {2 * conflict} and {2 * conflict + 1}, pair mask 0x{pair_mask:04X}). "
-                "rov_can_unpack_solenoid_cmd (shared/src/rov_can_protocol.c:120-126) zeroes the "
-                "whole mask and returns ROV_ERR_INVALID_ARG, and app.c:150-153 then skips "
-                "bsp_solenoid_set, so the readback would still show the previous mask and say "
-                "nothing about this frame. Re-run with a single-coil mask such as "
+                "Sending this mask would clear all outputs on the solenoid bank. "
+                "Re-run with a single-coil mask such as "
                 f"0x{SMOKE_SOLENOID_MASK:04X} (valve 0 coil A).",
             )
 

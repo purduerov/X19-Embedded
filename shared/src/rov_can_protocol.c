@@ -6,6 +6,7 @@
 
 #include "rov_can_protocol.h"
 #include "rov_parameters.h"
+#include "rov_safety.h"
 #include <string.h>
 
 const uint16_t rov_control_filters[ROV_CONTROL_FILTER_COUNT][2] = {
@@ -121,15 +122,10 @@ rov_status_t rov_can_unpack_solenoid_cmd(const uint8_t *buffer, size_t len, rov_
     if (len < sizeof(rov_solenoid_cmd_t))
         return ROV_ERR_INVALID_ARG;
     memcpy(cmd, buffer, sizeof(rov_solenoid_cmd_t));
-    /* Mask to 10 valid channels (bits 0..9) */
-    cmd->solenoid_mask &= 0x03FF;
-    /* Each double-acting valve has opposing coils; never accept both at once. */
-    for (uint8_t valve = 0; valve < ROV_NUM_SOLENOIDS; valve++) {
-        uint16_t pair_mask = (uint16_t)(0x3u << (valve * 2u));
-        if ((cmd->solenoid_mask & pair_mask) == pair_mask) {
-            cmd->solenoid_mask = 0;
-            return ROV_ERR_INVALID_ARG;
-        }
+    cmd->solenoid_mask &= ROV_SOLENOID_MASK;
+    if (rov_solenoid_has_conflict(cmd->solenoid_mask)) {
+        cmd->solenoid_mask = 0U;
+        return ROV_ERR_INVALID_ARG;
     }
     return ROV_OK;
 }

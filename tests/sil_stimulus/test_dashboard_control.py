@@ -305,20 +305,8 @@ class TestDashboardControlStateMachine(unittest.TestCase):
 
 class TestSolenoidInterlock(unittest.TestCase):
     """
-    Invariant: the UI cannot ask for a mask the firmware rejects wholesale.
-
-    ``shared/src/rov_can_protocol.c:120-126`` walks the five valves and, for any
-    valve with BOTH coils energised, zeroes the whole mask and returns
-    ``ROV_ERR_INVALID_ARG``; ``nodes/node2_control_board/Core/Src/app.c:150-153``
-    then skips ``bsp_solenoid_set`` entirely, so the outputs keep whatever mask
-    was already there. ``tools/can_stimulus.py`` refuses such a mask and explains
-    exactly that, and the dashboard's ten independent toggles could produce one
-    anyway: valve 0 Extend on (0x001), then valve 1 Retract (0x007) energises both
-    coils of valve 1, the firmware zeroes the mask, and valve 0 silently drops too
-    while the UI records 0x007 as the command target.
-
-    The rule now lives with the code that packs 0x110, so the tool and the UI
-    cannot hold two copies of a firmware decision that will drift.
+    The UI and CLI must refuse conflicting pairs before sending a command
+    that would clear every solenoid, including those on unrelated valves.
     """
 
     def test_the_tool_and_the_client_share_one_interlock_rule(self):
@@ -367,7 +355,7 @@ class TestSolenoidInterlock(unittest.TestCase):
             "never applied it",
         )
         self.assertIn("both coils of valve 0", client.last_solenoid_refusal)
-        self.assertIn("rov_can_protocol.c:120-126", client.last_solenoid_refusal)
+        self.assertIn("would clear all outputs", client.last_solenoid_refusal)
 
     def test_a_valid_mask_still_goes_out_unchanged(self):
         client = self._armed_client()

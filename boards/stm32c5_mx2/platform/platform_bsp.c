@@ -11,6 +11,7 @@
 #include "mx_i2c1.h"
 #include "platform_dshot.h"
 #include "rov_parameters.h"
+#include "rov_safety.h"
 #include "stm32_hal.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -137,16 +138,21 @@ uint16_t bsp_pwm_get_us(uint8_t channel) {
 }
 
 void bsp_solenoid_set(uint16_t mask) {
-    uint16_t clamped = mask & 0x03FFU;
-    if (g_emergency_tripped) {
-        clamped = 0U;
-    }
-    g_solenoid_mask = clamped;
+    mask &= ROV_SOLENOID_MASK;
+    if (g_emergency_tripped || rov_solenoid_has_conflict(mask))
+        mask = 0U;
 
-    for (uint32_t i = 0U; i < ROV_NUM_SOLENOID_CHANNELS; i++) {
-        hal_gpio_pin_state_t state = ((clamped & (1U << i)) != 0U) ? HAL_GPIO_PIN_SET : HAL_GPIO_PIN_RESET;
-        HAL_GPIO_WritePin(k_solenoid_pins[i].port, k_solenoid_pins[i].pin, state);
+    /* Some valves span two GPIO ports. Release outgoing coils on both
+     * ports before asserting any new ones. Leave held coils undisturbed. */
+    for (unsigned i = 0U; i < ROV_NUM_SOLENOID_CHANNELS; ++i) {
+        if ((mask & (1U << i)) == 0U)
+            HAL_GPIO_WritePin(k_solenoid_pins[i].port, k_solenoid_pins[i].pin, HAL_GPIO_PIN_RESET);
     }
+    for (unsigned i = 0U; i < ROV_NUM_SOLENOID_CHANNELS; ++i) {
+        if ((mask & (1U << i)) != 0U)
+            HAL_GPIO_WritePin(k_solenoid_pins[i].port, k_solenoid_pins[i].pin, HAL_GPIO_PIN_SET);
+    }
+    g_solenoid_mask = mask;
 }
 
 uint16_t bsp_solenoid_get(void) {

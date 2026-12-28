@@ -7,6 +7,7 @@
 #ifndef ROV_SAFETY_H
 #define ROV_SAFETY_H
 
+#include "rov_parameters.h"
 #include "rov_types.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -19,6 +20,19 @@ extern "C" {
 #define ROV_LEAK_HUMIDITY_MAX_PCT            (80.0f)
 #define ROV_PCB_MAX_SAFE_TEMP_C              (50.0f)
 #define ROV_BRICK_MAX_SAFE_TEMP_C            (85.0f)
+
+#define ROV_SOLENOID_MASK ((1U << ROV_NUM_SOLENOID_CHANNELS) - 1U)
+
+/* Each pair is one valve. The same interlock applies to the CAN decoder,
+ * actuator service and raw board writes, including direct diagnostics. */
+static inline bool rov_solenoid_has_conflict(uint16_t mask) {
+    for (unsigned valve = 0; valve < ROV_NUM_SOLENOIDS; ++valve) {
+        uint16_t pair = (uint16_t)(3U << (2U * valve));
+        if ((mask & pair) == pair)
+            return true;
+    }
+    return false;
+}
 
 typedef struct {
     bool emergency_break_active;

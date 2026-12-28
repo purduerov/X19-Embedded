@@ -12,6 +12,7 @@
 #include "mock_sensors.h"
 #include "mock_tmp1075.h"
 #include "rov_parameters.h"
+#include "rov_safety.h"
 #include "safety_service.h"
 #include <math.h>
 #include <string.h>
@@ -289,7 +290,7 @@ uint16_t bsp_pwm_get_us(uint8_t channel) {
 }
 
 void bsp_solenoid_set(uint16_t mask) {
-    g_mock_solenoid_mask = mask & 0x03FF;
+    g_mock_solenoid_mask = rov_solenoid_has_conflict(mask) ? 0U : mask & ROV_SOLENOID_MASK;
 }
 
 uint16_t bsp_solenoid_get(void) {
