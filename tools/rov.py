@@ -12,47 +12,28 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-# Ensure tools directory is on sys.path so rov_cli can be imported
-TOOLS_DIR = Path(__file__).resolve().parent
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
+# The shell, PowerShell and VS Code launchers execute this file by path.
+# Make its package importable even when the caller is outside the checkout.
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-try:
-    from tools.rov_cli import (
-        CONFIG_PATH,
-        REPO_ROOT,
-        build_target,
-        clean_stray_parent_cache,
-        detect_connected_board,
-        find_cubemx,
-        find_stm32programmer_cli,
-        flash_binary,
-        generate_cubemx,
-        get_stlink_probes,
-        load_config,
-        main,
-        match_serial_port,
-        open_monitor,
-        run_cmd,
-    )
-except ImportError:
-    from rov_cli import (  # type: ignore
-        CONFIG_PATH,
-        REPO_ROOT,
-        build_target,
-        clean_stray_parent_cache,
-        detect_connected_board,
-        find_cubemx,
-        find_stm32programmer_cli,
-        flash_binary,
-        generate_cubemx,
-        get_stlink_probes,
-        load_config,
-        main,
-        match_serial_port,
-        open_monitor,
-        run_cmd,
-    )
+from tools.rov_cli import (
+    CONFIG_PATH,
+    REPO_ROOT,
+    build_target,
+    clean_stray_parent_cache,
+    detect_connected_board,
+    find_cubemx,
+    find_stm32programmer_cli,
+    flash_binary,
+    generate_cubemx,
+    get_stlink_probes,
+    load_config,
+    main,
+    match_serial_port,
+    open_monitor,
+    run_cmd,
+)
 
 __all__ = [
     "CONFIG_PATH",

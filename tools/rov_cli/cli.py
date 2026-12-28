@@ -29,7 +29,8 @@ def main() -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  rov run multinode_can.c -b f411         Build, flash & monitor scratch C file on F411
+  rov can timing                          Check the board CAN profiles offline
+  rov build sandbox/multinode_can.c -b g474   Build the G474 CAN FD diagnostic
   rov run control_board -b g474           Build, flash & monitor Node 2 on G474
   rov run -b f411                         Build, flash & monitor default node on F411
   rov build my_code.c -b f411             Build custom C file on NUCLEO-F411

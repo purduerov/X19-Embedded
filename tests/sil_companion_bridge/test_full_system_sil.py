@@ -22,6 +22,8 @@ import subprocess
 import unittest
 import importlib.util
 
+from google.protobuf import descriptor_pool
+
 try:
     from workspace_paths import find_x19_repo_dir
 except ModuleNotFoundError:
@@ -53,17 +55,40 @@ surface_subscriber_module = _load_repo_module(
     "x19_surface_sil_subscriber",
     os.path.join(X19_SURFACE_DIR, "src", "zmq", "python", "messaging", "subscriber.py"),
 )
-surface_telemetry_pb2 = _load_repo_module(
-    "x19_surface_sil_telemetry_pb2",
-    os.path.join(X19_SURFACE_DIR, "src", "zmq", "protocols", "python", "telemetry_pb2.py"),
-)
+# Both programs register telemetry.proto. Core can have additional fields, so
+# load the Surface definitions in their own pool as on a separate topside PC.
+with patch.object(descriptor_pool, "Default", return_value=descriptor_pool.DescriptorPool()):
+    surface_telemetry_pb2 = _load_repo_module(
+        "x19_surface_sil_telemetry_pb2",
+        os.path.join(X19_SURFACE_DIR, "src", "zmq", "protocols", "python", "telemetry_pb2.py"),
+    )
 SurfaceSubscriber = surface_subscriber_module.Subscriber
 
 BRIDGE_DIR = os.path.dirname(__file__)
 if BRIDGE_DIR not in sys.path:
     sys.path.insert(0, BRIDGE_DIR)
 from pi_core_sil_bridge import PiCoreSilBridge
+from tools.rov_can.protocol import CAN_ID_SOLENOID_CMD, SIL_OUTPUT_STATUS_STRUCT, pack_sil_can_frame
 from tools.rov_can.sil import server_executable
+
+
+class TestCompanionWireFormat(unittest.TestCase):
+    def test_shared_fields_cross_the_wire_in_both_directions(self):
+        self.assertIsNot(core_telemetry_pb2.DESCRIPTOR.pool, surface_telemetry_pb2.DESCRIPTOR.pool)
+        command = surface_telemetry_pb2.JoystickCommand(
+            timestamp_us=123, forward=0.25, strafe=-0.5, vertical=0.75,
+            pitch=-1.0, roll=0.125, yaw=-0.25,
+        )
+        received = core_telemetry_pb2.JoystickCommand.FromString(command.SerializeToString())
+        for field, value in command.ListFields():
+            self.assertEqual(getattr(received, field.name), value, field.name)
+
+        data = core_telemetry_pb2.SensorData(timestamp_us=456, depth=1.5, temperature=20.25)
+        data.acceleration.x = -0.5
+        data.angular_velocity.z = 0.25
+        decoded = surface_telemetry_pb2.SensorData.FromString(data.SerializeToString())
+        self.assertEqual((decoded.timestamp_us, decoded.depth, decoded.temperature), (456, 1.5, 20.25))
+        self.assertEqual((decoded.acceleration.x, decoded.angular_velocity.z), (-0.5, 0.25))
 
 
 class TestTelemetryBridge(unittest.TestCase):
@@ -73,6 +98,48 @@ class TestTelemetryBridge(unittest.TestCase):
              patch("pi_core_sil_bridge.Subscriber"):
             self.bridge = PiCoreSilBridge()
         self.addCleanup(self.bridge.close)
+
+    def test_close_releases_optional_imu_publisher(self):
+        imu = self.bridge.imu_pub = Mock()
+        self.bridge.close()
+        self.bridge.close()
+        imu.close.assert_called_once_with()
+        self.assertIsNone(self.bridge.imu_pub)
+
+    def test_stop_requests_block_commands_without_claiming_a_board_response(self):
+        bridge = self.bridge
+        bridge.sock = Mock()
+        for can_id, data in ((0x001, b"\xaa\x56\x01"), (0x005, b"\xef")):
+            bridge._process_can_frame(can_id, data)
+            self.assertFalse(bridge.emergency_break_received)
+        for can_id, data in ((0x001, b"\xaa\x55\x01"), (0x005, b"\xef\x01\x01")):
+            with self.subTest(can_id=can_id):
+                bridge.emergency_break_received = False
+                bridge._process_can_frame(can_id, data)
+                self.assertTrue(bridge.emergency_break_received)
+                self.assertFalse(bridge.node_emergency_brake_active)
+                bridge.send_thruster_cmd([1700] * 8)
+                bridge.send_solenoid_cmd(1)
+                bridge.sock.sendall.assert_not_called()
+
+    def test_brake_readback_without_a_local_request_inhibits_pilot_commands(self):
+        bridge = self.bridge
+        bridge.sock = Mock()
+        bridge._process_can_frame(0x7FE, SIL_OUTPUT_STATUS_STRUCT.pack(*([1500] * 8), True, 0, 4100))
+        self.assertTrue(bridge.node_emergency_brake_active)
+        self.assertFalse(bridge.emergency_break_sent)
+        bridge._on_joystick_received(core_telemetry_pb2.JoystickCommand(forward=1.0))
+        bridge.send_solenoid_cmd(1)
+        bridge.sock.sendall.assert_not_called()
+        self.assertEqual(bridge.latest_pwms, [1500] * 8)
+
+    def test_invalid_valve_masks_do_not_become_valid_commands(self):
+        bridge = self.bridge
+        bridge.sock = Mock()
+        for mask in (True, -1023, 0x401, 3):
+            bridge.send_solenoid_cmd(mask)
+        self.assertEqual(bridge.latest_solenoid_mask, 0)
+        bridge.sock.sendall.assert_not_called()
 
     @staticmethod
     def nav_frame(status):
@@ -175,7 +242,7 @@ class TestFullSystemSil(unittest.TestCase):
 
         self.received_sensor_packets = []
 
-        def on_topside_telemetry(msg: core_telemetry_pb2.SensorData):
+        def on_topside_telemetry(msg: surface_telemetry_pb2.SensorData):
             self.received_sensor_packets.append(msg)
 
         self.pilot_joystick_pub = Publisher(
@@ -296,7 +363,9 @@ class TestFullSystemSil(unittest.TestCase):
         self.assertEqual(self.bridge.latest_node_solenoid_mask, 0)
 
         status_count_before = self.bridge.node_status_count
-        self.bridge.send_solenoid_cmd(0x0022)
+        # Bypass the host interlock only on this private simulator socket.
+        # The firmware must reject the frame independently of the bridge.
+        self.bridge.sock.sendall(pack_sil_can_frame(CAN_ID_SOLENOID_CMD, struct.pack("<H", 0x0022)))
         post_estop_status_received = self._pump_until(
             lambda: self.bridge.node_status_count > status_count_before
         )

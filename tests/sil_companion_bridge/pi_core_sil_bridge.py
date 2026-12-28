@@ -34,6 +34,10 @@ from src.protocols.python import telemetry_pb2
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.rov_can.protocol import (
     CAN_ID_EMERGENCY_BREAK,
+    EMERGENCY_FRAME,
+    is_stop_request,
+    valid_solenoid_mask,
+    conflicting_solenoid_valve,
     CAN_ID_THRUSTER_CMD,
     CAN_ID_SOLENOID_CMD,
     CAN_ID_NAV_TELEMETRY,
@@ -166,17 +170,20 @@ class PiCoreSilBridge:
         normalized = horizontal + vertical_values
         return [max(1000, min(2000, 1500 + int(value * 400))) for value in normalized]
 
+    def _motion_inhibited(self):
+        return self.emergency_break_sent or self.emergency_break_received or self.node_emergency_brake_active
+
     def _on_joystick_received(self, cmd: telemetry_pb2.JoystickCommand):
         """Map a joystick command to bounded 8-thruster PWM values."""
         self.joystick_count += 1
-        if self.emergency_break_sent or self.emergency_break_received:
+        if self._motion_inhibited():
             self.latest_pwms = [1500] * 8
             return
         self.latest_pwms = self._mix_joystick_to_pwms(cmd)
         self.send_thruster_cmd(self.latest_pwms)
 
     def send_thruster_cmd(self, pwms: list):
-        if not self.sock:
+        if not self.sock or self._motion_inhibited():
             return
         cmd = ThrusterCommand(pwm_us=pwms)
         frame = pack_sil_can_frame(CAN_ID_THRUSTER_CMD, cmd.pack())
@@ -186,10 +193,12 @@ class PiCoreSilBridge:
             print(f"[Pi-Core SIL Bridge] CAN TX error: {e}")
 
     def send_solenoid_cmd(self, mask: int):
-        if not self.sock:
+        if not self.sock or self._motion_inhibited():
+            return
+        if not valid_solenoid_mask(mask) or conflicting_solenoid_valve(mask) is not None:
             return
         cmd = SolenoidCommand(solenoid_mask=mask)
-        self.latest_solenoid_mask = mask & 0x03FF
+        self.latest_solenoid_mask = mask
         frame = pack_sil_can_frame(CAN_ID_SOLENOID_CMD, cmd.pack())
         try:
             self.sock.sendall(frame)
@@ -200,10 +209,11 @@ class PiCoreSilBridge:
         if not self.sock:
             return
         # Node 2 requires authorization signature 0xAA, 0x55
-        frame = pack_sil_can_frame(CAN_ID_EMERGENCY_BREAK, b"\xAA\x55\x01\x00\x00\x00\x00\x00")
+        frame = pack_sil_can_frame(CAN_ID_EMERGENCY_BREAK, EMERGENCY_FRAME.ljust(8, b"\0"))
         try:
             self.sock.sendall(frame)
             self.emergency_break_sent = True
+            self.latest_solenoid_mask = 0
             self.latest_pwms = [1500] * 8
         except OSError as e:
             print(f"[Pi-Core SIL Bridge] CAN E-Break TX error: {e}")
@@ -216,6 +226,9 @@ class PiCoreSilBridge:
                 return
             self.latest_node_pwms = pwms
             self.node_emergency_brake_active = brake_active
+            if brake_active:
+                self.latest_pwms = [1500] * 8
+                self.latest_solenoid_mask = 0
             self.latest_node_solenoid_mask = solenoids
             self.sim_time_ms = sim_time_ms
             self.node_status_count += 1
@@ -278,8 +291,9 @@ class PiCoreSilBridge:
                 return
             self.power_count += 1
 
-        elif can_id == CAN_ID_EMERGENCY_BREAK:
+        elif is_stop_request(can_id, payload):
             self.emergency_break_received = True
+            self.latest_solenoid_mask = 0
             self.latest_pwms = [1500] * 8
 
     def step(self, timeout_sec: float = 0.005):
@@ -322,5 +336,8 @@ class PiCoreSilBridge:
                 pass
             self.sock = None
         self._rx_buf.clear()
+        if self.imu_pub is not None:
+            self.imu_pub.close()
+            self.imu_pub = None
         self.telemetry_pub.close()
         self.joystick_sub.close()

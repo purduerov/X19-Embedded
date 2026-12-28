@@ -154,12 +154,11 @@ Or run directly via Streamlit:
 cd X19-Embedded
 streamlit run tests/sil_dashboard/dashboard_app.py
 ```
-Dashboard features:
-- **One-Click Server Management**: Start/stop the native STM32 SIL simulation binary from the sidebar.
-- **8-Thruster Live Controls**: Real-time PWM sliders with automatic slew-rate ramping and individual effort visualization.
-- **10-Channel Pneumatics**: Toggle switches for all 5 double-acting SMC solenoid valves.
-- **Emergency Break Injection**: Priority 0 `0x001` trigger to test instant motor shutdown and hardware latch.
-- **Live Graphs & Telemetry**: 100 Hz depth and quaternion attitude tracking, BME280 leak detection, and 4x PMBus converter metrics.
+The dashboard starts and stops a native SIL engine, plots telemetry and
+provides controls for eight simulated thrusters and five double-acting
+valves. The PWM sliders display a compatibility view. A value of 1500 µs
+maps to signed throttle zero on the wire. Emergency stop tests the simulated
+brake latch. The dashboard cannot establish physical cutoff.
 
 ### Per-Node and Whole-Vehicle Stimulus Checks
 
@@ -173,9 +172,10 @@ Dashboard features:
 this tool does not own. ...
 ```
 
-That is not caution for its own sake. `--emergency-break` drives all eight thrusters to 1800 us and latches the emergency brake of whatever engine it reaches, for the life of that engine, and the dashboard starts an engine on port 8765 on every render — so the commands below, run while a dashboard is open, would otherwise commandeer a live operator's vehicle and report `[PASS]` while doing it. Two ways forward:
+The emergency check requests thrust and latches the simulated brake until
+the engine restarts. Keep the test isolated from an operator's dashboard.
 
-- **Use your own engine.** Pass `--port` with a port nothing is listening on; the tool launches one, reaps it, and reports the result honestly.
+- **Use your own engine.** Pass an unused port with `--port`. The tool starts a separate engine and shuts it down after the run.
 - **Deliberately attach.** Pass `--attach-existing` and name the individual checks you want. `--auto` is refused alongside it, because there is no harmless whole-vehicle run against somebody else's engine.
 
 ```powershell
@@ -191,6 +191,20 @@ python tools/can_stimulus.py --mode sil --node2-arm
 ```
 
 `--auto` runs the arming gate first, because nothing may send a thruster command before it and the 3000 ms window cannot be observed retroactively. It runs the emergency break **last**, because that latch holds for the life of the engine and every check after it would only be observing a permanently disarmed board.
+
+The thruster checks inspect each `0x7FE` frame in a TCP read, including
+intermediate frames. A hold starts with the first accepted sample and must
+cover **more than 250 ms on the simulator clock**. A stalled clock, a backwards
+step or a gap longer than 250 ms invalidates the measurement. The 32-bit
+millisecond counter may wrap. For example, a request of 1750 µs represents
++500 on the wire. At 600 units per second its ramp from neutral takes about
+833 ms of simulated time before the hold.
+
+After a thrust or valve probe sends a command, it requests release even if
+readback fails. A release request alone cannot confirm the output state.
+The emergency-stop check needs advancing readback after the unauthorized
+frame and during the post-stop thrust probe. The brake must stay latched
+with all eight channels neutral and the solenoid mask clear.
 
 | Flag | Asserts |
 |---|---|
@@ -223,23 +237,21 @@ on an isolated simulation you control.
 
 ### Unified `rov can` Tooling with SIL Bridge
 
-The declarative `rov` CLI provides a unified `rov can` command that can sniff, test E-stop safety, or inject PWM commands directly into the running SIL bridge server over TCP without needing physical hardware:
+Use a private SIL bridge for the following commands. Run the emergency stop
+last because it latches the simulated brake.
 
-```powershell
-# Sniff and decode virtual CAN frames from sil_bridge_server:
-python rov.py can sniff --sil localhost:8765
-
-# Broadcast E-stop (0x001) to verify emergency latching on the SIL virtual bus:
-python rov.py can estop --sil localhost:8765
-
-# Inject thruster PWM frames into Node 2 state machine (reverts to 1500 us neutral on Ctrl+C):
-python rov.py can pwm 1600 --sil localhost:8765
-
-# Run host SIL CTest test suites:
-python rov.py test
-python rov.py test -R "safety"
-python rov.py test --suite safety
+```sh
+python rov.py can --sil localhost:8765 sniff -t 2
+python rov.py can --sil localhost:8765 pwm 100 0 0 0 0 0 0 0 -t 1
+python rov.py can --sil localhost:8765 estop
 ```
+
+The `pwm` subcommand uses signed throttle from −1000 to +1000 and attempts
+a final zero frame. The dashboard and `can_stimulus.py` still display
+equivalent pulse widths. For example, 1750 µs maps to +500 throttle units.
+At the configured 600 units per second, that ramp takes about 833 ms from
+neutral, rounded up to a simulation step. Stimulus checks retain every
+decoded output snapshot in a TCP read, including intermediate ticks.
 
 ---
 
@@ -315,8 +327,11 @@ CTest registers the following host suites. Section 7.8 covers the additional sta
 | 36 | `test_suite_manifest` | Guide suite list matches CTest registrations (drift guard) |
 | 37 | `test_pi_gateway_mix` | Pi Gateway 6-DOF thruster kinematics mixing and CAN FD gateway self-test |
 | 38 | `test_c542_outputs` | C542 GPIO routing, depth transfers, DShot bursts and injected failures with a fake HAL2 |
-| 39 | `test_g474_outputs` | G474 bench PWM, brake latch, UART and unmapped solenoids with a fake HAL |
+| 39 | `test_g474_outputs` | Legacy G474 PWM startup, partial failures, brake latch, UART and unmapped solenoids with a fake HAL |
 | 40 | `test_imu_hardware_gate` | Firmware without SPI acquisition rejects initialization and reads without linking the SIL provider |
+| 41 | `test_spin_bench` | G474 operator guard, tick rollover and timed BDShot reply validation |
+| 42 | `test_spin_dma` | G474 timer shutdown and fault latch under injected DMA errors |
+| 43 | `test_g474_passive` | Default G474 startup and attempted PWM writes leave both timer outputs disabled |
 
 `tests/test_suite_manifest.py` and `tests/test_registry_consistency.py` are the two drift guards wired to CTest; the live CTest registry is the source of truth the guide enumerates above via `ctest --test-dir build-native -N`.
 
@@ -326,6 +341,8 @@ CTest registers the following host suites. Section 7.8 covers the additional sta
 
 ### 7.1 The dashboard deadman
 
+On macOS, short control waits use a cancelable one-shot timer to reduce timer coalescing. The [timer flags](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/event.h) apply only to that wait. The worker uses the ordinary event wait on other platforms.
+
 The [dashboard worker](../tests/sil_dashboard/sil_dashboard_client.py) resends the last accepted thrust command every **50 ms (20 Hz)**. On the first firmware step more than **250 ms** after the last valid command, Node 2 forces neutral and clears the solenoids. The [timeout constant](../shared/include/rov_parameters.h) also drives the Python checks. After the initial arming period, a fresh valid throttle command resumes ramping from neutral. An emergency break stays latched.
 
 | Operator action | Control state | 20 Hz worker |
@@ -333,7 +350,16 @@ The [dashboard worker](../tests/sil_dashboard/sil_dashboard_client.py) resends t
 | Non-neutral thruster or pilot command | `RUNNING` | running; the heartbeat stays refreshed |
 | All-neutral command, `send_pwms([1500] * 8)` | `ARMED` | **stopped** |
 | **All Stop** button | `STOPPED` | stopped, after one confirming neutral frame |
-| **E-Stop** button | `ESTOP`, latched until reconnect | stopped; the authorized `0x001` `AA 55 01` frame is the next thing on the wire |
+| **E-Stop** button | `ESTOP` | stops, then sends `0x001` with `AA 55 01` |
+| Incoming stop, eFuse trip or active brake readback | `ESTOP` | stops without retransmitting the alert |
+
+The dashboard and companion bridge recognize the same prefixes as Node 2.
+An emergency request starts with `AA 55` on `0x001`. An eFuse alert starts
+with `EF 01` on `0x005` and carries fault flags in byte 2. These requests
+inhibit further thrust and valve commands. Only the SIL output-status
+frame confirms the simulated brake state. A dashboard reconnect resets
+its local latch. A running engine with the brake still set will report it
+again. Restart that engine before testing motion.
 
 **All Stop sends neutral once and stops the worker.** Continuously resending neutral would keep the heartbeat alive and prevent the watchdog from releasing the solenoids. Each browser tab keeps its own command baseline so opening a second tab cannot silently resume held thrust.
 
@@ -349,15 +375,23 @@ The [dashboard worker](../tests/sil_dashboard/sil_dashboard_client.py) resends t
 
 A nonzero exit means a required SIL observation was **missing, malformed, stale, or incorrect**. It never means a crash was swallowed: each check turns its own observation failures into a failed result, a guard converts anything that still escapes into a failed result, and the CLI turns a failure to reach the transport into a nonzero status. The tool cannot report success while a check did not actually run. Every result is also streamed as it completes, so a run killed part way through still leaves per-check evidence in its output.
 
-`--mode can` and `--mode uart` are receive-only. The `0x7FE` output-status readback is a SIL-only mock-BSP channel, so on real hardware the checks that would need to actuate refuse **before** sending a frame, rather than actuating blind and failing afterwards.
+On CAN and UART, checks that require the simulator's `0x7FE` readback
+refuse before writing. **The explicit `--raw-send` action can write to a
+physical transport.** Its result says only whether the write succeeded.
 
-### 7.3 The emergency check actuates
+### 7.3 What the emergency check observes
 
-**`--emergency-break` drives all eight thrusters to 1800 us and ramps them back** before it sends the authorized `AA 55 01` frame, because a latch claim is only worth something if the board was demonstrably accepting thrust beforehand. It then latches the brake for the life of that engine. Measured cost on a developer machine: about 1.5 s against an engine that is already armed, and about 7 s when the tool has to launch an engine of its own and wait out the 3000 ms arming window first.
+In SIL, `--emergency-break` requests 1800 µs on all eight channels and
+waits for non-neutral readback. It requests neutral and observes the
+release before sending `AA 55 01`. It then challenges the latched brake
+with a new thrust command. Every sample from the first latched frame must
+show a latched brake, neutral thrust and a clear solenoid mask.
 
 ### 7.4 The arming check needs a fresh engine
 
-`--node2-arm` (and `--test-arm`) proves the mandatory 3000 ms ESC arming gate held neutral while a 1700 us command was resent, then took effect once the gate closed. The window is measured on the engine's virtual clock and cannot be observed retroactively, so against an engine already past 3000 ms the check **legitimately fails**:
+`--node2-arm` checks that the outputs stay neutral during the first 3000 ms
+of simulated time while a 1700 µs command repeats, then respond once the
+gate opens. The check fails if the first snapshot arrives after the window.
 
 ```
 [FAIL] node2_arming: the arming gate was already open when the first snapshot arrived
@@ -423,7 +457,12 @@ python -m pip install --upgrade "streamlit>=1.40,<2" python-can cantools
 CI uses Python 3.14. The companion suite also needs `pyzmq`, `protobuf`,
 and the sibling X19-Core and X19-Surface checkouts. The single-repository
 CI job syntax-checks the companion scripts. Run the full bridge test in a
-multi-repository workspace.
+multi-repository workspace. Set `X19_CORE_DIR` and `X19_SURFACE_DIR` to
+their checkout roots if they are elsewhere. Both define `telemetry.proto`.
+The integration test loads Surface in a separate descriptor pool, then
+serializes commands and telemetry with the sender's schema and decodes them
+with the receiver's schema. This checks compatibility of the shared fields
+even when Core defines extra messages or joystick options.
 
 ### 7.7 Detecting skipped tests
 

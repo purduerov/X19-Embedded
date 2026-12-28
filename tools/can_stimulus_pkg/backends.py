@@ -10,7 +10,7 @@ import importlib.util
 import socket
 import subprocess
 import time
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Iterator, List, Optional, Tuple
 
 from tools.rov_can.protocol import CAN_ID_SIL_OUTPUT_STATUS, pack_sil_can_frame
 from tools.rov_can.sil import (
@@ -337,20 +337,28 @@ class SilSocketBackend(_BaseBackend):
         including 0x7FE; the decoded readback is available from
         ``latest_outputs()`` either way.
         """
+        return [frame for frame in self._drain(timeout_s) if self._wanted(frame[0], include_output_status)]
+
+    def drain_outputs(self, timeout_s: float) -> List[OutputStatus]:
+        """Keep every 10 ms snapshot, even when TCP batches several into a single read."""
+        outputs = []
+        for can_id, _ in self._drain(timeout_s):
+            if can_id == CAN_ID_SIL_OUTPUT_STATUS:
+                outputs.append(self._latest)
+        return outputs
+
+    def _drain(self, timeout_s: float) -> Iterator[Tuple[int, bytes]]:
+        """Yield each frame immediately after recording it and notifying listeners."""
         if self._sock is None:
             raise ConnectionError("the SIL transport is not connected; call connect() first")
-        collected: List[Tuple[int, bytes]] = []
         while True:
             frame = self._take_pending()
             if frame is None:
                 break
-            if self._wanted(frame[0], include_output_status):
-                collected.append(frame)
+            yield frame
         for can_id, payload in recv_frames(self._sock, max(0.0, timeout_s)):
             self._record(can_id, payload)
-            if self._wanted(can_id, include_output_status):
-                collected.append((can_id, payload))
-        return collected
+            yield can_id, payload
 
     # -- drain plumbing, shared so the output-status rule has one home -------
     def _wanted(self, can_id: int, include_output_status: bool) -> bool:

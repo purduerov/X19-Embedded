@@ -329,13 +329,20 @@ x19_add_node_test(NAME test_c542_outputs NODE control_board SUITE bsp
 )
 
 set(G474_PLATFORM "${PROJECT_SOURCE_DIR}/boards/g474_nucleo/platform")
-x19_add_node_test(NAME test_g474_outputs NODE control_board SUITE bsp
-    SOURCES hardware/test_g474_outputs.c hardware/fakes/fake_hal.c
-        ${G474_PLATFORM}/bsp_g474.c
-        ${G474_PLATFORM}/platform_pwm.c
-    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/hardware/fakes/g474
-        ${PROJECT_SOURCE_DIR}/shared/include
-)
+foreach(test IN ITEMS test_g474_outputs test_g474_passive)
+    x19_add_node_test(NAME ${test} NODE control_board SUITE bsp
+        SOURCES hardware/${test}.c hardware/fakes/fake_hal.c
+            ${G474_PLATFORM}/bsp_g474.c
+            ${G474_PLATFORM}/platform_pwm.c
+        INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/hardware/fakes/g474
+            ${PROJECT_SOURCE_DIR}/shared/include
+    )
+endforeach()
+# Preserve fault-injection coverage for the legacy PWM path. No firmware
+# target selects it. Test the ordinary build separately with the same HAL.
+target_compile_definitions(test_g474_outputs PRIVATE X19_G474_BENCH_PWM=1)
+target_sources(test_g474_passive PRIVATE ${PROJECT_SOURCE_DIR}/sandbox/sandbox.c)
+target_compile_definitions(test_g474_passive PRIVATE STM32G474xx)
 
 # Target-readiness acceptance checks compile the real board BSPs and startup
 # entrypoints against a strict fake HAL. They are expected to expose missing
@@ -484,3 +491,15 @@ if(NOT CMAKE_CROSSCOMPILING)
     set_property(TEST test_pi_gateway_mix APPEND PROPERTY LABELS "suite:gateway" "node:pi_core")
 endif()
 
+
+x19_add_node_test(NAME test_spin_bench NODE control_board SUITE safety
+    SOURCES test_spin_bench.c
+    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/../sandbox
+    LIBS rov_drivers
+)
+
+x19_add_node_test(NAME test_spin_dma NODE control_board SUITE safety
+    SOURCES hardware/test_spin_dma.c
+    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/../sandbox hardware/fakes/spin
+    LIBS rov_drivers
+)

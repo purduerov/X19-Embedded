@@ -19,6 +19,20 @@ except ImportError:
 @unittest.skipUnless(CAN_AVAILABLE, "python-can or tools.can_sniffer not available")
 class TestCanSniffer(unittest.TestCase):
 
+    def test_safety_requests_are_not_cutoff_confirmations(self):
+        cases = (
+            (0x001, "aa5501", "EMERGENCY BREAK REQUEST"),
+            (0x001, "aa56", "Malformed"),
+            (0x005, "ef01070000000000", "flags 0x07"),
+            (0x005, "ef01", "EFUSE FAULT ALERT"),
+            (0x005, "07", "unverified"),
+        )
+        for can_id, data, expected in cases:
+            with self.subTest(payload=data), redirect_stdout(io.StringIO()) as out:
+                sniffer.decode_frame(can_id, bytes.fromhex(data), 0)
+                self.assertIn(expected, out.getvalue())
+                self.assertNotIn("SHUTDOWN ACTIVE", out.getvalue())
+
     def test_format_timestamp_correctness(self):
         # Test that _format_timestamp produces expected time formatting
         ts = 1700000000.123

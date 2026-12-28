@@ -16,6 +16,7 @@ if not __package__:
 from tools.rov_can.protocol import (
     CAN_ID_EMERGENCY_BREAK,
     CAN_ID_EFUSE_FAULT_ALERT,
+    is_stop_request,
     CAN_ID_TIME_SYNC_MASTER,
     CAN_ID_TIME_SYNC_REQ,
     CAN_ID_TIME_SYNC_RESP,
@@ -58,15 +59,17 @@ def decode_frame(msg_id: int, data: bytes, timestamp: float) -> None:
     ts = _format_timestamp(timestamp)
 
     if msg_id == CAN_ID_EMERGENCY_BREAK:
-        if len(data) >= 2 and data[0] == 0xAA and data[1] == 0x55:
-            print(f"[{ts}] [CAN 0x001] *** EMERGENCY BREAK / LEAK SHUTDOWN ACTIVE ***")
+        if is_stop_request(msg_id, data):
+            print(f"[{ts}] [CAN 0x001] *** EMERGENCY BREAK REQUEST ***")
         else:
             print(f"[{ts}] [CAN 0x001] WARNING: Malformed EMERGENCY BREAK packet (len={len(data)})")
 
     elif msg_id == CAN_ID_EFUSE_FAULT_ALERT:
-        if len(data) >= 1:
-            fault_code = data[0]
-            print(f"[{ts}] [CAN 0x005] *** POWER SLAB EFUSE FAULT ALERT: Code 0x{fault_code:02X} ***")
+        if is_stop_request(msg_id, data):
+            flags = f"flags 0x{data[2]:02X}" if len(data) >= 3 else "flags unavailable"
+            print(f"[{ts}] [CAN 0x005] *** POWER SLAB EFUSE FAULT ALERT ({flags}) ***")
+        elif len(data) == 1:
+            print(f"[{ts}] [CAN 0x005] Legacy Code 0x{data[0]:02X} (unverified signature)")
         else:
             print(f"[{ts}] [CAN 0x005] WARNING: Malformed EFUSE FAULT ALERT packet (len={len(data)})")
 

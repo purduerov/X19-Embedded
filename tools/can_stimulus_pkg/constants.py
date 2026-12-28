@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
-from typing import Dict, Tuple
+from typing import Tuple
 
 from tools.rov_params import (
     ROV_NUM_THRUSTERS,
     ROV_PWM_MAX_US,
     ROV_PWM_MIN_US,
     ROV_PWM_STOP_US,
+    ROV_THRUSTER_SLEW_UNITS_PER_SEC,
 )
 
-from tools.rov_can.protocol import CAN_ID_EFUSE_FAULT_ALERT, CAN_ID_EMERGENCY_BREAK
+from tools.rov_can.protocol import (
+    SAFETY_SIGNATURES,
+    EFUSE_SIGNATURE,
+    EMERGENCY_FRAME,
+    EMERGENCY_SIGNATURE,
+    ThrusterCommand,
+)
 
 NUM_THRUSTERS = ROV_NUM_THRUSTERS
 NEUTRAL_US = ROV_PWM_STOP_US
@@ -23,17 +30,15 @@ ESC_ARMING_SIM_MS = 3000
 MIN_ARMING_SAMPLES = 3
 SIM_MS_PER_WALL_S = 0.8
 SIM_WALL_SLACK_S = 6.0
-EMERGENCY_SIGNATURE = b"\xAA\x55"
-EMERGENCY_FRAME = b"\xAA\x55\x01"
 UNAUTHORIZED_FRAME = b"\xAA\x56\x01"
-EFUSE_SIGNATURE = b"\xEF\x01"
 
-SAFETY_SIGNATURES: Dict[int, bytes] = {
-    CAN_ID_EMERGENCY_BREAK: EMERGENCY_SIGNATURE,
-    CAN_ID_EFUSE_FAULT_ALERT: EFUSE_SIGNATURE,
-}
 
-PWM_SLEW_RATE_US_PER_MS = 2
+def ramp_seconds(pulse_us: int) -> float:
+    """Time from neutral to the wire command, before rounding up to a simulator tick."""
+    command = ThrusterCommand(pwm_us=[pulse_us] * NUM_THRUSTERS)
+    return abs(command.throttle[0]) / ROV_THRUSTER_SLEW_UNITS_PER_SEC
+
+
 MAX_SIL_PAYLOAD = 64
 
 DEFAULT_SIL_HOST = "127.0.0.1"
@@ -43,10 +48,7 @@ SOCKET_TIMEOUT_S = 2.0
 
 FIRST_OUTPUT_TIMEOUT_S = 3.0
 READ_POLL_S = 0.02
-RAMP_TIMEOUT_S = (
-    (PWM_MAX_US - NEUTRAL_US) / PWM_SLEW_RATE_US_PER_MS / 1000.0 / SIM_MS_PER_WALL_S
-    + SIM_WALL_SLACK_S
-)
+RAMP_TIMEOUT_S = max(ramp_seconds(PWM_MIN_US), ramp_seconds(PWM_MAX_US)) / SIM_MS_PER_WALL_S + SIM_WALL_SLACK_S
 NEUTRAL_TIMEOUT_S = RAMP_TIMEOUT_S
 SOLENOID_OBSERVE_TIMEOUT_S = 1.5
 UNAUTHORIZED_FRAME_WINDOW_S = 0.40

@@ -1,7 +1,11 @@
 # ROV-Embedded Firmware Repository
 
-> **Purdue ROV — Modular Subsea Microcontroller Firmware Platform (Configured for X19 Subsea Vehicle)**  
-> *Standardized across 100% of nodes on STM32C542CCT6 (Cortex-M33 @ 144 MHz with single-precision FPU, 2x FDCAN) running CAN FD @ 1 Mbps / 5 Mbps*
+Firmware, simulation and development tools for Purdue ROV's X19 subsea vehicle.
+
+> [!WARNING]
+> **Treat all four 12 V outputs as potentially live at power-up.** The power slab lacks independent MCU control of the converter enables. A software stop cannot establish physical cutoff. Read the [board findings](docs/board_findings.md#x19-power-slab-board-node-3) and [three unresolved board checks](docs/target-integration-blockers.md) before connecting hardware.
+
+Node 2 has a [buildable C542 image](docs/cubemx2_workflow.md). Nodes 1 and 3 still need board-specific startup and pin definitions. The G474 is a development board on a separate CAN FD bus. Run `python rov.py can timing` to check the configured rates offline.
 
 For the recommended VS Code build, host SIL, ST-Link dev-bench bring-up, and vehicle target workflow, see [VS Code embedded development](docs/vscode-embedded-workflow.md).
 
@@ -11,12 +15,12 @@ For the recommended VS Code build, host SIL, ST-Link dev-bench bring-up, and veh
 
 | Node Name | Directory | Target MCU | Primary Responsibilities |
 | :--- | :--- | :--- | :--- |
-| **Node 1: Pi Shield** | `nodes/node1_pi_shield/` | STM32C542CCT6 (48-Pin) | BME280 leak & vacuum testing, INA237/226 5V monitor, GPIO leak traces, 10 Hz Leak stream (`0x210`), autonomous E-Stop (`0x001`). |
-| **Node 2: Control Board** | `nodes/node2_control_board/` | STM32C542CCT6 (48-Pin) | 8x Thruster PWM (`TIM1`/`TIM8`), 1 kHz ramping (`TIM6`), 10-ch SMC solenoids, BMI270/LSM6DSOXTR IMU (SPI), MS5837 Depth (I2C), 100 Hz Nav stream (`0x200`). |
+| **Node 1: Pi Shield** | `nodes/node1_pi_shield/` | STM32C542CCT6 | Leak and vacuum monitoring, 5 V rail telemetry, environment frames (`0x210`) and emergency stop requests (`0x001`). Leak inputs and cutoff wiring remain unverified. |
+| **Node 2: Control Board** | `nodes/node2_control_board/` | STM32C542CCT6 | Eight DShot outputs on TIM1 and TIM2, signed throttle ramping, ten solenoid outputs, MS5837 depth and navigation telemetry (`0x200`). IMU acquisition and independent hardware break remain unresolved. |
 | **Node 3: Power Slab** | `nodes/node3_power_slab/` | STM32C542CCT6 (48-Pin) | Four 12 V converter channels and an independent logic rail. Power telemetry (`0x300`) and faults (`0x005`). [Physical control and sensing gaps](docs/board_findings.md#x19-power-slab-board-node-3) remain. |
 | **PCIe USB Camera Hub** | N/A (Hardware Only) | Renesas UPD720201 + 4x USB2512 | Pure hardware PCIe-to-USB 3.0/2.0 hub powering 8x ExploreHD cameras. No standalone microcontroller or CAN interface. |
-| **CAN Bootloader** | `bootloader/` | STM32C542CCT6 (Sector 0) | High-speed underwater firmware updating over CAN FD (5 Mbps data phase). |
-| **Testing & R&D Sandbox** | `nodes/testing_and_rnd/` | STM32C542 (Dev/Nucleo) | Standalone STM32 + Raspberry Pi bench testing, bidirectional CAN FD ping-pong, and latency verification. |
+| **CAN update tools** | [`bootloader/`](bootloader/README.md) | Host and G474 development images | The host implements a proposed transfer protocol. The device bootloader is missing. |
+| **Testing & R&D Sandbox** | [`nodes/testing_and_rnd/`](nodes/testing_and_rnd/README.md) | STM32F446RE | The default I²C scanner disables classic CAN on the shared pins. The separate G474 bench supports CAN FD. |
 
 ---
 
@@ -124,24 +128,11 @@ Builds the specified target, programs it to the connected MCU via ST-Link SWD, a
 `rov run` supports positional target dispatch for single-file prototypes, standard nodes, and zero-argument runs:
 
 ```bash
-# Rapid single-file testing (pass any .c file containing app_main() directly):
-python rov.py run multinode_can.c
-python rov.py run sandbox/multinode_can.c -b f411
-python rov.py run sandbox/i2c_scanner.c -b g474
+# Use the host sandbox without an ST-Link probe.
+python rov.py run sandbox/sandbox.c -b host
 
-# Run standard vehicle node firmware:
-python rov.py run control_board -b g474
-python rov.py run pi_shield -b f411
-python rov.py run power_slab -b f411
-
-# Zero-argument invocation: auto-detects connected ST-Link dev board and runs its default node:
-python rov.py run
-
-# Execute scratch test code natively on the host PC (Host SIL simulation, no hardware needed):
-python rov.py run multinode_can.c -b host
-
-# Pass custom serial baud rate, explicit COM port, or auto-exit timeout:
-python rov.py run multinode_can.c --baud 115200 --port COM4 -t 10.0
+# Review the board, probe and serial options before a hardware run.
+python rov.py run --help
 ```
 
 > [!NOTE]
@@ -155,8 +146,8 @@ Compiles the target ELF binary using CMake and Ninja without connecting to or pr
 python rov.py build
 
 # Compile scratch C files directly:
-python rov.py build multinode_can.c -b f411
-python rov.py build sandbox/i2c_scanner.c -b g474
+python rov.py build sandbox/multinode_can.c -b g474
+python rov.py build rnd -b f446
 
 # Cross-compile specific node for bench dev board:
 python rov.py build control_board -b g474
@@ -174,13 +165,7 @@ python rov.py build control_board -b g474 -p release
 Compiles (if outdated) and flashes the ELF image to the target MCU using `STM32_Programmer_CLI` over SWD without launching the serial monitor:
 
 ```bash
-# Flash scratch C file or node to connected hardware:
-python rov.py flash multinode_can.c -b f411
-python rov.py flash control_board -b g474
-python rov.py flash pi_shield -b f411
-
-# Program specific probe by hardware serial number:
-python rov.py flash control_board -s 0673FF525655857067103637
+python rov.py flash --help
 ```
 
 #### 4. `rov monitor` - Serial Terminal
@@ -263,26 +248,32 @@ All required tools are present.
 ```
 
 #### 8. `rov can` - Unified CAN Bus Tooling (Real & SIL Bridge)
-Sniffs, monitors, and stimulates the vehicle CAN FD bus across physical hardware interfaces (`can0` via SocketCAN or python-can) and simulated virtual buses via the Host SIL bridge (`--sil`):
+The [offline checker](tools/rov_can/timing.py) compares CubeMX settings, generated code and transmit settings with the expected rates in [rov_parameters.h](shared/include/rov_parameters.h). It opens no bus. The Pi's SocketCAN interface must match the connected board. The CLI does not configure the interface.
+
+| Separate bus | Arbitration | Data with bit rate switching | Pi interface settings in bit/s |
+| --- | --- | --- | --- |
+| C542 Node 2 | 1 Mbit/s | 4 Mbit/s | `bitrate 1000000 dbitrate 4000000 fd on` |
+| G474 development only | 1 Mbit/s | 5 Mbit/s | `bitrate 1000000 dbitrate 5000000 fd on` |
+| F446 classic CAN | 1 Mbit/s | Unavailable | `bitrate 1000000` with FD disabled |
+
+Keep the buses separate. The F411 lacks a CAN controller. Clock arithmetic alone cannot verify the adapter, transceiver delays, wiring or error counters. See [the bench checks](docs/target-integration-blockers.md#can-and-fdcan-ownership).
 
 ```bash
-# Sniff and decode live vehicle CAN frames on physical interface:
-python rov.py can sniff -i can0
+# Check each profile. The shared-bus check currently exits 1 because the FD rates differ.
+python rov.py can timing
+python rov.py can timing --shared-bus
 
-# Sniff traffic on simulated Host SIL bridge server:
-python rov.py can sniff --sil localhost:8765
+# Inspect a previously configured Linux CAN FD interface.
+ip -details -statistics link show can0
+python rov.py can -i can0 sniff -t 2
 
-# Broadcast emergency stop frame (CAN ID 0x001):
-python rov.py can estop -i can0
-python rov.py can estop --sil localhost:8765
-
-# Command thruster PWM pulses (auto-reverts to 1500 us neutral on termination):
-python rov.py can pwm 1550 -i can0
-python rov.py can pwm 1500 1550 1600 1500 1500 1500 1500 1500 --sil localhost:8765
-
-# Send arbitrary raw CAN frame (CAN ID + hexadecimal payload):
-python rov.py can send 0x100 0102030405060708 -i can0
+# Use only your own running SIL bridge for these commands.
+python rov.py can --sil localhost:8765 sniff -t 2
+python rov.py can --sil localhost:8765 pwm 100 0 0 0 0 0 0 0 --hz 50 -t 1
+python rov.py can --sil localhost:8765 estop
 ```
+
+The `pwm` command sends signed throttle in the range −1000 to +1000. One value applies to all eight channels. Zero requests stop. The CLI attempts a final zero frame, which also refreshes the thrust heartbeat. This does not immediately clear a solenoid mask or prove that a motor has stopped.
 
 #### 9. `rov format` - Automated Code Formatting
 Formats project C and C++ source code with `clang-format` according to the repository's `.clang-format` style specification:
@@ -394,12 +385,12 @@ Target-only startup, pin, FDCAN, and hardware sensor integration blockers are tr
    - Fault injection: supports simulating Bus-Off states, mailbox exhaustion, dropped frames, and packet corruption.
 2. **Virtual Board Support Package (`mock_bsp.h` / `mock_bsp.c`)**:
    - Discrete virtual time clock (`mock_bsp_advance_time_ms`) for deterministic stepping without sleep delays.
-   - 8-channel ESC PWM monitoring (`mock_bsp_get_pwm_us`) to verify 1 kHz slew-rate ramping and failsafe neutrality.
+   - Eight DShot frames and a legacy pulse-width view of the signed throttle ramp.
    - 10-channel pneumatic solenoid bitmask monitoring (`mock_bsp_get_solenoid_mask`).
    - Floor leak probe contact injection (`mock_bsp_set_leak_probe`).
    - Hardware Emergency Brake trip tracking (`mock_bsp_is_emergency_brake_tripped`).
 3. **Synthetic Sensor & Driver Injection (`mock_sensors.h` / `mock_sensors.c`)**:
-   - Inject synthetic physics into Bosch BME280, TE MS5837-30BA, TI INA226/237, ST/Bosch 6-axis IMUs, and TI TPS25990 PMBus bricks.
+   - Simulated depth, IMU and converter readings exercise the host firmware. The PMBus converter model is separate from the TPS25990 driver tests.
    - Verifies driver conversions (hydrostatic depth formula, power calculations, quaternion normalization) against exact mathematical baselines.
 
 ### Test coverage

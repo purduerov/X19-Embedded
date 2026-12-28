@@ -238,6 +238,7 @@ class MockSilTcpServer:
         self.server_socket: Optional[socket.socket] = None
         self.actual_port: int = port
         self.received_frames: list[Tuple[int, bytes]] = []
+        self._frames_ready = threading.Condition()
         self.running = False
         self.thread: Optional[threading.Thread] = None
         self._client_socket: Optional[socket.socket] = None
@@ -277,12 +278,21 @@ class MockSilTcpServer:
                     del buf[:SIL_CAN_PACKET_SIZE]
                     try:
                         magic, arb_id, length, payload = unpack_sil_can_frame(packet_bytes)
-                        self.received_frames.append((arb_id, payload))
+                        with self._frames_ready:
+                            self.received_frames.append((arb_id, payload))
+                            self._frames_ready.notify_all()
                     except Exception:
                         pass
-            except (socket.timeout, OSError):
+            except socket.timeout:
                 continue
+            except OSError:
+                break
         sock.close()
+
+    def wait_for_frames(self, count: int, timeout: float = 2.0) -> bool:
+        """Wait for complete frames without relying on the TCP reader's scheduling."""
+        with self._frames_ready:
+            return self._frames_ready.wait_for(lambda: len(self.received_frames) >= count, timeout)
 
     def wait_for_client(self, timeout: float = 2.0) -> bool:
         """Wait until a client has connected and been accepted."""

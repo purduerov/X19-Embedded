@@ -4,7 +4,7 @@ This workflow coordinates host Software-in-the-Loop (SIL) simulation, ST-Link de
 
 ## Install once (Prerequisites & Toolchain Setup)
 
-Install CMake 3.22 or newer, Ninja, a native host compiler (for SIL simulation), the GNU Arm Embedded toolchain (`arm-none-eabi-gcc`), and STM32CubeProgrammer:
+Use CMake 3.22 or newer and Ninja for host and M4 development. The C542 project requires CMake 3.30 or newer and [ST packs](cubemx2_workflow.md). Host simulation uses a native compiler. Cross-builds use Arm GNU. Programming requires STM32CubeProgrammer.
 
 - **macOS (Apple Silicon & Intel)**:
   ```bash
@@ -38,58 +38,39 @@ Open `X19-Embedded.code-workspace`, not an individual `Core` folder. The workspa
 
 ## Development bench workflow (ST-Link & Nucleo dev boards - Recommended active workflow)
 
-While custom vehicle PCB schematics are undergoing revision (see [`board_findings.md`](board_findings.md)), physical hardware validation is conducted on ST Nucleo development boards over **ST-Link SWD**.
+**Treat all four 12 V outputs as potentially live at power-up.** Review the
+[board findings](board_findings.md#x19-power-slab-board-node-3) and
+[target blockers](target-integration-blockers.md) before connecting hardware.
 
-### Declarative multi-target CLI (`rov.toml` & `rov.py`)
+### Build and inspect without programming hardware
 
-The embedded workspace includes a unified declarative CLI (`tools/rov.py`, accessible from the repo root as `python rov.py` or `./rov` / `.\rov`). It automatically correlates connected ST-Link hardware probe serial numbers to their corresponding CDC Virtual COM Ports, providing an automated build, flash, and live monitor cycle:
+Run these commands from the repository root. The G474 is a development
+board. Its CAN FD data rate differs from the C542 vehicle project.
 
-```bash
-# Build active node and board configured in rov.toml:
-python rov.py build
-
-# Build a specific node or scratch C file for a bench development board:
-python rov.py build multinode_can.c -b f411
+```sh
+python rov.py can timing
+python rov.py build sandbox/multinode_can.c -b g474
 python rov.py build control_board -b g474
-python rov.py build pi_shield -b f411
-
-# Build, flash via ST-Link SWD, and auto-open live serial monitor:
-python rov.py run multinode_can.c
-python rov.py run control_board -b g474
-python rov.py run pi_shield -b f411
-
-# Rapid Prototyping / Single-File Testing:
-# Pass any C file containing app_main() directly as positional argument:
-python rov.py run multinode_can.c           # Run scratch C file on auto-detected board
-python rov.py run sandbox/sandbox.c -b f411 # Run default sandbox on NUCLEO-F411RE
-python rov.py run sandbox/sandbox.c -b g474 # Run default sandbox on NUCLEO-G474RE
-python rov.py run multinode_can.c -b host   # Run natively in Host SIL simulator (no hardware)
-
-# Hardware I2C Diagnostic Bus Scanner:
-python rov.py run sandbox/i2c_scanner.c -b f411 # Zero-code I2C bus scanner on F411
-python rov.py run sandbox/i2c_scanner.c -b g474 # Zero-code I2C bus scanner on G474
-
-# Auto-detect connected ST-Link COM port and stream serial output at 115200 baud:
-python rov.py monitor
-
-# Enumerate connected ST-Link probes and serial COM ports:
-python rov.py devices
-
-# Sniff and stimulate vehicle CAN bus:
-python rov.py can sniff -i can0
-python rov.py can estop
-python rov.py can pwm 1550
-
-# Automated code formatting with clang-format:
-python rov.py format
-
-# Run host SIL simulation test suite:
+python rov.py build rnd -b f446
+python rov.py build control_board -b stm32c5_mx2
 python rov.py test
-
-# Optional: Install as an editable package to use 'rov' directly in any shell:
-pip install -e .
-rov run multinode_can.c
 ```
+
+The C542 command needs the [CubeMX2 packs](cubemx2_workflow.md). The
+default G474 sandbox leaves PA8 as an input. The general G474 board setup
+does not start PWM. Keep the separate spin examples off powered motor
+hardware until a verified operator input and independent stop are available.
+
+On your own running SIL bridge, put the transport before the action.
+
+```sh
+python rov.py can --sil localhost:8765 sniff -t 2
+python rov.py can --sil localhost:8765 pwm 100 0 0 0 0 0 0 0 -t 1
+python rov.py can --sil localhost:8765 estop
+```
+
+The `pwm` command accepts signed throttle from −1000 to +1000 with zero
+for stop. A simulated emergency stop stays latched until reset.
 
 ### Monorepo Node & Board Target Mapping
 
@@ -97,13 +78,16 @@ See the [firmware target table](../README.md#understanding-node--board-file-comp
 
 ### VS Code bench tasks
 
-The `.vscode/tasks.json` configuration wires these workflows directly into the editor:
-- **Default Build Task (`Ctrl+Shift+B`)**: Runs `ROV: Run (Build, Flash, & Monitor)`.
-- **Node 2 Nucleo G474 Bench**:
-  - `Build: Node 2 Nucleo G474 (Debug)`: Compiles the bench firmware in `nodes/node2_control_board/` using preset `Debug`.
-  - `Flash: Node 2 Nucleo G474 Bench (ST-Link)`: Flashes the bench ELF using the Nucleo's onboard ST-Link over SWD.
-- **Testing & R&D Sandbox F446 Dev Board**:
-  - `Build: Testing & R&D F446 Dev Board`: Cross-compiles `nodes/testing_and_rnd` for bench testing.
+The only default build task is **Build: Host SIL (Debug)**. The separate
+**ROV: Run (Build, Flash, & Monitor)** task programs the attached board when
+selected explicitly. Cortex-Debug launch configurations can also flash hardware.
+
+| Build task | Project |
+| --- | --- |
+| Build: Node 2 Nucleo G474 (Debug) | `nodes/node2_control_board` |
+| Build: Testing & R&D F446 Dev Board | `nodes/testing_and_rnd/Projects` |
+| Build: ARM Nodes (C542) | Root Cortex-M33 libraries only |
+| Build: Node 2 Vehicle Control Board (C542) | `boards/stm32c5_mx2` |
 
 ---
 
@@ -125,34 +109,17 @@ ctest --preset sil-debug
 
 ---
 
-## Custom vehicle PCB flashing (USB DFU & ST-Link SWD - Vehicle integration)
+## Vehicle programming limits
 
-Production vehicle nodes standardize on the **STM32C542CCT6** (LQFP48). Vehicle firmware targets can be programmed either via their SWD debug header or through the STM32 factory system-memory USB DFU bootloader once physical boards route USB data lines.
+Only Node 2 has a buildable C542 project here. Nodes 1 and 3 still need
+generated startup files and verified pin assignments. The corresponding
+editor tasks ask for an externally built image. The F411 also needs an
+explicit choice of firmware appropriate to the attached board.
 
-### Flashing tasks in VS Code
-
-For vehicle targets, choose **Terminal > Run Task** and select one of:
-- **ST-Link SWD**:
-  - `Flash: Node 1 Pi Shield (ST-Link SWD)`
-  - `Flash: Node 2 Vehicle Control Board (ST-Link SWD)`
-  - `Flash: Node 3 Power Slab (ST-Link SWD)`
-- **USB DFU (Factory System Bootloader)**:
-  - `Flash: Node 1 Pi Shield (STM32C542 USB DFU)`
-  - `Flash: Node 2 Vehicle Control Board (STM32C542 USB DFU)`
-  - `Flash: Node 3 Power Slab (STM32C542 USB DFU)`
-
-Each task invokes `tools/flash_firmware.py`, connecting via `SWD` or `USB1`, programming, verifying, and resetting the target MCU.
-
-### Hardware caveats & per-node DFU status
-
-As documented in [`board_findings.md`](board_findings.md), USB DFU is an aspirational vehicle-level target and cannot run on current board revisions:
-
-| Vehicle Node | Target MCU | USB DFU Status | Hardware Reality Check |
-|---|---|---|---|
-| **Node 1 Pi Shield** | STM32C542 | ROM supports DFU if PA11/PA12 wired | Pending C542 pinout definition (#138). Missing generated startup/HAL. |
-| **Node 2 Control Board** | STM32C542 | Blocked on hardware schematic | The Control Board schematic explicitly labels its USB-C connector as unused (data lines unconnected). Must use ST-Link dev board or SWD header. |
-| **Node 3 Power Slab** | STM32C542 | Pin collision on hardware schematic | Pins PA11/PA12 (USB D+/D-) are assigned to I2C1 in `.ioc`. Pending pinout review. |
-
+The SWD and USB DFU tasks call `tools/flash_firmware.py`. Their presence
+does not establish that a board can boot or accept USB DFU. See the
+[control board pinout](node2_control_board_pinout.md) and
+[hardware review](board_findings.md) for connector and wiring limits.
 
 ## Why this workflow
 

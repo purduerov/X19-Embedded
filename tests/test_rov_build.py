@@ -1,12 +1,55 @@
 """Verify firmware selection without running a programmer or touching build caches."""
 
+import json
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from tools.rov_cli import build, cli, config, flash
+
+
+class DeveloperEntryPointTests(unittest.TestCase):
+    def test_launchers_resolve_the_checkout_outside_the_repository(self):
+        with tempfile.TemporaryDirectory() as other:
+            for script in ("rov.py", "tools/rov.py"):
+                with self.subTest(script=script):
+                    result = subprocess.run(
+                        [sys.executable, "-E", str(config.REPO_ROOT / script), "can", "timing"],
+                        cwd=other, capture_output=True, text=True, timeout=15,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("C542", result.stdout)
+
+    def test_default_editor_build_only_configures_and_builds_host_sil(self):
+        tasks = json.loads((config.REPO_ROOT / ".vscode/tasks.json").read_text(encoding="utf-8"))["tasks"]
+        defaults = [task for task in tasks if isinstance(group := task.get("group"), dict)
+                    and group.get("kind") == "build" and group.get("isDefault")]
+        self.assertEqual([task["label"] for task in defaults], ["Build: Host SIL (Debug)"])
+        build_task, = defaults
+        configure, = [task for task in tasks if task["label"] == build_task["dependsOn"]]
+        self.assertNotIn("dependsOn", configure)
+        self.assertEqual([configure["command"], *configure["args"]], ["cmake", "--preset", "sil-debug"])
+        self.assertEqual([build_task["command"], *build_task["args"]], ["cmake", "--build", "--preset", "sil-debug"])
+
+    def test_editor_uses_the_correct_build_tree_for_each_board(self):
+        editor = config.REPO_ROOT / ".vscode"
+        tasks = json.loads((editor / "tasks.json").read_text(encoding="utf-8"))
+        launch = json.loads(re.sub(r"(?m)^\s*//.*$", "", (editor / "launch.json").read_text(encoding="utf-8")))
+        inputs = {item["id"]: item for item in tasks["inputs"]}
+        for manual in ("node1Firmware", "node3Firmware", "f411Firmware", "flashFile"):
+            self.assertNotIn("default", inputs[manual])
+        c542 = config.load_config()["nodes"]["control_board"]["binary_stm32c5_mx2"]
+        self.assertEqual(inputs["node2Firmware"]["default"], "${workspaceFolder}/" + c542)
+        executables = {entry["device"]: entry["executable"] for entry in launch["configurations"]
+                       if entry.get("type") == "cortex-debug"}
+        for device, board in (("STM32F446RE", "f446Firmware"), ("STM32G474xx", "g474Firmware")):
+            self.assertEqual(executables[device], inputs[board]["default"])
+        self.assertIn("nodes/testing_and_rnd/Projects/build/Debug/", executables["STM32F446RE"])
+        self.assertIn("nodes/node2_control_board/build/Debug/", executables["STM32G474xx"])
 
 
 class FirmwareSelectionTests(unittest.TestCase):
@@ -60,6 +103,28 @@ class FirmwareSelectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "not configured"):
                     build.build_target(name, "stm32c5_mx2")
             run.assert_not_called()
+
+    def test_c542_configures_and_rebuilds_with_and_without_cube(self):
+        preset = "debug_GCC_STM32C542CCT6"
+        for cube in (None, "ST Tools/cube"):
+            with self.subTest(cube=cube), tempfile.TemporaryDirectory() as tmp, patch.object(
+                build, "REPO_ROOT", Path(tmp)
+            ), patch.object(build, "find_cubemx2_cli", return_value=cube), patch.object(build, "run_cmd") as run:
+                project = Path(tmp) / "boards/stm32c5_mx2"
+                tree = project / "build" / preset
+                tree.mkdir(parents=True)
+                expected = tree / "stm32c5_mx2.elf"
+                expected.touch()
+                prefix = [cube, "--cwd", str(project), "cmake"] if cube else ["cmake"]
+                cwd = Path(tmp) if cube else project
+                configure = call([*prefix, "--preset", preset], cwd=cwd)
+                compile_image = call([*prefix, "--build", "--preset", preset], cwd=cwd)
+                self.assertEqual(Path(build.build_target("control_board", "stm32c5_mx2")), expected)
+                self.assertEqual(run.call_args_list, [configure, compile_image])
+                run.reset_mock()
+                (tree / "CMakeCache.txt").write_text("CMAKE_C_COMPILER:FILEPATH=arm-none-eabi-gcc\n")
+                self.assertEqual(Path(build.build_target("control_board", "stm32c5_mx2")), expected)
+                self.assertEqual(run.call_args_list, [compile_image])
 
     def test_explicit_sandbox_file_is_never_ignored(self):
         source = Path("sandbox/sandbox.c").resolve()

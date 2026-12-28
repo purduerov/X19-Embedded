@@ -558,14 +558,17 @@ def build_target(node: str, board: str, profile: str = "debug", custom_file: str
                 except OSError:
                     time.sleep(0.05)
 
-    # CubeMX2-managed boards (e.g. stm32c5_mx2) build inside their own project directory via `cube cmake`
+    # CubeMX2 generates a standalone CMake project. Once its packs are restored,
+    # the checked-in sources also build with plain CMake and the Arm toolchain.
     cube_project_rel = board_cfg.get("cube_project_dir")
     if cube_project_rel:
         cube_dir = REPO_ROOT / cube_project_rel
         cubemx2 = find_cubemx2_cli()
+        cmake = [cubemx2, "--cwd", str(cube_dir), "cmake"] if cubemx2 else ["cmake"]
+        cwd = REPO_ROOT if cubemx2 else cube_dir
         if not (build_dir / "CMakeCache.txt").exists():
-            run_cmd([cubemx2, "--cwd", str(cube_dir), "cmake", "--preset", preset_name], cwd=REPO_ROOT)
-        run_cmd([cubemx2, "--cwd", str(cube_dir), "cmake", "--build", "--preset", preset_name], cwd=REPO_ROOT)
+            run_cmd([*cmake, "--preset", preset_name], cwd=cwd)
+        run_cmd([*cmake, "--build", "--preset", preset_name], cwd=cwd)
     elif node == "sandbox" and file_path:
         cmake_cfg = ["cmake", "--preset", preset_name, f"-DSANDBOX_FILE={file_path}"]
         run_cmd(cmake_cfg, cwd=REPO_ROOT)

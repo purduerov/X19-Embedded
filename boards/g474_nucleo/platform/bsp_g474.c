@@ -4,6 +4,7 @@
  */
 
 #include "bsp.h"
+#include "g474_pwm.h"
 #include "main.h"
 #include "rov_parameters.h"
 #include <stdio.h>
@@ -15,7 +16,16 @@ UART_HandleTypeDef hlpuart1;
 static volatile bool g_emergency_tripped;
 static bool g_pwm_ready;
 
+bool g474_pwm_ready(void) {
+    return g_pwm_ready;
+}
+
 void bsp_init(void) {
+    /* Board initialization is also used by the CAN and sensor diagnostics. */
+    __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim1);
+    __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim8);
+    g_pwm_ready = false;
+
     /* Disable stdout buffering so printf flushes immediately to UART */
     setvbuf(stdout, NULL, _IONBF, 0);
 
@@ -48,7 +58,8 @@ void bsp_init(void) {
     hlpuart1.AdvancedInit.AdvFeatureInit = UART_ADVFEATURE_NO_INIT;
     HAL_UART_Init(&hlpuart1);
 
-    /* 2. Configure 400 Hz standard vehicle PWM (2500 us period) on TIM1 and TIM8 */
+#if defined(X19_G474_BENCH_PWM) && X19_G474_BENCH_PWM
+    /* Legacy 400 Hz PWM. Only the dedicated fake-HAL test opts in. */
     __HAL_TIM_SET_AUTORELOAD(&htim1, 2499U);
     __HAL_TIM_SET_AUTORELOAD(&htim8, 2499U);
 
@@ -65,18 +76,19 @@ void bsp_init(void) {
 
     /* HAL_TIM_PWM_Start enables MOE per channel. A later failure must turn
      * both timers off even when other channels have already started. */
-    g_pwm_ready = true;
+    bool all_started = true;
     for (uint8_t i = 0; i < 4; i++) {
         if (HAL_TIM_PWM_Start(&htim1, tim_channels[i]) != HAL_OK ||
             HAL_TIM_PWM_Start(&htim8, tim_channels[i]) != HAL_OK) {
             __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim1);
             __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim8);
-            g_pwm_ready = false;
+            all_started = false;
             bsp_emergency_brake_trip();
             break;
         }
     }
-
+    g_pwm_ready = all_started;
+#endif
     bsp_watchdog_init(2000U);
 }
 

@@ -63,16 +63,56 @@ jobs:
         run: |
           cmake --build --preset Debug
 
+      - name: Check G474 sandbox and diagnostic images
+        run: |
+          root=build/arm-m4-debug/boards
+          standalone=nodes/node2_control_board/build/Debug
+          for image in "$root/g474_nucleo/g474_sandbox.elf" "$root/zz_can/zz_can_sandbox.elf" \
+                       "$standalone/sandbox.elf" "$root/g474_nucleo/g474_i2c_scanner.elf" \
+                       "$standalone/node2_i2c_scanner.elf"; do
+            arm-none-eabi-nm --defined-only "$image" > "$RUNNER_TEMP/g474-symbols"
+            if grep -E ' [TtW] (HAL_TIM_PWM_Start(_DMA|_IT)?|dshot_dma_write|spin_operator_input)$' "$RUNNER_TEMP/g474-symbols"; then
+              echo "Unexpected motor startup in $image"
+              exit 1
+            fi
+          done
+          for example in spin_only spin_hwtimer; do
+            build="$RUNNER_TEMP/$example"
+            cmake -S nodes/node2_control_board --preset Debug -B "$build" \
+              -DSANDBOX_FILE="$PWD/sandbox/$example.c"
+            cmake --build "$build" --target sandbox
+            arm-none-eabi-nm "$build/sandbox.elf" > "$build/symbols"
+            if grep -E ' [TtW] (bsp_init|HAL_TIM_PWM_Start(_DMA|_IT)?|spin_operator_input)$' "$build/symbols"; then
+              echo "Unexpected vehicle PWM startup or operator adapter in $example"
+              exit 1
+            fi
+          done
+
       - name: Build F4 bench firmware and check selected board drivers
         run: |
           cmake -S nodes/testing_and_rnd/Projects --preset Debug
           cmake --build nodes/testing_and_rnd/Projects/build/Debug
-          for image in build/arm-m4-debug/boards/{g474_nucleo/g474,zz_can/zz_can}_node2_control_board.elf nodes/node2_control_board/build/Debug/node2_control_board.elf; do
-            arm-none-eabi-nm "$image" > "$RUNNER_TEMP/board-symbols"
-            for symbol in can_init can_receive bsp_i2c_read bsp_i2c_write time_get_ms; do
-              grep -E " T $symbol$" "$RUNNER_TEMP/board-symbols"
-            done
+          check_image() {
+            cmake -DPROFILE="$1" -DNODE="$2" -DIMAGE="$3" -P cmake/check_firmware_symbols.cmake
+          }
+          for spec in 1_pi_shield 2_control_board 3_power_slab; do
+            node="${spec%%_*}"
+            root=build/arm-m4-debug/boards
+            check_image f4 "$node" "$root/f411_nucleo/f411_node$spec.elf"
+            check_image f4 "$node" "nodes/testing_and_rnd/Projects/build/Debug/bench_node$spec.elf"
+            check_image g4 "$node" "$root/g474_nucleo/g474_node$spec.elf"
+            check_image g4 "$node" "$root/zz_can/zz_can_node$spec.elf"
           done
+          check_image g4 2 "$root/g474_nucleo/g474_node2_control_board_app.elf"
+          check_image g4 2 nodes/node2_control_board/build/Debug/node2_control_board.elf
+
+      - name: Build and check the C542 vehicle ELF
+        run: |
+          python3 -m venv "$RUNNER_TEMP/c542-tools"
+          "$RUNNER_TEMP/c542-tools/bin/python" -m pip install 'cmake>=3.30,<5'
+          export PATH="$RUNNER_TEMP/c542-tools/bin:$PATH"
+          cmake -P cmake/restore_c542_packs.cmake
+          python3 tools/rov.py build control_board -b stm32c5_mx2
 
       - name: Run Embedded Unit Tests (CTest)
         run: |
@@ -107,8 +147,16 @@ jobs:
             exit 1
           }
           python -m py_compile tests/sil_dashboard/*.py tests/sil_companion_bridge/*.py tools/can_stimulus.py tools/can_stimulus_pkg/*.py tools/rov_can/*.py
-          python -m unittest -v tests/test_agent_harness.py tests/test_can_flash.py tests/test_can_sniffer.py tests/test_rov_build.py
+          python rov.py can timing
+          python -m unittest -v tests/test_agent_harness.py tests/test_can_flash.py tests/test_can_sniffer.py tests/test_can_timing.py tests/test_rov_build.py
           python tests/test_dbc_fidelity.py
+          python -m unittest -v \
+            tests.e2e.tier1_features.test_r4_can_cli \
+            tests.e2e.tier1_features.test_r4_can_transport \
+            tests.e2e.tier3_combinations.test_can_sil_bridge \
+            tests.e2e.tier4_real_world.test_safety_estop_workflow \
+            tests.e2e.tier4_real_world.test_ping_pong_workflow \
+            tests.e2e.tier4_real_world.test_telemetry_stream_workflow
 
           # Runs after the native build so the engine exists. X19_SIL_SERVER is passed
           # explicitly rather than relying on the build-native/tests default, so a

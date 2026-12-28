@@ -37,10 +37,12 @@ except Exception:
     telemetry_pb2 = None
 
 from tools.rov_can.protocol import (
-    SOLENOID_MASK_MAX,
     SOLENOID_VALVES,
     conflicting_solenoid_valve,
     CAN_ID_EMERGENCY_BREAK,
+    EMERGENCY_FRAME as EMERGENCY_BREAK_SIGNATURE,
+    is_stop_request,
+    valid_solenoid_mask,
     CAN_ID_EFUSE_FAULT_ALERT,
     CAN_ID_THRUSTER_CMD,
     CAN_ID_SOLENOID_CMD,
@@ -58,6 +60,7 @@ from tools.rov_can.protocol import (
     read_sil_frames,
     unpack_sil_output_status,
 )
+from tools.rov_can.pacing import ControlStop
 from tools.rov_can.sil import server_executable
 
 # --- Deadman control constants -------------------------------------------------
@@ -78,10 +81,6 @@ CONTROL_JOIN_TIMEOUT_S = 1.0
 # caller that needs to know whether ANY worker is alive has to find them by name,
 # and a duplicated string literal would let the two drift.
 CONTROL_THREAD_NAME = "sil-dashboard-control"
-
-# Node 2 only accepts a thruster command after this authorized signature check
-# (nodes/node2_control_board/app.c).  The exact bytes are load-bearing.
-EMERGENCY_BREAK_SIGNATURE = b"\xAA\x55\x01"
 
 class ControlState(str, Enum):
     """
@@ -169,7 +168,7 @@ def _validate_pwms(pwms: Any) -> List[int]:
 
 
 CAN_ID_MAP = {
-    CAN_ID_EMERGENCY_BREAK: ("EMERGENCY_BREAK", "Priority 0: Hardware Cutoff"),
+    CAN_ID_EMERGENCY_BREAK: ("EMERGENCY_BREAK", "Emergency stop request"),
     CAN_ID_EFUSE_FAULT_ALERT: ("EFUSE_FAULT_ALERT", "Priority 0: Power Slab Fault"),
     CAN_ID_THRUSTER_CMD: ("THRUSTER_CMD", "Priority 1: 8x ESC PWMs"),
     CAN_ID_SOLENOID_CMD: ("SOLENOID_CMD", "Priority 1: 10-Ch Solenoids"),
@@ -416,6 +415,9 @@ class SilDashboardClient:
                 # reconnecting, so it clears a latched ESTOP and hands the
                 # control path back in a neutral, non-RUNNING state.
                 self._estop_latched = False
+                self.emergency_break_tripped = False
+                self.emergency_break_requested = False
+                self.solenoid_mask = 0
                 self._last_command = list(NEUTRAL_PWMS)
                 self._control_stop = threading.Event()
                 self._control_thread = None
@@ -512,6 +514,8 @@ class SilDashboardClient:
         can_hex = " ".join(f"{b:02X}" for b in can_payload)
 
         with self.lock:
+            if self._estop_latched:
+                return False
             self.pipeline_surface_cmd = {
                 "surge": surge, "sway": sway, "heave": heave,
                 "yaw": yaw, "pitch": pitch, "roll": roll,
@@ -542,6 +546,9 @@ class SilDashboardClient:
             raise OSError("SIL transport is not connected")
         frame = pack_sil_can_frame(can_id, payload)
         with self._send_lock:
+            # A command may have been queued before the stop was observed.
+            if self._estop_latched and can_id in (CAN_ID_THRUSTER_CMD, CAN_ID_SOLENOID_CMD) and any(payload):
+                return
             sock.sendall(frame)
         self._record_packet(direction, can_id, payload, summary)
 
@@ -600,7 +607,7 @@ class SilDashboardClient:
                 return True
             # A fresh event per generation: if a previous worker ever failed to
             # join, clearing the shared event would resurrect its stop signal.
-            stop_event = threading.Event()
+            stop_event = ControlStop()
             self._control_stop = stop_event
             self.control_state = ControlState.RUNNING
             thread = threading.Thread(
@@ -664,7 +671,8 @@ class SilDashboardClient:
         True while the emergency-break latch is holding.
 
         Read-only on purpose: the latch is set by
-        :meth:`request_emergency_break` and cleared only by
+        :meth:`request_emergency_break`, a recognized incoming stop or a brake
+        readback. It is cleared only by
         :meth:`start_server_process` (a new engine) or :meth:`connect` (a new
         transport).  A UI has to be able to *ask* whether the latch is holding --
         to refuse an automatic reconnect that would silently disarm it -- without
@@ -762,42 +770,31 @@ class SilDashboardClient:
         non-finite, or fractional value; see :func:`_validate_pwms`.
         """
         validated = _validate_pwms(pwms)
-        with self.lock:
-            latched = self._estop_latched
-            transport_up = self.connected and self.sock is not None
-
-        if latched:
-            # A refused command must not be able to overwrite the held command
-            # or the dashboard readback: ESTOP has to look and behave neutral.
-            return False
-
-        if not transport_up:
-            # No transport, so nothing can be transmitted. Mirror the value for
-            # the UI only, and leave the worker's command neutral so a later
-            # connect() can never resurrect a stale non-neutral command.
-            with self.lock:
-                self.pwms = list(validated)
-                payload = ThrusterCommand(pwm_us=self.pwms).pack()
-                self.pipeline_core_can_hex = " ".join(f"{b:02X}" for b in payload)
-                self.control_state = ControlState.DISCONNECTED
-            return False
-
         neutral = all(value == NEUTRAL_PWM_US for value in validated)
         with self.lock:
+            if self._estop_latched:
+                return False
             self.pwms = list(validated)
-            self._last_command = list(validated)
             payload = ThrusterCommand(pwm_us=self.pwms).pack()
             self.pipeline_core_can_hex = " ".join(f"{b:02X}" for b in payload)
+            if not self.connected or self.sock is None:
+                self.control_state = ControlState.DISCONNECTED
+                return False
+            self._last_command = list(validated)
+            if not neutral:
+                self.control_state = ControlState.RUNNING
 
         if neutral:
             # stop_control_loop sends the one confirming neutral frame and joins
             # the worker. ARMED must be written *after* it, because
             # _transition_stopped would otherwise overwrite it with STOPPED.
             self.stop_control_loop(send_neutral=True)
-            self.control_state = ControlState.ARMED
+            with self.lock:
+                if self._estop_latched or not self.connected:
+                    return False
+                self.control_state = ControlState.ARMED
             return True
 
-        self.control_state = ControlState.RUNNING
         if not self.start_control_loop():
             return False
         try:
@@ -808,7 +805,17 @@ class SilDashboardClient:
             self.connected = False
             self._transition_stopped(send_neutral=False)
             return False
-        return True
+        return not self._estop_latched
+
+    def _latch_estop(self) -> None:
+        """Inhibit motion locally without waiting for the sender or claiming a board response."""
+        with self.lock:
+            self._estop_latched = True
+            self.control_state = ControlState.ESTOP
+            self._last_command = list(NEUTRAL_PWMS)
+            self.solenoid_mask = 0
+            stop = self._control_stop
+        stop.set()
 
     def request_emergency_break(self) -> bool:
         """
@@ -818,13 +825,10 @@ class SilDashboardClient:
         as the firmware requires. The state latches until connect() or
         start_server_process(): a latched ESTOP refuses every later command.
         """
-        self._estop_latched = True
+        self._latch_estop()
         # Stop the worker without a neutral frame first: the emergency frame is
         # the higher-priority message and must be the next thing on the wire.
         self.stop_control_loop(send_neutral=False)
-        with self.lock:
-            self.control_state = ControlState.ESTOP
-            self._last_command = list(NEUTRAL_PWMS)
         if not self.connected or self.sock is None:
             return False
         try:
@@ -832,9 +836,9 @@ class SilDashboardClient:
                 "Core -> STM32",
                 CAN_ID_EMERGENCY_BREAK,
                 EMERGENCY_BREAK_SIGNATURE,
-                "EMERGENCY CUTOFF TRIGGERED (Authorized)",
+                "EMERGENCY STOP REQUEST SENT",
             )
-            self.emergency_break_requested = True
+            self.emergency_break_requested = not self.emergency_break_tripped
         except OSError:
             self.connected = False
             return False
@@ -862,7 +866,10 @@ class SilDashboardClient:
         Send a valid mask. On a conflict leave the command target unchanged
         and return False without sending a frame.
         """
-        requested = mask & SOLENOID_MASK_MAX
+        if not valid_solenoid_mask(mask):
+            self.last_solenoid_refusal = "The valve mask must be a ten-bit integer."
+            return False
+        requested = mask
         valve = conflicting_solenoid_valve(requested)
         if valve is not None:
             self.last_solenoid_refusal = (
@@ -873,6 +880,9 @@ class SilDashboardClient:
             return False
         self.last_solenoid_refusal = None
         with self.lock:
+            if self._estop_latched:
+                self.last_solenoid_refusal = "Emergency stop is latched."
+                return False
             self.solenoid_mask = requested
             solenoid_mask = self.solenoid_mask
         if not self.connected or self.sock is None:
@@ -886,7 +896,7 @@ class SilDashboardClient:
         except OSError:
             self.connected = False
             return False
-        return True
+        return not self._estop_latched
 
     def _record_packet(self, direction: str, can_id: int, payload: bytes, summary: str):
         now = time.monotonic()
@@ -933,6 +943,8 @@ class SilDashboardClient:
                         self.actual_pwms = actual_pwms
                         self.emergency_break_tripped = brake_active
                         self.emergency_break_requested = self.emergency_break_requested and not brake_active
+                        if brake_active and not self._estop_latched:
+                            self._latch_estop()
                         self.actual_solenoid_mask = actual_solenoids
                         self.sim_time_ms = sim_time_ms
                         self.output_status_received_monotonic = time.monotonic()
@@ -1008,8 +1020,13 @@ class SilDashboardClient:
                         self.power_data = pwr
                         summary = f"48V Rail: {pwr.tether_voltage_mv/1000:.1f}V @ {pwr.tether_current_ma/1000:.1f}A, Temp: {pwr.pcb_temp_c_tenths/10:.1f}C"
 
-                    elif can_id == CAN_ID_EMERGENCY_BREAK:
-                        summary = "EMERGENCY BREAK LATCHED"
+                    elif can_id in (CAN_ID_EMERGENCY_BREAK, CAN_ID_EFUSE_FAULT_ALERT):
+                        if is_stop_request(can_id, payload):
+                            self._latch_estop()
+                            self.emergency_break_requested = not self.emergency_break_tripped
+                            summary = "Emergency stop request" if can_id == CAN_ID_EMERGENCY_BREAK else "eFuse fault alert"
+                        else:
+                            summary = "Invalid stop signature"
 
                     self.last_rx_monotonic[can_id] = time.monotonic()
                     self._record_packet("STM32 -> Core", can_id, payload, summary)

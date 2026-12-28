@@ -17,6 +17,11 @@ from tools.rov_params import (
     ROV_THROTTLE_MIN,
 )
 
+# Node 2 recognizes the two-byte prefixes. Host stop requests carry a reason byte.
+EMERGENCY_SIGNATURE = b"\xAA\x55"
+EMERGENCY_FRAME = EMERGENCY_SIGNATURE + b"\x01"
+EFUSE_SIGNATURE = b"\xEF\x01"
+
 # Arbitration CAN IDs
 CAN_ID_EMERGENCY_BREAK   = 0x001
 CAN_ID_EFUSE_FAULT_ALERT = 0x005
@@ -30,6 +35,19 @@ CAN_ID_ENV_TELEMETRY     = 0x210
 CAN_ID_POWER_TELEMETRY   = 0x300
 CAN_ID_USB_HUB_TELEMETRY = 0x310
 CAN_ID_SIL_OUTPUT_STATUS = 0x7FE  # SIL-only mock BSP output snapshot, not a vehicle CAN message
+
+SAFETY_SIGNATURES = {
+    CAN_ID_EMERGENCY_BREAK: EMERGENCY_SIGNATURE,
+    CAN_ID_EFUSE_FAULT_ALERT: EFUSE_SIGNATURE,
+}
+
+
+def is_stop_request(can_id: int, payload: bytes) -> bool:
+    """Mirror Node 2's prefix checks. Only output readback can confirm a brake."""
+    prefix = SAFETY_SIGNATURES.get(can_id)
+    return prefix is not None and payload.startswith(prefix)
+
+
 
 SIL_MAGIC_HEADER = 0x524F5643  # "ROVC"
 SIL_MAGIC_HEADER_LEGACY = 0x58313943  # "X19C"
@@ -128,6 +146,8 @@ class ThrusterCommand:
         values = self.throttle
         if values is None or len(values) != ROV_NUM_THRUSTERS:
             raise ValueError(f"ThrusterCommand requires exactly {ROV_NUM_THRUSTERS} throttle values")
+        if any(not ROV_THROTTLE_MIN <= v <= ROV_THROTTLE_MAX for v in values):
+            raise ValueError(f"Signed throttle must be in {ROV_THROTTLE_MIN}..{ROV_THROTTLE_MAX}, with zero for stop")
         return _STRUCT_8h.pack(*values)
 
     @classmethod
@@ -140,6 +160,10 @@ class ThrusterCommand:
 SOLENOID_VALVES = ROV_NUM_SOLENOIDS
 SOLENOID_MASK_BITS = ROV_NUM_SOLENOID_CHANNELS
 SOLENOID_MASK_MAX = (1 << SOLENOID_MASK_BITS) - 1
+
+
+def valid_solenoid_mask(mask: int) -> bool:
+    return isinstance(mask, int) and not isinstance(mask, bool) and 0 <= mask <= SOLENOID_MASK_MAX
 
 
 def conflicting_solenoid_valve(mask: int) -> Optional[int]:

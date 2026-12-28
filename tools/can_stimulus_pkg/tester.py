@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from contextlib import contextmanager
+from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from tools.rov_can.protocol import (
     CAN_ID_EMERGENCY_BREAK,
@@ -24,7 +25,7 @@ from tools.rov_can.protocol import (
     SOLENOID_MASK_MAX,
     conflicting_solenoid_valve,
 )
-from tools.rov_params import HEARTBEAT_TIMEOUT_S
+from tools.rov_params import ROV_HEARTBEAT_TIMEOUT_MS
 
 from .constants import (
     COMMAND_PERIOD_S,
@@ -41,7 +42,7 @@ from .constants import (
     NUM_THRUSTERS,
     POST_ESTOP_PROBE_PWM_US,
     POWER_TELEMETRY_SIM_PERIOD_MS,
-    PWM_SLEW_RATE_US_PER_MS,
+    ramp_seconds,
     RAMP_TIMEOUT_S,
     READ_POLL_S,
     SAFETY_SIGNATURES,
@@ -153,7 +154,7 @@ class VehicleStimulusTester:
         """
         Bounded transport loop used by every check.
 
-        Resends the command at :data:`COMMAND_PERIOD_S` so the firmware's 100 ms
+        Resends the command at :data:`COMMAND_PERIOD_S` so the firmware's
         heartbeat stays fed, and reads in :data:`READ_POLL_S` slices so a check
         never blocks longer than its own deadline.  Returns the fresh 0x7FE
         snapshots observed; ``until`` ends the loop as soon as it is satisfied.
@@ -169,26 +170,41 @@ class VehicleStimulusTester:
                 if send is not None and now >= next_send_due:
                     send()
                     next_send_due = now + COMMAND_PERIOD_S
-                slice_s = max(0.0, min(READ_POLL_S, deadline - now))
-                before = self.backend.latest_outputs()
-                if hasattr(self.backend, "drain_frames"):
-                    self.backend.drain_frames(slice_s)
+                    now = time.monotonic()
+                wake_at = min(deadline, next_send_due) if send is not None else deadline
+                slice_s = max(0.0, min(READ_POLL_S, wake_at - now))
+                if hasattr(self.backend, "drain_outputs"):
+                    batch = self.backend.drain_outputs(slice_s)
                 else:
-                    # PythonCanBackend and UartBackend have no drain_frames: they
-                    # hand back one frame at a time and no 0x7FE readback, so the
-                    # readback-dependent checks have already refused. The
-                    # receive-only checks still run here, one frame per slice.
-                    self.backend.recv_frame(timeout_s=slice_s)
-                current = self.backend.latest_outputs()
-                if current is not None and current is not before:
+                    before = self.backend.latest_outputs()
+                    if hasattr(self.backend, "drain_frames"):
+                        self.backend.drain_frames(slice_s)
+                    else:
+                        self.backend.recv_frame(timeout_s=slice_s)
+                    current = self.backend.latest_outputs()
+                    batch = [current] if current is not None and current is not before else []
+                for current in batch:
                     snapshots.append(current)
                     if on_output is not None:
                         on_output(current)
-                    if until is not None and until(current):
-                        break
+                if until is not None and any(until(s) for s in batch):
+                    break
         finally:
             self.backend.set_frame_listener(previous_listener)
         return snapshots
+
+    def _await_window(
+        self,
+        predicate: Callable[[OutputStatus], bool],
+        timeout_s: float,
+        send: Optional[Callable[[], None]] = None,
+    ) -> List[OutputStatus]:
+        """Keep the entire batch from the first matching sample onwards."""
+        snapshots = self._pump(time.monotonic() + max(0.0, timeout_s), send=send, until=predicate)
+        for index, snapshot in enumerate(snapshots):
+            if predicate(snapshot):
+                return snapshots[index:]
+        return []
 
     def _await_output(
         self,
@@ -196,11 +212,9 @@ class VehicleStimulusTester:
         timeout_s: float,
         send: Optional[Callable[[], None]] = None,
     ) -> Optional[OutputStatus]:
-        """Bounded poll for the first fresh snapshot satisfying ``predicate``."""
-        snapshots = self._pump(time.monotonic() + max(0.0, timeout_s), send=send, until=predicate)
-        if snapshots and predicate(snapshots[-1]):
-            return snapshots[-1]
-        return None
+        """Confirm the condition still holds at the end of the matching batch."""
+        window = self._await_window(predicate, timeout_s, send)
+        return window[-1] if window and predicate(window[-1]) else None
 
     def _first_output(self, timeout_s: float) -> Optional[OutputStatus]:
         return self._await_output(lambda snapshot: True, timeout_s)
@@ -236,28 +250,81 @@ class VehicleStimulusTester:
             "reading - the request is NOT confirmed.",
         )
 
-    def _release_to_neutral(self, timeout_s: float = NEUTRAL_TIMEOUT_S) -> bool:
-        """Stop commanding and require the outputs to come back to neutral."""
-        neutral = ThrusterCommand(pwm_us=list(NEUTRAL_PWMS)).pack()
+    @contextmanager
+    def _thrust_probe(self, pwms: Sequence[int]) -> Iterator[Callable[[], None]]:
+        """Request neutral even if a SIL probe fails or its readback disappears."""
+        command = ThrusterCommand(pwm_us=list(pwms)).pack()
+        sent = False
 
-        def send_neutral() -> None:
-            self.backend.send_frame(CAN_ID_THRUSTER_CMD, neutral)
+        def send() -> None:
+            nonlocal sent
+            self.backend.send_frame(CAN_ID_THRUSTER_CMD, command)
+            sent = True
 
-        released = self._await_output(
-            lambda snapshot: tuple(snapshot.pwms) == NEUTRAL_PWMS, timeout_s, send=send_neutral
-        )
-        return released is not None
+        try:
+            yield send
+        finally:
+            if sent:
+                neutral = ThrusterCommand(pwm_us=list(NEUTRAL_PWMS)).pack()
+                self.backend.send_frame(CAN_ID_THRUSTER_CMD, neutral)
+
+    def _await_neutral(self, timeout_s: float = NEUTRAL_TIMEOUT_S) -> bool:
+        """Confirm the release sent by the probe without extending the heartbeat."""
+        return self._await_output(lambda s: tuple(s.pwms) == NEUTRAL_PWMS, timeout_s) is not None
+
+    def _observe_hold(
+        self,
+        pwms: Sequence[int],
+        ready: Callable[[OutputStatus], bool],
+        timeout_s: float,
+        duration_s: float,
+    ) -> Tuple[Optional[OutputStatus], List[OutputStatus]]:
+        with self._thrust_probe(pwms) as send:
+            window = self._await_window(ready, timeout_s, send=send)
+            if not window:
+                return None, []
+            window.extend(self._pump(time.monotonic() + max(0.0, duration_s), send=send))
+            return window[0], window[1:]
 
     def _ramp_budget_s(self, pulse_us: int, sim_rate: float, slack_s: float) -> float:
-        """
-        Wall-clock budget for a slew ramp to ``pulse_us`` and back.
+        """Wall-clock budget for one ramp between neutral and the requested throttle."""
+        return ramp_seconds(pulse_us) / max(1e-6, sim_rate) + slack_s
 
-        The 2 us/ms ramp is charged in *simulated* milliseconds
-        (``rov_parameters.h:45``) and converted at ``sim_rate``, so a test can
-        raise the rate instead of waiting out half a second of virtual time.
-        """
-        travel_ms = abs(pulse_us - NEUTRAL_US) / PWM_SLEW_RATE_US_PER_MS
-        return travel_ms / 1000.0 / max(1e-6, sim_rate) + slack_s
+    @staticmethod
+    def _observed_span_ms(start: OutputStatus, samples: Sequence[OutputStatus]) -> Optional[int]:
+        """Reject stale readback and gaps that could hide a whole heartbeat timeout."""
+        elapsed = 0
+        previous = start.sim_time_ms
+        for sample in samples:
+            # The bridge publishes the same wrapping millisecond counter used by the MCU.
+            delta = (sample.sim_time_ms - previous) & 0xFFFFFFFF
+            if not 0 < delta <= ROV_HEARTBEAT_TIMEOUT_MS:
+                return None
+            elapsed += delta
+            previous = sample.sim_time_ms
+        return elapsed
+
+    @classmethod
+    def _hold_result(cls, name: str, description: str, reached: OutputStatus, samples: List[OutputStatus]) -> CheckResult:
+        """A hold must be observed for longer than the firmware heartbeat timeout."""
+        elapsed = cls._observed_span_ms(reached, samples)
+        if elapsed is None:
+            return CheckResult(
+                name, False,
+                f"The simulated clock stalled, went backwards or skipped more than "
+                f"{ROV_HEARTBEAT_TIMEOUT_MS} ms. Outputs released to neutral.",
+            )
+        if elapsed <= ROV_HEARTBEAT_TIMEOUT_MS:
+            return CheckResult(
+                name, False,
+                f"Only {elapsed} ms of simulated time observed. The hold must exceed the "
+                f"{ROV_HEARTBEAT_TIMEOUT_MS} ms watchdog. Outputs released to neutral.",
+            )
+        return CheckResult(
+            name, True,
+            f"{description} across {len(samples) + 1} snapshots over {elapsed} ms of simulated time, "
+            "then released to neutral",
+        )
 
     def _sim_period_wall_budget_s(self, sim_period_ms: int = POWER_TELEMETRY_SIM_PERIOD_MS) -> float:
         """
@@ -408,56 +475,52 @@ class VehicleStimulusTester:
             )
 
         probe_pwms = [SMOKE_SINGLE_PWM_US] * NUM_THRUSTERS
-        command = ThrusterCommand(pwm_us=probe_pwms).pack()
-
-        def send_command() -> None:
-            self.backend.send_frame(CAN_ID_THRUSTER_CMD, command)
-
         remaining_sim_ms = ESC_ARMING_SIM_MS - first.sim_time_ms
         window_budget_s = remaining_sim_ms / 1000.0 / max(1e-6, sim_rate) + slack_s
-        during = self._pump(
-            time.monotonic() + window_budget_s,
-            send=send_command,
-            until=lambda snapshot: snapshot.sim_time_ms >= ESC_ARMING_SIM_MS,
-        )
-        if not during or during[-1].sim_time_ms < ESC_ARMING_SIM_MS:
-            reached = during[-1].sim_time_ms if during else "no snapshots"
-            return CheckResult(
-                name,
-                False,
-                f"the {ESC_ARMING_SIM_MS} ms arming window never elapsed within {window_budget_s:.1f} "
-                f"s of wall time (sim clock reached {reached} ms). The engine's virtual clock is "
-                "not advancing, so no arming verdict is possible.",
+        with self._thrust_probe(probe_pwms) as send_command:
+            during = self._pump(
+                time.monotonic() + window_budget_s,
+                send=send_command,
+                until=lambda snapshot: snapshot.sim_time_ms >= ESC_ARMING_SIM_MS,
             )
-        inside = [snapshot for snapshot in during if snapshot.sim_time_ms < ESC_ARMING_SIM_MS]
-        if len(inside) < MIN_ARMING_SAMPLES:
-            return CheckResult(
-                name,
-                False,
-                f"only {len(inside)} observation(s) landed strictly inside the {ESC_ARMING_SIM_MS} ms "
-                f"window, below the {MIN_ARMING_SAMPLES} required. A single snapshot at or after the "
-                "boundary would make the window look observed when it was not, so the gate holding "
-                "neutral is unverified.",
-            )
-        intruders = [
-            snapshot for snapshot in inside if tuple(snapshot.pwms) != NEUTRAL_PWMS
-        ]
-        if intruders:
-            return CheckResult(
-                name,
-                False,
-                f"outputs left neutral at sim_time_ms={intruders[0].sim_time_ms} < "
-                f"{ESC_ARMING_SIM_MS} while a {SMOKE_SINGLE_PWM_US} us command was being resent; "
-                f"app.c:192-194 must hold neutral for the whole arming window. First offender: "
-                f"{intruders[0].describe()}",
-            )
+            if not during or during[-1].sim_time_ms < ESC_ARMING_SIM_MS:
+                reached = during[-1].sim_time_ms if during else "no snapshots"
+                return CheckResult(
+                    name,
+                    False,
+                    f"the {ESC_ARMING_SIM_MS} ms arming window never elapsed within {window_budget_s:.1f} "
+                    f"s of wall time (sim clock reached {reached} ms). The engine's virtual clock is "
+                    "not advancing, so no arming verdict is possible.",
+                )
+            inside = [snapshot for snapshot in during if snapshot.sim_time_ms < ESC_ARMING_SIM_MS]
+            if len(inside) < MIN_ARMING_SAMPLES:
+                return CheckResult(
+                    name,
+                    False,
+                    f"only {len(inside)} observation(s) landed strictly inside the {ESC_ARMING_SIM_MS} ms "
+                    f"window, below the {MIN_ARMING_SAMPLES} required. A single snapshot at or after the "
+                    "boundary would make the window look observed when it was not, so the gate holding "
+                    "neutral is unverified.",
+                )
+            intruders = [
+                snapshot for snapshot in inside if tuple(snapshot.pwms) != NEUTRAL_PWMS
+            ]
+            if intruders:
+                return CheckResult(
+                    name,
+                    False,
+                    f"outputs left neutral at sim_time_ms={intruders[0].sim_time_ms} < "
+                    f"{ESC_ARMING_SIM_MS} while a {SMOKE_SINGLE_PWM_US} us command was being resent; "
+                    f"app.c:192-194 must hold neutral for the whole arming window. First offender: "
+                    f"{intruders[0].describe()}",
+                )
 
-        opened = self._await_output(
-            lambda snapshot: snapshot.sim_time_ms >= ESC_ARMING_SIM_MS
-            and any(pulse != NEUTRAL_US for pulse in snapshot.pwms),
-            self._ramp_budget_s(SMOKE_SINGLE_PWM_US, sim_rate, slack_s),
-            send=send_command,
-        )
+            opened = self._await_output(
+                lambda snapshot: snapshot.sim_time_ms >= ESC_ARMING_SIM_MS
+                and any(pulse != NEUTRAL_US for pulse in snapshot.pwms),
+                self._ramp_budget_s(SMOKE_SINGLE_PWM_US, sim_rate, slack_s),
+                send=send_command,
+            )
         if opened is None:
             last = self.backend.latest_outputs()
             seen = "no readback" if last is None else last.describe()
@@ -468,7 +531,7 @@ class VehicleStimulusTester:
                 f"neutral afterwards, so the gate never opened ({seen}). Either the command is not "
                 "reaching node 2 or the board stays disarmed.",
             )
-        if not self._release_to_neutral(self._ramp_budget_s(SMOKE_SINGLE_PWM_US, sim_rate, slack_s)):
+        if not self._await_neutral(self._ramp_budget_s(SMOKE_SINGLE_PWM_US, sim_rate, slack_s)):
             return CheckResult(
                 name,
                 False,
@@ -496,9 +559,7 @@ class VehicleStimulusTester:
         """
         Drive one thruster channel and require it to hold.
 
-        The interesting part is the *hold*: node 2 drops to neutral when no
-        thruster command arrives for 100 ms (``rov_parameters.h:71``,
-        ``rov_safety.c:29-35``, ``app.c:182-189``), so a single frame is not
+        Node 2 drops to neutral after the heartbeat timeout, so a single frame is not
         evidence of anything.  The command is resent at 20 Hz and every snapshot
         inside the observation window must hold the commanded value, and the other
         seven channels must stay at neutral throughout.
@@ -514,13 +575,8 @@ class VehicleStimulusTester:
             return refused
         pwms = [NEUTRAL_US] * NUM_THRUSTERS
         pwms[channel] = pulse_us
-        command = ThrusterCommand(pwm_us=pwms).pack()
-
-        def send_command() -> None:
-            self.backend.send_frame(CAN_ID_THRUSTER_CMD, command)
-
-        reached = self._await_output(
-            lambda snapshot: snapshot.pwms[channel] == pulse_us, timeout_s, send=send_command
+        reached, samples = self._observe_hold(
+            pwms, lambda s: s.pwms[channel] == pulse_us, timeout_s, duration_s
         )
         if reached is None:
             last = self.backend.latest_outputs()
@@ -532,8 +588,8 @@ class VehicleStimulusTester:
             # operator actions and must not read the same.
             detail = (
                 f"channel {channel} never reached {pulse_us} us within {timeout_s:.1f} s "
-                f"({seen}). The 2 us/ms slew ramp (rov_parameters.h:45) needs "
-                f"{abs(pulse_us - NEUTRAL_US) // PWM_SLEW_RATE_US_PER_MS} ms of sim time, and the "
+                f"({seen}). The signed throttle ramp from neutral needs about "
+                f"{ramp_seconds(pulse_us) * 1000:.0f} ms of sim time, and the "
                 "command is only accepted once the ESC gate is open (app.c:127-129)."
             )
             if last is not None and last.sim_time_ms < ESC_ARMING_SIM_MS:
@@ -555,7 +611,6 @@ class VehicleStimulusTester:
                     f"--node2-arm first and re-run this check. For the record: {detail}",
                 )
             return CheckResult(name, False, detail)
-        samples = self._pump(time.monotonic() + max(0.0, duration_s), send=send_command)
         if not samples:
             return CheckResult(
                 name,
@@ -570,13 +625,15 @@ class VehicleStimulusTester:
                 False,
                 f"channel {channel} did not hold {pulse_us} us for the whole {duration_s:.1f} s "
                 f"window: {len(drifted)}/{len(samples)} snapshot(s) disagreed, first at "
-                f"sim_time_ms={drifted[0].sim_time_ms} showing {list(drifted[0].pwms)}. A 100 ms "
-                "watchdog lapse would look exactly like this (app.c:182-189).",
+                f"sim_time_ms={drifted[0].sim_time_ms} showing {list(drifted[0].pwms)}. "
+                f"Command gaps over {ROV_HEARTBEAT_TIMEOUT_MS} ms trigger the watchdog.",
             )
         polluted = [
             index
             for index in range(NUM_THRUSTERS)
-            if index != channel and any(s.pwms[index] != NEUTRAL_US for s in samples)
+            if index != channel and (
+                reached.pwms[index] != NEUTRAL_US or any(s.pwms[index] != NEUTRAL_US for s in samples)
+            )
         ]
         if polluted:
             return CheckResult(
@@ -585,19 +642,15 @@ class VehicleStimulusTester:
                 f"channel(s) {polluted} moved off {NEUTRAL_US} us while only channel {channel} was "
                 "commanded; the board must apply an 8-channel frame per channel",
             )
-        if not self._release_to_neutral(self._ramp_budget_s(pulse_us, sim_rate, slack_s)):
+        if not self._await_neutral(self._ramp_budget_s(pulse_us, sim_rate, slack_s)):
             return CheckResult(
                 name,
                 False,
                 f"channel {channel} held {pulse_us} us, but the outputs did not return to "
                 f"{NEUTRAL_US} us after the command was released",
             )
-        return CheckResult(
-            name,
-            True,
-            f"channel {channel} held {pulse_us} us across {len(samples)} snapshot(s) in "
-            f"{duration_s:.1f} s (> the {int(HEARTBEAT_TIMEOUT_S * 1000)} ms watchdog) with the other "
-            "7 channels at neutral, then released to neutral",
+        return self._hold_result(
+            name, f"channel {channel} held {pulse_us} us with the other channels at neutral", reached, samples
         )
 
     def test_node2_all(
@@ -620,14 +673,9 @@ class VehicleStimulusTester:
         refused = self._require_output_readback(name)
         if refused is not None:
             return refused
-        command = ThrusterCommand(pwm_us=[pulse_us] * NUM_THRUSTERS).pack()
-
-        def send_command() -> None:
-            self.backend.send_frame(CAN_ID_THRUSTER_CMD, command)
-
         target = (pulse_us,) * NUM_THRUSTERS
-        reached = self._await_output(
-            lambda snapshot: tuple(snapshot.pwms) == target, timeout_s, send=send_command
+        reached, samples = self._observe_hold(
+            target, lambda s: tuple(s.pwms) == target, timeout_s, duration_s
         )
         if reached is None:
             last = self.backend.latest_outputs()
@@ -636,10 +684,9 @@ class VehicleStimulusTester:
                 name,
                 False,
                 f"the board never reached {pulse_us} us on all {NUM_THRUSTERS} channels within "
-                f"{timeout_s:.1f} s ({seen}). The 2 us/ms slew ramp (rov_parameters.h:45) needs "
-                f"{abs(pulse_us - NEUTRAL_US) // PWM_SLEW_RATE_US_PER_MS} ms of sim time.",
+                f"{timeout_s:.1f} s ({seen}). The signed throttle ramp from neutral needs about "
+                f"{ramp_seconds(pulse_us) * 1000:.0f} ms of sim time.",
             )
-        samples = self._pump(time.monotonic() + max(0.0, duration_s), send=send_command)
         if not samples:
             return CheckResult(
                 name,
@@ -658,19 +705,15 @@ class VehicleStimulusTester:
                 f"{len(drifted)}/{len(samples)} snapshot(s) disagreed, channel(s) {channels} at "
                 f"sim_time_ms={first_bad.sim_time_ms} showing {list(first_bad.pwms)}",
             )
-        if not self._release_to_neutral(self._ramp_budget_s(pulse_us, sim_rate, slack_s)):
+        if not self._await_neutral(self._ramp_budget_s(pulse_us, sim_rate, slack_s)):
             return CheckResult(
                 name,
                 False,
                 f"all channels held {pulse_us} us, but the outputs did not return to {NEUTRAL_US} us "
                 "after the command was released",
             )
-        return CheckResult(
-            name,
-            True,
-            f"all {NUM_THRUSTERS} channels held {pulse_us} us across {len(samples)} snapshot(s) in "
-            f"{duration_s:.1f} s (> the {int(HEARTBEAT_TIMEOUT_S * 1000)} ms watchdog), then "
-            "released to neutral",
+        return self._hold_result(
+            name, f"all {NUM_THRUSTERS} channels held {pulse_us} us", reached, samples
         )
 
     def test_node2_solenoid(
@@ -742,9 +785,12 @@ class VehicleStimulusTester:
             )
         send_neutral()
         self.backend.send_frame(CAN_ID_SOLENOID_CMD, SolenoidCommand(solenoid_mask=mask).pack())
-        actuated = self._await_output(
-            lambda snapshot: snapshot.solenoids == mask, timeout_s, send=send_neutral
-        )
+        try:
+            actuated = self._await_output(
+                lambda snapshot: snapshot.solenoids == mask, timeout_s, send=send_neutral
+            )
+        finally:
+            self.backend.send_frame(CAN_ID_SOLENOID_CMD, SolenoidCommand(solenoid_mask=0).pack())
         if actuated is None:
             last = self.backend.latest_outputs()
             seen = "no 0x7FE readback" if last is None else last.describe()
@@ -755,7 +801,6 @@ class VehicleStimulusTester:
                 f"{timeout_s:.1f} s ({seen}). Either the frame did not reach node 2 or the mask was "
                 "rejected; the readback is the only evidence of actuation.",
             )
-        self.backend.send_frame(CAN_ID_SOLENOID_CMD, SolenoidCommand(solenoid_mask=0).pack())
         released = self._await_output(
             lambda snapshot: snapshot.solenoids == 0, timeout_s, send=send_neutral
         )
@@ -923,12 +968,14 @@ class VehicleStimulusTester:
         extension is bounded by the file's usual slow-host budget and stops the
         instant a second frame lands.
 
-        Three outcomes, and no fourth:
+        Possible outcomes:
 
         * two or more frames, sim span at least one period -- the slab is
           demonstrably alive and the frames are validated;
         * fewer than two frames while the sim clock covered a full period -- a
           genuinely starved stream, which still fails;
+        * fewer than two frames before the wall budget expires with less than
+          one simulated period observed -- fail with insufficient evidence;
         * fewer than two frames and no usable sim clock (a transport with no
           0x7FE readback, or one that published none) -- the rate is UNMEASURED,
           the wall window stands, and the message says so instead of inventing a
@@ -967,6 +1014,16 @@ class VehicleStimulusTester:
                 until=lambda _snapshot: len(payloads) >= 2,
             )
             span_ms = sim_span()
+
+        if len(payloads) < 2 and sim_ms and span_ms < POWER_TELEMETRY_SIM_PERIOD_MS:
+            return CheckResult(
+                name,
+                False,
+                f"Power telemetry budget expired after {span_ms} ms of SIMULATED time. "
+                f"Received {len(payloads)} of 2 required 0x300 frames. The engine did not "
+                f"cover a full {POWER_TELEMETRY_SIM_PERIOD_MS} ms period, so the repeat "
+                "cadence could not be verified.",
+            )
 
         if not payloads:
             if sim_ms:
@@ -1100,6 +1157,20 @@ class VehicleStimulusTester:
         )
 
     # -- vehicle-wide safety ----------------------------------------------
+    @staticmethod
+    def _brake_failure(samples: Sequence[OutputStatus]) -> Optional[CheckResult]:
+        for snapshot in samples:
+            if not snapshot.brake_active:
+                detail = "Brake cleared"
+            elif snapshot.solenoids:
+                detail = f"Brake latched with solenoid mask 0x{snapshot.solenoids:04X}"
+            elif tuple(snapshot.pwms) != NEUTRAL_PWMS:
+                detail = f"Outputs resumed thrust {list(snapshot.pwms)} and the latch is not holding"
+            else:
+                continue
+            return CheckResult("emergency_break", False, f"{detail} at {snapshot.sim_time_ms} ms.")
+        return None
+
     def test_emergency_break(
         self,
         timeout_s: float = EMERGENCY_TIMEOUT_S,
@@ -1163,13 +1234,10 @@ class VehicleStimulusTester:
             )
 
         self.backend.send_frame(CAN_ID_EMERGENCY_BREAK, UNAUTHORIZED_FRAME)
-        false_trips: List[OutputStatus] = []
-        self._pump(
-            time.monotonic() + unauthorized_window_s,
-            on_output=lambda snapshot: false_trips.append(snapshot)
-            if snapshot.brake_active
-            else None,
-        )
+        negative = self._pump(time.monotonic() + unauthorized_window_s)
+        if not self._observed_span_ms(initial, negative):
+            return CheckResult(name, False, "No advancing 0x7FE readback after the unauthorized frame.")
+        false_trips = [s for s in negative if s.brake_active]
         if false_trips:
             return CheckResult(
                 name,
@@ -1182,7 +1250,7 @@ class VehicleStimulusTester:
         armed = self._arm_before_trip(sim_rate, slack_s, first_output_timeout_s)
         if not isinstance(armed, OutputStatus):
             return armed
-        if not self._release_to_neutral(self._ramp_budget_s(POST_ESTOP_PROBE_PWM_US, sim_rate, slack_s)):
+        if not self._await_neutral(self._ramp_budget_s(POST_ESTOP_PROBE_PWM_US, sim_rate, slack_s)):
             return CheckResult(
                 name,
                 False,
@@ -1192,8 +1260,8 @@ class VehicleStimulusTester:
             )
 
         self.backend.send_frame(CAN_ID_EMERGENCY_BREAK, EMERGENCY_FRAME)
-        latched = self._await_output(lambda snapshot: snapshot.brake_active, timeout_s)
-        if latched is None:
+        latched = self._await_window(lambda snapshot: snapshot.brake_active, timeout_s)
+        if not latched:
             last = self.backend.latest_outputs()
             seen = "no readback" if last is None else last.describe()
             return CheckResult(
@@ -1203,37 +1271,21 @@ class VehicleStimulusTester:
                 f"emergency brake within {timeout_s:.1f} s ({seen}). app.c:110-119 should have "
                 "tripped bsp_emergency_brake_trip and forced neutral.",
             )
-        if tuple(latched.pwms) != NEUTRAL_PWMS:
-            return CheckResult(
-                name,
-                False,
-                f"the brake latched at sim_time_ms={latched.sim_time_ms} but the channels are not "
-                f"all at {NEUTRAL_US} us: {list(latched.pwms)}. app.c:118 calls "
-                "node2_force_neutral(), so every channel must read neutral.",
-            )
-        resumed: List[OutputStatus] = []
-        probe = ThrusterCommand(pwm_us=[POST_ESTOP_PROBE_PWM_US] * NUM_THRUSTERS).pack()
-        self._pump(
-            time.monotonic() + estop_window_s,
-            send=lambda: self.backend.send_frame(CAN_ID_THRUSTER_CMD, probe),
-            on_output=lambda snapshot: resumed.append(snapshot)
-            if tuple(snapshot.pwms) != NEUTRAL_PWMS
-            else None,
-        )
-        if resumed:
-            return CheckResult(
-                name,
-                False,
-                f"a {POST_ESTOP_PROBE_PWM_US} us command resumed thrust at sim_time_ms="
-                f"{resumed[0].sim_time_ms} ({list(resumed[0].pwms)}); app.c:116 sets "
-                "ESC_STATE_DISARMED and app.c:129 refuses commands while the break is active, so "
-                "the latch is not holding.",
-            )
+        failure = self._brake_failure(latched)
+        if failure:
+            return failure
+        with self._thrust_probe([POST_ESTOP_PROBE_PWM_US] * NUM_THRUSTERS) as send:
+            observed = self._pump(time.monotonic() + estop_window_s, send=send)
+        if not self._observed_span_ms(latched[-1], observed):
+            return CheckResult(name, False, "No advancing 0x7FE readback during the post-stop probe.")
+        failure = self._brake_failure(observed)
+        if failure:
+            return failure
         return CheckResult(
             name,
             True,
             f"{EMERGENCY_FRAME.hex(' ').upper()} latched the brake at sim_time_ms="
-            f"{latched.sim_time_ms} with all channels at {NEUTRAL_US} us. The unauthorized "
+            f"{latched[0].sim_time_ms} with all channels at {NEUTRAL_US} us. The unauthorized "
             f"{UNAUTHORIZED_FRAME.hex(' ').upper()} frame was correctly ignored. The latch claim is "
             f"earned: the board was observed at {list(armed.pwms)} (ESC ACTIVE, accepting thrust) "
             f"at sim_time_ms={armed.sim_time_ms}, immediately before the trip, and a "
@@ -1253,7 +1305,6 @@ class VehicleStimulusTester:
         would turn the latch claim into an unearned one.
         """
         name = "emergency_break_precondition"
-        probe = ThrusterCommand(pwm_us=[POST_ESTOP_PROBE_PWM_US] * NUM_THRUSTERS).pack()
         first = self._first_output(first_output_timeout_s)
         if first is None:
             return self._no_readback_failure(name, first_output_timeout_s)
@@ -1270,13 +1321,14 @@ class VehicleStimulusTester:
         # converted from virtual time to wall time.
         budget_s = (
             remaining_sim_ms / 1000.0
-            + abs(POST_ESTOP_PROBE_PWM_US - NEUTRAL_US) / PWM_SLEW_RATE_US_PER_MS
+            + ramp_seconds(POST_ESTOP_PROBE_PWM_US)
         ) / max(1e-6, sim_rate) + slack_s
-        armed = self._await_output(
-            lambda snapshot: any(pulse != NEUTRAL_US for pulse in snapshot.pwms),
-            budget_s,
-            send=lambda: self.backend.send_frame(CAN_ID_THRUSTER_CMD, probe),
-        )
+        with self._thrust_probe([POST_ESTOP_PROBE_PWM_US] * NUM_THRUSTERS) as send:
+            armed = self._await_output(
+                lambda snapshot: any(pulse != NEUTRAL_US for pulse in snapshot.pwms),
+                budget_s,
+                send=send,
+            )
         if armed is None:
             last = self.backend.latest_outputs()
             seen = "no 0x7FE readback" if last is None else last.describe()

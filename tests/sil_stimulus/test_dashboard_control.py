@@ -43,6 +43,7 @@ from tools.rov_can.protocol import (
     SIL_PACKET_SIZE,
     unpack_sil_output_status,
 )
+from tools.rov_can.pacing import command_sleep
 from tools.rov_can.sil import recv_frames
 
 # tests/sil_stimulus/test_dashboard_control.py -> tests/sil_stimulus -> tests
@@ -113,6 +114,7 @@ class _ThrusterSendSpy:
         self._original = client._send_thruster_frame
         self.delegate = self._original
         self.times: list = []
+        self.injected_delays: list[float] = []
         self.payloads: list = []
         self.lock = threading.Lock()
 
@@ -166,7 +168,11 @@ class _ThrusterSendSpy:
                 def variable(pwms):
                     index = counter["n"]
                     counter["n"] += 1
-                    time.sleep(costs[index % len(costs)])  # a blocked write
+                    started = time.monotonic()
+                    command_sleep(costs[index % len(costs)])  # a blocked write
+                    elapsed = time.monotonic() - started
+                    with spy.lock:
+                        spy.injected_delays.append(elapsed)
                     return previous(pwms)
 
                 spy.delegate = variable
@@ -228,6 +234,72 @@ class TestDashboardControlStateMachine(unittest.TestCase):
 
     def test_initial_state_is_disconnected(self):
         self.assertIs(self.client.control_state, ControlState.DISCONNECTED)
+
+    def test_external_stop_blocks_held_thrust_and_valves_without_faking_readback(self):
+        from tools.rov_can.protocol import SIL_OUTPUT_STATUS_STRUCT, pack_sil_can_frame
+
+        brake = SIL_OUTPUT_STATUS_STRUCT.pack(*NEUTRAL_PWMS, True, 0, 4510)
+        for can_id, payload in ((0x001, bytes.fromhex("aa5501")), (0x005, bytes.fromhex("ef0101")),
+                                (CAN_ID_SIL_OUTPUT_STATUS, brake)):
+            with self.subTest(can_id=can_id):
+                client = SilDashboardClient()
+                client.sock = Mock()
+                client.connected = client.running = True
+                client.control_state = ControlState.RUNNING
+                client._last_command = [1700] * 8
+                client.solenoid_mask = 1
+                client.sock.recv.side_effect = [pack_sil_can_frame(can_id, payload), b""]
+                with patch("sil_dashboard_client.select.select", return_value=([client.sock], [], [])):
+                    client._rx_loop()
+                self.assertTrue(client.estop_latched)
+                self.assertTrue(client._control_stop.is_set())
+                self.assertIs(client.control_state, ControlState.ESTOP)
+                self.assertEqual(client._last_command, NEUTRAL_PWMS)
+                self.assertEqual(client.solenoid_mask, 0)
+                self.assertEqual(client.emergency_break_tripped, can_id == CAN_ID_SIL_OUTPUT_STATUS)
+                self.assertEqual(client.emergency_break_requested, can_id != CAN_ID_SIL_OUTPUT_STATUS)
+                client.connected = True
+                self.assertFalse(client.send_pwms([1700] * 8))
+                self.assertFalse(client.send_solenoids(1))
+                client.sock.sendall.assert_not_called()
+
+    def test_local_stop_refuses_valves_and_queued_commands(self):
+        client = self.client
+        client.sock = Mock()
+        client.connected = True
+        self.assertTrue(client.send_solenoids(1))
+        self.assertTrue(client.request_emergency_break())
+        client.sock.sendall.reset_mock()
+        self.assertFalse(client.send_solenoids(2))
+        self.assertIn("stop", client.last_solenoid_refusal.lower())
+        self.assertEqual(client.solenoid_mask, 0)
+        # Simulate an earlier command waiting for the socket write lock.
+        client._send_thruster_frame([1700] * 8)
+        client.sock.sendall.assert_not_called()
+
+    def test_unsigned_alert_does_not_simulate_a_confirmed_brake(self):
+        from tools.rov_can.protocol import pack_sil_can_frame
+
+        client = self.client
+        client.sock = Mock()
+        client.connected = client.running = True
+        frames = pack_sil_can_frame(0x001, b"\xaa\x56") + pack_sil_can_frame(0x005, b"\xef")
+        client.sock.recv.side_effect = [frames, b""]
+        with patch("sil_dashboard_client.select.select", return_value=([client.sock], [], [])):
+            client._rx_loop()
+        self.assertEqual(client.frame_count, 2)
+        self.assertFalse(client.estop_latched)
+        self.assertFalse(client.emergency_break_requested)
+        self.assertFalse(client.emergency_break_tripped)
+        self.assertTrue(all("Invalid" in record.decoded_summary for record in client.packet_log))
+
+    def test_mask_outside_the_ten_bit_field_cannot_select_a_valve(self):
+        self.client.sock = Mock()
+        self.client.connected = True
+        for mask in (True, -1023, 0x401):
+            with self.subTest(mask=mask):
+                self.assertFalse(self.client.send_solenoids(mask))
+        self.client.sock.sendall.assert_not_called()
 
     def test_connect_discards_timestamps_and_sensor_data_from_old_socket(self):
         self.client.last_rx_monotonic[0x210] = time.monotonic()
@@ -652,13 +724,19 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
         observed = [t for t in times if start < t <= start + window_s + CONTROL_PERIOD_S]
         gaps = [b - a for a, b in zip([start] + observed, observed)]
 
+        with self.spy.lock:
+            delays = self.spy.injected_delays.copy()
+        latency_detail = (
+            f"Injected 4/20 ms waits took up to {max(delays, default=0) * 1000:.1f} ms. "
+            f"{sum(d > CONTROL_PERIOD_S for d in delays)} of {len(delays)} exceeded a control period."
+        )
         self.assertGreaterEqual(
             len(observed), int(window_s * 20 * 0.8),
-            f"Worker must sustain ~20 Hz; only {len(observed)} frames in {window_s} s. gaps={[round(g, 4) for g in gaps]}",
+            f"Worker must sustain ~20 Hz; only {len(observed)} frames in {window_s} s. {latency_detail} gaps={[round(g, 4) for g in gaps]}",
         )
         self.assertLessEqual(
             len(observed), int(window_s * 20 * 1.2) + 2,
-            f"Worker must not over-send; {len(observed)} frames in {window_s} s. gaps={[round(g, 4) for g in gaps]}",
+            f"Worker must not over-send; {len(observed)} frames in {window_s} s. {latency_detail} gaps={[round(g, 4) for g in gaps]}",
         )
         self.assertLessEqual(
             max(gaps), HEARTBEAT_TIMEOUT_S,
@@ -683,8 +761,7 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
         self.assertAlmostEqual(
             mean_gap, CONTROL_PERIOD_S, delta=0.006,
             msg=(f"Mean gap drifted to {mean_gap * 1000:.2f} ms instead of "
-                 f"{CONTROL_PERIOD_S * 1000:.0f} ms, which means the period accumulates "
-                 f"the send duration every iteration. gaps={[round(g, 4) for g in gaps]}"),
+                 f"{CONTROL_PERIOD_S * 1000:.0f} ms. {latency_detail} gaps={[round(g, 4) for g in gaps]}"),
         )
 
     def test_all_neutral_command_arms_and_stops_the_worker(self):
@@ -1033,6 +1110,23 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
     # ------------------------------------------------------------------
     # Emergency break
     # ------------------------------------------------------------------
+
+    def test_firmware_efuse_trip_stops_the_dashboard_worker(self):
+        self._wait_until_esc_armed()
+        self.assertTrue(self.client.send_pwms([1600] * 8))
+        self._wait_for(lambda: self.client.actual_pwms == [1600] * 8, 2.0, "simulated thrust")
+        self.assertTrue(self.client.send_solenoids(1))
+        self._wait_for(lambda: self.client.actual_solenoid_mask == 1, 2.0, "simulated coil")
+        # Inject the slab's alert on this private engine without invoking the UI stop.
+        self.client._send_frame("Core -> STM32", 0x005, bytes.fromhex("ef01010000000000"), "eFuse test")
+        self._wait_for(lambda: self.client.emergency_break_tripped and self.client.estop_latched,
+                       2.0, "brake readback and client inhibition")
+        self.assert_worker_stopped()
+        self._wait_for_neutral(2.0)
+        self.assertEqual(self.client.actual_solenoid_mask, 0)
+        self.assertFalse(self.client.send_solenoids(1))
+        self.assertFalse(self.client.send_pwms([1700] * 8))
+        self.assertTrue(self.spy.quiet_for(0.30))
 
     def test_emergency_break_latches_and_blocks_further_commands(self):
         """

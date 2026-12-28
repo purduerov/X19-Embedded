@@ -12,7 +12,7 @@
  *
  * Includes:
  *   - 6-DOF Thruster Kinematic Mixer with vector saturation scaling (prevents heading distortion).
- *   - Fail-safe watchdog: disarms thrusters (neutral 1500 us) on timeout (>250 ms) or 0x001 E-Stop.
+ *   - Requests zero throttle on timeout (>250 ms) or 0x001 E-Stop.
  *   - Optional ZeroMQ Pub/Sub support when cppzmq/zmq.hpp is available.
  */
 
@@ -105,7 +105,7 @@ class ThrusterKinematics {
     }
 
     /**
-     * @brief Mix 6-DOF normalized joystick inputs into 8 thruster PWM values.
+     * @brief Mix 6-DOF normalized joystick inputs into 8 signed throttle values.
      *
      * Four horizontal thrusters (FR, FL, RR, RL): Surge, sway, and yaw.
      * Four vertical thrusters (FR, FL, RR, RL): Heave, roll, and pitch.
@@ -420,7 +420,7 @@ class SocketCanTransport : public ICanTransport {
         struct canfd_frame frame{};
         frame.can_id = can_id;
         frame.len = len;
-        frame.flags = CANFD_BRS;  // Bit Rate Switch (5 Mbps data phase)
+        frame.flags = CANFD_BRS;  // Use the data rate configured on this SocketCAN interface.
         if (data && len > 0) {
             std::memcpy(frame.data, data, len);
         }

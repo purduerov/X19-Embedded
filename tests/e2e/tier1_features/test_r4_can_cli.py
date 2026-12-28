@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import socket
 import struct
 import subprocess
 import sys
 import time
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -58,9 +60,7 @@ class TestRovCan(unittest.TestCase):
         self.server.stop()
 
     def _wait_frames(self, n: int, timeout: float = 3.0):
-        end = time.monotonic() + timeout
-        while len(self.server.received_frames) < n and time.monotonic() < end:
-            time.sleep(0.02)
+        self.assertTrue(self.server.wait_for_frames(n, timeout))
         return self.server.received_frames
 
     def test_estop_sends_the_real_signature_frame(self):
@@ -124,12 +124,16 @@ class TestRovCan(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertNotIn("Traceback", r.stderr)
 
-    @unittest.skipIf(sys.platform == "linux", "non-Linux guard only")
     def test_socketcan_off_linux_says_why(self):
-        r = subprocess.run([sys.executable, "rov.py", "can", "estop"], cwd=REPO, capture_output=True, text=True, timeout=30)
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("Linux", r.stderr)
-        self.assertNotIn("Traceback", r.stderr)
+        from tools.rov_can import cli
+
+        error = io.StringIO()
+        bus = Mock()
+        args = cli.build_parser().parse_args(["estop"])
+        with patch.object(sys, "platform", "darwin"), patch.dict(sys.modules, {"can": bus}), redirect_stderr(error):
+            self.assertEqual(cli.run(args), 2)
+        bus.Bus.assert_not_called()
+        self.assertIn("Linux", error.getvalue())
 
 
 if __name__ == "__main__":

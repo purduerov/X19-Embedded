@@ -13,14 +13,7 @@ Usage:
     python rov.py generate [target]
 """
 
-import sys
-from pathlib import Path
-
-# Add tools directory to module search path
-REPO_ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(REPO_ROOT / "tools"))
-
-from rov import main
+from tools.rov import main
 
 if __name__ == "__main__":
     main()

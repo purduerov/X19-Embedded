@@ -18,12 +18,48 @@ On the next PC, run `gh pr checkout 341` from a clean checkout of `purduerov/X19
 | Keep agreed behavior | 2 | 0 |
 | Hardware, integration, broader milestones or unresolved risks | 18 | 6 |
 
+## Follow-up after the transfer
+
+The [documentation check on ceb5dd8](https://github.com/purduerov/X19-Embedded/actions/runs/52258589869) passed. The issue counts, issue tables and original verification below describe that snapshot. The following changes are subsequent local work. Checking out the published PR alone will still give you the old motor examples.
+
+- **G474 is a development board only.** At `ceb5dd8` the default [sandbox](../sandbox/sandbox.c) repeatedly swept DShot codes 48–350 without operator input. The new default releases PA8 as an input. The G474 BSP also used to start eight PWM channels even for diagnostics. Both timer banks now keep their output gates off by default. Only the host fault-injection test opts into the old startup path. The default VS Code build task builds host SIL.
+- **G474 development examples (#339, #342, #343).** Both examples now bypass vehicle PWM startup and use only PA8. The default builds leave PA8 as an input and transmit nothing. No button pin or polarity is assumed. A missing `spin_operator_input` hook disables the example. Any future adapter must read a verified local hold control without blocking and return `SPIN_UNAVAILABLE` if it cannot establish the input state.
+- The [guard](../sandbox/spin_guard.h) requires 50 ms of observed release, then a continuous hold through 2 s of zero commands. It limits the signed request to +50 on a scale of 1,000 for at most 250 ms. These are development limits, with no assurance of safe thrust or direction. Release, invalid input, a sample gap over 5 ms or expiry sends a zero stop command and requires another release. A transfer fault disables output until reset. Loss of signal cannot guarantee physical cutoff.
+- The timer example uses the [BDShot reply rate](https://betaflight.com/docs/development/API/Dshot) of 375 kbit/s for DShot300 and the shared inverted-checksum decoder. Inspect `last_reply`, `valid_replies` and `invalid_replies` in the debugger. The example sends no automatic beep or extended-telemetry configuration commands.
+- **CAN timing (#322).** Run `python rov.py can timing` offline to compare the Cube project clocks and phase settings against generated code. The optional `--shared-bus` check correctly exits 1 for the C542 and G474 combination. No board timing changed. The host CLI takes signed throttle in the range −1000 to +1000, with zero for stop. Put transport flags before the action. See the [Node 2 guide](node2_thruster_bringup.md).
+- **Simulator evidence.** The [stimulus checks](sil_simulation_guide.md) retain intermediate output frames in TCP bursts, use signed throttle units to budget ramp time and require a measured hold longer than the 250 ms heartbeat timeout. The brake check requires continued readback with the brake asserted and all outputs released. Failed probes request release. The power monitor reports insufficient simulated time if its wall budget expires before one full repeat period. It still requires at least two frames.
+- **Stop handling.** The dashboard and companion bridge block thrust and solenoids after a recognized emergency request, eFuse alert or brake readback. The dashboard stops its 20 Hz worker. The sniffer distinguishes a request from an observed brake and reads eFuse fault flags from byte 2. The end-to-end tests now use the production transport and current wire formats for throttle, emergency stop, time sync and telemetry.
+- **Firmware linkage.** The [C542 build](cubemx2_workflow.md#build-the-checked-in-c542-firmware-without-regenerating-it) excludes all shared board defaults. The [symbol check](../cmake/check_firmware_symbols.cmake) checks the vehicle ELF and the CI matrix of 14 M4 images. Missing required CAN, I²C, watchdog, brake and PWM functions now cause link failures when referenced.
+- **Companion bridge.** Core and Surface use separate Protobuf descriptor pools in the test. All 11 companion tests passed with the messaging and generated Protobuf files from [Core 9bd1281](https://github.com/purduerov/X19-Core/commit/9bd1281fb45b7adb63f90a23abeb9607536ec126) and [Surface eff8388](https://github.com/purduerov/X19-Surface/commit/eff8388fbc0ce1a39480878e50672d2f99cf74e2). The bridge now closes its optional IMU publisher.
+
+| Board image | Remaining development behavior |
+| --- | --- |
+| C542 Node 2 | Strong DShot, watchdog, brake, I²C and CAN implementations. The hardware break remains unverified. |
+| F4 and G474 Node 2 | DShot initialization and service return false. Frame submission does nothing. The application stays disarmed. |
+| F4 Node 1 and Node 3 | The F4 bench reports dry probes, a fixed 5.2 V and a healthy diode. Its enable mask lives in RAM. The converter address and logic current are unavailable. |
+| G474 and zz_can Node 1 and Node 3 | Missing leak inputs report wet. Power defaults return an invalid address, unavailable current, zero voltage and unhealthy diode status. Enable calls do nothing. |
+
+### Local verification
+
+| Check on macOS | Result |
+| --- | --- |
+| Native Debug and Release | 48/48 required CTests in each build. The same three separate electrical checks failed in both builds. |
+| SIL and dashboard | 315 passed with zero skips. An injected eFuse alert during simulated thrust and valve operation cleared the board outputs and stopped the dashboard worker. |
+| Host and integration | 44 tooling tests, 28 end-to-end transport and protocol tests, 11 companion tests and DBC fidelity passed. |
+| Repository | Formatting, layer checks, invariants and the API map passed. |
+
+The Mac's compiler could not find the C++ standard header `<algorithm>` when building the Pi gateway. For that shell, setting `CPLUS_INCLUDE_PATH="$(xcrun --show-sdk-path)/usr/include/c++/v1"` in the environment let the clean native build use the installed SDK headers.
+
+Both G474 examples built in Debug and Release. A clean Arm GNU 14.3 build linked the C542 ELF with the four pinned ST packs and no weak board functions. Symbol checks passed on 14 M4 Debug images and 10 M4 Release images. Copies of the C542 ELF with individually weakened CAN receive, I²C read, watchdog kick, timer error and DMA interrupt symbols each failed the check as expected.
+
+The live dashboard test originally saw 29 frames in two seconds against a minimum of 32. On this Mac, four of 33 injected waits for 4 or 20 ms exceeded the 50 ms period. The same check also failed on the untouched PR snapshot. After switching short waits on macOS to a [cancelable timer](../tools/rov_can/pacing.py), four consecutive live runs passed with the original thresholds. This measures host scheduling and simulated output only.
+
 ## Read before connecting hardware
 
 1. **Treat all four 12 V outputs as potentially live at power-up.** At KiCad revision `2c4c000` the four Delta E48SC12030NRFH ON/OFF inputs are tied to VIN negative. The [Delta N option uses negative logic](https://www.mouser.com/datasheet/2/632/DS_E48SC12030-3106325.pdf). The MCU cannot independently switch these pins. A simulated disable, brake latch or successful CAN transmission cannot establish physical cutoff. Review [the schematic and manufacturer evidence](board_findings.md#x19-power-slab-board-node-3) with the board owner before power-up.
-2. **Keep the two G474 spin examples off powered hardware.** Both can attempt repeated high-power operation. The watchdog may interrupt boot. Simply feeding it could enable unattended motion. The bit-bang version also drives three extra outputs. The code has been inspected only. The next change should remove automatic ramps and require an explicit operator action, immediate stop on release, a short time limit, and a fresh release before another run. Require an independent cutoff and check waveforms without motors connected first.
+2. **Keep the old default sandbox and both G474 spin examples off powered motor hardware.** All three images at `ceb5dd8` can repeat motor commands without an operator stop. The new guard still needs a verified input, independent cutoff and validation of the actual ESC mode. Check PA8 timing, other output pins, stop behavior and loss of control with motors disconnected before any powered evaluation.
 3. **Three board-readiness tests still fail.** Node 1 lacks confirmed leak inputs and cutoff wiring. Node 2 lacks an independent break route covering both DShot banks. Node 3 lacks a separate logic monitor, converter enables and a verified diode input. The Node 1 and 3 CubeMX startup, pin, peripheral and linker files are incomplete. Never copy the guessed pins from `tests/hardware/fakes/main.h` onto a board. See [target blockers](target-integration-blockers.md) and the [C542 control-board pinout](node2_control_board_pinout.md).
-4. **Resolve CAN FD rates before mixing boards.** The two G474 builds use 1/5 Mbit/s. The C542 project and SocketCAN use 1/4 Mbit/s. Confirm transceiver limits, oscillator settings, termination and a common tested rate. A classic CAN F446 cannot substitute for an FD node.
+4. **Keep the CAN FD buses separate.** Both G474 builds use 1 Mbit/s arbitration and 5 Mbit/s data. The C542 uses 1 Mbit/s arbitration and 4 Mbit/s data. SocketCAN uses the operating system's interface settings. The CLI checks source files only. Confirm transceiver limits, oscillator settings, termination and a common tested rate before sharing a bus. The F446 supports classic CAN only.
 
 ## Engineering decisions to keep
 
@@ -48,13 +84,15 @@ On the next PC, run `gh pr checkout 341` from a clean checkout of `purduerov/X19
 
 ### Remaining design work, in priority order
 
-1. Resolve the electrical blockers and CAN rate with the board owners. Resist adding default pin maps or silently substituting tether voltage for logic voltage. The design overview in the root README still describes intended features including TIM6 ramping, IMU acquisition and bootloader support. Use the board-specific sources and blocker list for current capability.
-2. Fix the two spin sandboxes together. For `sandbox/spin_only.c` isolate PA8 and avoid starting normal multi-channel PWM on boot. For `sandbox/spin_hwtimer.c` remove the duplicate `DSHOT_3D_NEUTRAL` definition, use the driver's zero stop command and test DMA errors. Investigate B1 on PC13 against the [actual Nucleo revision](https://www.st.com/resource/en/schematic_pack/mb1367-g474re-c05_schematic.pdf#page=3) before choosing it as an operator input. Test a button held at boot, release, expiry and tick rollover without hardware. The ESC [reply rate](https://betaflight.com/docs/development/API/Dshot) is 5/4 of the transmit rate. Use the existing `dshot_decode_telemetry_frame` and reject bad captures. No changes to either spin example are in this branch.
-3. Verify remaining weak defaults in `shared/src/rov_bsp_stub.c` per image. Prefer a link failure for missing required board functions and an explicit unsupported result for optional operations. Extend symbol checks to the true CubeMX2 ELF. A Cortex-M33 library build alone does not build that image.
+1. Resolve the vehicle electrical blockers with the board owners. Keep the logic rail distinct from the tether supply. The design overview in the root README still describes intended features including TIM6 ramping, IMU acquisition and bootloader support. Use the board-specific sources and blocker list for current capability.
+2. Keep the G474 isolated and its motor examples disabled. Only revisit matching CAN FD data rates if a shared bus is needed. Confirm the actual board revision and input wiring before selecting any operator input. The [Nucleo C05 schematic](https://www.st.com/resource/en/schematic_pack/mb1367-g474re-c05_schematic.pdf#page=3) applies only to matching hardware. The host tests and cross-builds cannot establish electrical behavior.
+3. Review the remaining development defaults above before promoting any bench build. Add a dedicated symbol check when Node 1 or Node 3 gains a complete vehicle image.
 4. The signed `rov_throttle_step_ramp` is active. `rov_pwm_step_ramp` and `rov_pwm_apply_expo` have only test callers in this checkout. Confirm intended PWM support before retiring those functions. The TPS25990 driver has tests but no confirmed application consumer. Remove it if the final bill of materials excludes it. Keep unsupported IMU acquisition disabled until the SPI bus and hardware are real. Gyro integration alone does not provide fused attitude.
 5. When changing protocol fields, update the C packers, DBC, shared Python codecs and sibling bridge together. Keep the remaining legacy wire reads separate from the retired source aliases. Confirm sibling consumers before retiring an on-wire format.
 
 ## Verification and reproduction
+
+These results are from the original handoff at `ceb5dd8`. See [the follow-up](#follow-up-after-the-transfer) for the local results.
 
 | Check | Result at handoff |
 | --- | --- |
@@ -63,7 +101,7 @@ On the next PC, run `gh pr checkout 341` from a clean checkout of `purduerov/X19
 | SIL and dashboard | 298 passed after removal of the wrapper-only suite and addition of direct entry-point checks. The preceding suite had 353 tests. The CI floor remains 250 with zero skips. |
 | Companion | 6 passed using local X19-Core and X19-Surface checkouts. CI for this repository only syntax-checks that bridge. |
 | ARM | Root M4 Debug and Release, M33 libraries, standalone G474, F4 research and separate C542 CubeMX2 Debug built. G474 SWD and offset vectors were checked. The two spin examples are outside this matrix. The timer example failed its separate build on the duplicate neutral definition. |
-| CI | The [workflow on the final code change](https://github.com/purduerov/X19-Embedded/actions/runs/52257575022) passed. Check the [PR](https://github.com/purduerov/X19-Embedded/pull/341) for the docs commit. Green CI excludes the three electrical acceptance tests from the required group. |
+| CI | The [workflow on the final code change](https://github.com/purduerov/X19-Embedded/actions/runs/52257575022) passed. The [documentation run](https://github.com/purduerov/X19-Embedded/actions/runs/52258589869) also passed. Green CI excludes the three electrical acceptance tests from the required group. |
 
 ### Fresh PC
 
@@ -75,12 +113,14 @@ python rov.py map --check
 python rov.py lint --format-check
 python tools/check_layers.py --self-test
 python tools/check_invariants.py --self-test
-python -m unittest -v tests/test_agent_harness.py tests/test_can_flash.py tests/test_can_sniffer.py tests/test_rov_build.py
+python rov.py can timing
+python -m unittest -v tests/test_agent_harness.py tests/test_can_flash.py tests/test_can_sniffer.py tests/test_can_timing.py tests/test_rov_build.py
 python tests/test_dbc_fidelity.py
 cmake -S . -B build-native -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-native
 ctest --test-dir build-native --output-on-failure --no-tests=error -E "^target_bsp_"
 ctest --test-dir build-native --output-on-failure --no-tests=error -R "^target_bsp_"
+python -m unittest -v tests.e2e.tier1_features.test_r4_can_cli tests.e2e.tier1_features.test_r4_can_transport tests.e2e.tier3_combinations.test_can_sil_bridge tests.e2e.tier4_real_world.test_safety_estop_workflow tests.e2e.tier4_real_world.test_ping_pong_workflow tests.e2e.tier4_real_world.test_telemetry_stream_workflow
 $env:X19_SIL_SERVER = (Resolve-Path build-native/tests/sil_bridge_server.exe).Path
 python -m unittest discover -s tests/sil_stimulus -p "test_*.py" -v
 ~~~
@@ -99,8 +139,8 @@ cmake --build --preset Debug
 Pop-Location
 cmake -S nodes/testing_and_rnd/Projects --preset Debug
 cmake --build nodes/testing_and_rnd/Projects/build/Debug
-cube --cwd boards/stm32c5_mx2 cmake --preset debug_GCC_STM32C542CCT6
-cube --cwd boards/stm32c5_mx2 cmake --build --preset debug_GCC_STM32C542CCT6
+cmake -P cmake/restore_c542_packs.cmake
+python rov.py build control_board -b stm32c5_mx2
 ~~~
 
 See the [CubeMX2 workflow](cubemx2_workflow.md) for the STM32 tool environment. Verify `can_init`, `bsp_i2c_read`, `bsp_i2c_write`, `bsp_dshot_service` and `HAL_TIM_ErrorCallback` in the C542 ELF with `arm-none-eabi-nm`. Keep the production board implementations linked when changing library order.
@@ -183,7 +223,7 @@ The middle column gives the main corrective commit or the unresolved status. Eve
 | --- | --- | --- |
 | [#320](https://github.com/purduerov/X19-Embedded/issues/320) | `635d242` | C542 links the I²C1 adapter for the depth sensor. Verify the physical bus and pull-ups. |
 | [#321](https://github.com/purduerov/X19-Embedded/issues/321) | `97c8a41` | Removed a second, unused Node 2 BSP. Test the G474 and C542 implementations selected by their builds. |
-| [#322](https://github.com/purduerov/X19-Embedded/issues/322) | **Open** | Choose and measure one CAN FD data rate. G474 uses 5 Mbit/s, C542 and SocketCAN use 4 Mbit/s. Arbitration is 1 Mbit/s. F446 only supports classic CAN. |
+| [#322](https://github.com/purduerov/X19-Embedded/issues/322) | **Open** | G474 uses 5 Mbit/s data, C542 uses 4 Mbit/s and arbitration is 1 Mbit/s. Verify the actual SocketCAN interface settings. F446 only supports classic CAN. |
 | [#323](https://github.com/purduerov/X19-Embedded/issues/323) | `b2f4bd1` | On C542 DShot DMA failure stop both banks, latch the fault and check the GPIO map. |
 | [#324](https://github.com/purduerov/X19-Embedded/issues/324) | `00c1917` | A partial G474 PWM start disables both timers and prevents clearing the fault until reinitialization succeeds. |
 | [#325](https://github.com/purduerov/X19-Embedded/issues/325) | `08dca10` | Read VOUT_MODE as a byte using a repeated START. Exercise the same transfer in SIL. |

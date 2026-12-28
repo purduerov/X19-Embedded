@@ -9,6 +9,7 @@ import time
 from typing import List, Optional
 
 from . import protocol as P
+from .pacing import command_sleep
 from .transport import open_transport
 from tools.rov_params import (
     ROV_NUM_THRUSTERS,
@@ -18,18 +19,24 @@ from tools.rov_params import (
 )
 
 THROTTLE_MIN, THROTTLE_STOP, THROTTLE_MAX = ROV_THROTTLE_MIN, ROV_THROTTLE_STOP, ROV_THROTTLE_MAX
-ESTOP_FRAME = b"\xAA\x55\x01"
+ESTOP_FRAME = P.EMERGENCY_FRAME
 
 
 def cmd_sniff(t, seconds: float) -> int:
     from tools.can_sniffer import decode_frame
 
+    if not math.isfinite(seconds) or seconds < 0:
+        print("error: --seconds must be finite and non-negative", file=sys.stderr)
+        return 2
     end = time.monotonic() + seconds if seconds > 0 else None
     n = 0
     print("sniffing" + (f" for {seconds:g}s" if end else " (Ctrl+C to stop)"))
     try:
-        while end is None or time.monotonic() < end:
-            frame = t.receive_message(0.5)
+        while True:
+            timeout = 0.5 if end is None else min(0.5, end - time.monotonic())
+            if timeout <= 0:
+                break
+            frame = t.receive_message(timeout)
             if frame is None:
                 continue
             n += 1
@@ -68,16 +75,15 @@ def cmd_pwm(t, values: List[int], hz: float, seconds: float) -> int:
     end = time.monotonic() + seconds
     sent = 0
     try:
-        while time.monotonic() < end:
-            iter_start = time.perf_counter()
+        while (iter_start := time.monotonic()) < end:
             t.send_message(P.CAN_ID_THRUSTER_CMD, payload)
             sent += 1
-            elapsed = time.perf_counter() - iter_start
-            if elapsed < period:
-                time.sleep(period - elapsed)
+            remaining = min(end, iter_start + period) - time.monotonic()
+            if remaining > 0:
+                command_sleep(remaining)
     finally:
         t.send_message(P.CAN_ID_THRUSTER_CMD, P.ThrusterCommand(throttle=[THROTTLE_STOP] * ROV_NUM_THRUSTERS).pack())
-    print(f"sent {sent} thruster frame(s) {values}, then returned all channels to {THROTTLE_STOP}")
+    print(f"sent {sent} thruster frame(s) {values}, then sent {THROTTLE_STOP} on all channels")
     return 0
 
 
@@ -92,10 +98,12 @@ def build_parser(p: Optional[argparse.ArgumentParser] = None) -> argparse.Argume
     p.add_argument("-i", "--interface", default="can0", help="SocketCAN interface (default can0)")
     p.add_argument("--sil", metavar="HOST[:PORT]", help="use the host SIL bridge instead of SocketCAN")
     sub = p.add_subparsers(dest="can_action", required=True)
+    timing = sub.add_parser("timing", help="check CAN clock and bit timing offline")
+    timing.add_argument("--shared-bus", action="store_true", help="require matching C542 and G474 FD rates")
     s = sub.add_parser("sniff", help="decode live traffic")
     s.add_argument("-t", "--seconds", type=float, default=0, help="stop after N seconds (default: until Ctrl+C)")
     sub.add_parser("estop", help="broadcast emergency break (0x001)")
-    w = sub.add_parser("pwm", help="send thruster throttle (0x100, -1000..1000); returns to 0 when done")
+    w = sub.add_parser("pwm", help="send signed throttle (0x100, -1000..1000) and a final zero command")
     w.add_argument("values", type=int, nargs="+", help="one value for all 8 channels, or 8 values (-1000..1000)")
     w.add_argument("--hz", type=float, default=50.0)
     w.add_argument("-t", "--seconds", type=float, default=1.0)
@@ -106,6 +114,10 @@ def build_parser(p: Optional[argparse.ArgumentParser] = None) -> argparse.Argume
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.can_action == "timing":
+        from .timing import check_timing
+
+        return check_timing(args.shared_bus)
     try:
         t = open_transport(args.interface, args.sil)
     except RuntimeError as exc:

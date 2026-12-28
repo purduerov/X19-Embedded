@@ -12,6 +12,12 @@ import time
 from abc import ABC, abstractmethod
 from typing import Optional, Tuple
 
+from tools.rov_params import (
+    ROV_CAN_ARBITRATION_BITRATE_BPS,
+    ROV_CAN_DATA_BITRATE_BPS,
+    ROV_CAN_G474_DATA_BITRATE_BPS,
+)
+
 from . import protocol
 
 MAX_FD_PAYLOAD = 64
@@ -68,8 +74,8 @@ class SocketCanTransport(CanTransport):
         except Exception as exc:
             raise RuntimeError(
                 f"could not open {interface}: {exc}. Verify a single CAN FD data rate on this bus "
-                "(C542 MX2 uses 4000000, G474 uses 5000000). "
-                f"sudo ip link set {interface} up type can bitrate 1000000 dbitrate <data-rate> fd on"
+                f"(C542 {ROV_CAN_DATA_BITRATE_BPS}, isolated G474 {ROV_CAN_G474_DATA_BITRATE_BPS}, "
+                f"arbitration {ROV_CAN_ARBITRATION_BITRATE_BPS} bit/s). Run 'rov can timing' offline."
             ) from exc
         self.interface = interface
 

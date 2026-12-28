@@ -31,11 +31,29 @@ real CubeMX configuration is restored.
 
 ## CAN and FDCAN ownership
 
-The G474 root and standalone builds share one FDCAN transport. Both are
-configured for 1 Mbit/s arbitration and 5 Mbit/s data. The separate C542
-CubeMX2 control-board project uses 4 Mbit/s data. Verify a common data rate,
-transceiver settings and bus termination before connecting different boards.
-The F446 has classic CAN only. It cannot carry the vehicle CAN FD payloads.
+Keep the G474 development board on its own bus. Run `python rov.py can timing`
+to check the CubeMX and CubeMX2 projects, generated firmware and configured
+transmitter delay compensation (TDC) offline. Add `--shared-bus` to require
+matching C542 and G474 rates. This currently exits 1. Neither mode opens an
+interface or measures the physical clock.
+
+| Board | CAN clock | Nominal ticks per bit | Data ticks per bit | TDC offset | Pi interface settings |
+| --- | --- | --- | --- | --- | --- |
+| C542 Node 2 | 144 MHz | 144 | 36 | 27 | `bitrate 1000000 dbitrate 4000000 fd on` |
+| G474 root and standalone | 170 MHz | 170 | 34 | 26 | `bitrate 1000000 dbitrate 5000000 fd on` |
+| F446 root and R&D | 45 MHz | 45 | Classic CAN only | None | `bitrate 1000000` with FD disabled |
+
+Ticks per bit equal the prescaler times `1 + segment 1 + segment 2`. The FD
+profiles set the TDC offset to the data prescaler times `1 + segment 1`.
+Both FD transports request bit rate switching. The F446 cannot carry the
+vehicle FD payloads. Its scanner uses the CAN pins for software I²C instead.
+
+On the Pi, compare `ip -details -statistics link show can0` with the selected
+profile. Record the adapter model, oscillator, transceiver settings,
+termination, measured timing and both endpoints' error counters before and
+after two-way FD traffic with bit rate switching. Verify compensation on the
+actual hardware. A mixed bus needs a common profile and a separate unloaded
+bench test before any output evaluation.
 
 Node 2 selects `CAN_RX_CONTROL_BOARD` at startup. Both FDCAN builds
 reserve four dual-ID filters for stop and fault (`0x001`, `0x005`),
@@ -57,7 +75,13 @@ protection continue while offline, and the applications retry pending
 alerts on reconnect. A queued emergency remains latched. Verify bus-off,
 actual frame delivery and recovery timing on hardware.
 
-The G474 and F4 bench targets lack a DShot transmitter. The normal Node 2
+The default G474 sandbox releases PA8 and returns without sending frames.
+The G474 board setup leaves both PWM timer outputs disabled, including for
+CAN and I²C diagnostics. Only the legacy PWM fake-HAL test selects
+`X19_G474_BENCH_PWM`. The separate spin examples require a verified operator
+input. None is provided. Keep them off powered motor hardware.
+
+The G474 and F4 bench node targets lack a DShot transmitter. The normal Node 2
 application stays disarmed if DShot initialization fails. The C542 CubeMX2
 build links DShot and HAL2 I2C1. The depth sensor uses PB10 for SCL and PA12
 for SDA at 100 kHz, as specified in the [control board pinout](node2_control_board_pinout.md).

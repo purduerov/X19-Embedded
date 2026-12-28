@@ -1098,6 +1098,95 @@ class TestOptionalHardwareBackends(unittest.TestCase):
                     backend.send_frame(CAN_ID_THRUSTER_CMD, b"x" * 65)
 
 
+class TestSilReadbackWindows(unittest.TestCase):
+    def test_pump_keeps_intermediate_outputs_in_a_single_read(self):
+        backend = ObservingSilBackend()
+        backend._sock = mock.Mock()
+
+        def output(ms, pulse):
+            data = SIL_OUTPUT_STATUS_STRUCT.pack(pulse, *NEUTRAL_PWMS[1:], False, 0, ms)
+            return CAN_ID_SIL_OUTPUT_STATUS, data
+
+        backend._pending = [output(10, 1700)]
+        burst = [output(20, NEUTRAL_US), (CAN_ID_NAV_TELEMETRY, b"nav"), output(30, 1700)]
+        observed = []
+        with mock.patch("tools.can_stimulus_pkg.backends.recv_frames", return_value=burst):
+            snapshots = VehicleStimulusTester(backend)._pump(
+                time.monotonic() + 1, on_output=observed.append, until=lambda s: s.sim_time_ms == 30
+            )
+        self.assertEqual([s.sim_time_ms for s in snapshots], [10, 20, 30])
+        self.assertEqual([s.pwms[0] for s in snapshots], [1700, NEUTRAL_US, 1700])
+        self.assertEqual(observed, snapshots)
+        self.assertEqual(backend.readbacks, snapshots)
+        self.assertEqual(backend.received, [(CAN_ID_NAV_TELEMETRY, b"nav")])
+        self.assertIs(backend.latest_outputs(), snapshots[-1])
+
+    def test_ramp_budget_uses_wire_throttle_units_and_seconds(self):
+        tester = VehicleStimulusTester(FakeBackend())
+        for pulse in (1250, 1750):
+            # 250 us in the compatibility view is 500 signed units at 600 units/s.
+            self.assertAlmostEqual(tester._ramp_budget_s(pulse, sim_rate=0.5, slack_s=1), 500 / 600 / 0.5 + 1)
+
+    def hold_result(self, all_channels, ticks, initial=None, batch_size=1):
+        tester = VehicleStimulusTester(FakeBackend())
+        pwms = [1700] * 8 if all_channels else [1700, *NEUTRAL_PWMS[1:]]
+        snapshots = [status(pwms, sim_time_ms=ms) for ms in ticks]
+        if initial is not None:
+            snapshots[0] = status(initial, sim_time_ms=ticks[0])
+        with (
+            mock.patch.object(tester, "_pump", side_effect=[snapshots[:batch_size], snapshots[batch_size:]]),
+            mock.patch.object(tester, "_await_neutral", return_value=True) as release,
+        ):
+            result = tester.test_node2_all(1700) if all_channels else tester.test_node2_pwm(0, 1700)
+        if initial is None:
+            release.assert_called_once()
+        return result
+
+    def test_hold_checks_other_channels_on_the_first_sample(self):
+        initial = [1700, 1600, *NEUTRAL_PWMS[2:]]
+        for batch_size in (1, 2):
+            with self.subTest(batch_size=batch_size):
+                result = self.hold_result(False, [4000, 4010, 4250, 4270], initial, batch_size)
+                self.assertFalse(result.passed, result.detail)
+                self.assertIn("[1]", result.detail)
+
+    def test_failed_probes_end_with_a_release_request(self):
+        neutral = ThrusterCommand(pwm_us=list(NEUTRAL_PWMS)).pack()
+        for operation in ("one", "all", "arming", "valve"):
+            with self.subTest(operation=operation):
+                board = FakeBackend(statuses=[status()])
+                tester = VehicleStimulusTester(board)
+                if operation == "one":
+                    result = tester.test_node2_pwm(0, 1700, timeout_s=0.04)
+                elif operation == "all":
+                    result = tester.test_node2_all(1700, timeout_s=0.04)
+                elif operation == "arming":
+                    result = tester.test_node2_arming(sim_rate=1e6, slack_s=0.04)
+                else:
+                    result = tester.test_node2_solenoid(1, timeout_s=0.04)
+                self.assertFalse(result.passed)
+                self.assertGreaterEqual(len(board.sent), 2)
+                if operation == "valve":
+                    self.assertEqual(board.sent[-1], (CAN_ID_SOLENOID_CMD, bytes(2)))
+                else:
+                    self.assertEqual(board.sent[-1], (CAN_ID_THRUSTER_CMD, neutral))
+
+    def test_hold_cannot_claim_watchdog_coverage_from_wall_time(self):
+        for all_channels in (False, True):
+            for ticks in ([4000, 4000], [4000, 4010, 4250], [4000, 3990, 4260], [4000, 4300]):
+                with self.subTest(all_channels=all_channels, ticks=ticks):
+                    result = self.hold_result(all_channels, ticks)
+                    self.assertFalse(result.passed, result.detail)
+                    self.assertIn("simulated", result.detail)
+
+    def test_hold_reports_measured_simulated_time_across_tick_rollover(self):
+        ticks = [(0xFFFFFFFF - 100 + n * 10) & 0xFFFFFFFF for n in range(27)]
+        for all_channels in (False, True):
+            result = self.hold_result(all_channels, ticks)
+            self.assertTrue(result.passed, result.detail)
+            self.assertIn("260 ms of simulated time", result.detail)
+
+
 class TestSilSocketFraming(unittest.TestCase):
     """
     Real ``SilSocketBackend`` against a loopback peer, no engine needed.
@@ -1942,6 +2031,63 @@ class TestStimulusEmergencyPrecondition(unittest.TestCase):
         self.assertIn("resumed thrust", result.detail)
         self.assertIn("latch is not holding", result.detail)
 
+    def test_emergency_check_needs_readback_during_both_probe_windows(self):
+        for phase in ("unauthorized", "latched"):
+            class SilentBoard(ScriptedBoard):
+                def _next_status(self):
+                    if self.sent and (
+                        (phase == "unauthorized" and self.sent[-1][1] == UNAUTHORIZED_FRAME)
+                        or (phase == "latched" and self.brake and self.sent[-1][0] == CAN_ID_THRUSTER_CMD)
+                    ):
+                        return None
+                    return super()._next_status()
+
+            with self.subTest(phase=phase):
+                result = self._tester(SilentBoard()).test_emergency_break(**self.FAST)
+                self.assertFalse(result.passed, result.detail)
+                self.assertIn("0x7FE", result.detail)
+
+    def test_emergency_check_rejects_a_brake_that_clears_while_neutral(self):
+        class LostLatch(ScriptedBoard):
+            def send_frame(self, can_id, payload):
+                super().send_frame(can_id, payload)
+                if self.saw_authorized_trip and can_id == CAN_ID_THRUSTER_CMD:
+                    self.brake = False
+
+        result = self._tester(LostLatch()).test_emergency_break(**self.FAST)
+        self.assertFalse(result.passed, result.detail)
+        self.assertIn("cleared", result.detail)
+
+    def test_latched_brake_requires_released_solenoids_and_advancing_time(self):
+        for fault in ("solenoids", "stalled", "backwards"):
+            class FaultyProbe(ScriptedBoard):
+                def _next_status(self):
+                    snapshot = super()._next_status()
+                    if self.brake and self.sent[-1][0] == CAN_ID_THRUSTER_CMD:
+                        if fault == "solenoids":
+                            return snapshot._replace(solenoids=1)
+                        delta = 0 if fault == "stalled" else 1
+                        return snapshot._replace(sim_time_ms=self._latest.sim_time_ms - delta)
+                    return snapshot
+
+            with self.subTest(fault=fault):
+                result = self._tester(FaultyProbe()).test_emergency_break(**self.FAST)
+                self.assertFalse(result.passed, result.detail)
+                self.assertIn("solenoid" if fault == "solenoids" else "0x7FE", result.detail)
+
+    def test_latch_checks_the_first_braked_sample_in_a_batch(self):
+        class BatchedLatch(ScriptedBoard):
+            def drain_outputs(self, timeout_s):
+                first = self._next_status()
+                if self.brake and self.sent[-1][0] == CAN_ID_EMERGENCY_BREAK:
+                    first = first._replace(solenoids=1)
+                self._latest = self._next_status()
+                return [first, self._latest]
+
+        result = self._tester(BatchedLatch()).test_emergency_break(**self.FAST)
+        self.assertFalse(result.passed, result.detail)
+        self.assertIn("solenoid", result.detail)
+
     def test_emergency_check_fails_when_an_unauthorized_frame_trips_the_brake(self):
         """
         The negative control is a real discriminator, and it is checked.
@@ -2332,6 +2478,16 @@ class _EngineClockPowerStream:
         self._latest = None
         self._listener = None
 
+        self.wall_s = 0.0
+
+    def monitor(self, tester, duration_s):
+        # Advance exactly one requested poll slice, independent of OS sleep jitter.
+        with mock.patch("tools.can_stimulus_pkg.tester.time", self):
+            return tester.monitor_node3_power(duration_s=duration_s)
+
+    def monotonic(self):
+        return self.wall_s
+
     # -- transport surface ------------------------------------------------
     def connect(self, timeout_s=None):
         pass
@@ -2356,7 +2512,7 @@ class _EngineClockPowerStream:
         # One window is one poll slice of wall time during which the engine gets
         # through one of its loop iterations -- which on a slow host advances
         # less simulated time than the slice is worth.
-        time.sleep(min(self._window_s, max(0.0, timeout_s)) or self._window_s)
+        self.wall_s += min(self._window_s, max(0.0, timeout_s)) or self._window_s
         self.sim_ms += self._tick_sim_ms
         self.windows += 1
         self._latest = status(sim_time_ms=self.sim_ms)
@@ -2422,7 +2578,7 @@ class TestNode3PowerWindowIsOnTheEngineClock(unittest.TestCase):
         """
         stream, tester, window = self._tester(self.SLOW_TICK_SIM_MS, duration_s=self.SLOW_WINDOW_S)
 
-        result = tester.monitor_node3_power(duration_s=window)
+        result = stream.monitor(tester, window)
 
         self.assertTrue(
             result.passed,
@@ -2449,6 +2605,17 @@ class TestNode3PowerWindowIsOnTheEngineClock(unittest.TestCase):
             "the fixture is no longer the slow host this test is about",
         )
 
+    def test_budget_expiry_before_one_period_is_inconclusive(self):
+        for deliver in (False, True):
+            with self.subTest(deliver=deliver):
+                stream, tester, window = self._tester(1, deliver_power=deliver)
+                result = stream.monitor(tester, window)
+                self.assertFalse(result.passed)
+                self.assertLess(stream.sim_ms, POWER_TELEMETRY_SIM_PERIOD_MS)
+                self.assertIn("budget expired", result.detail)
+                self.assertNotIn("was due", result.detail)
+                self.assertNotIn("dead power stream", result.detail)
+
     def test_a_starved_stream_still_fails_even_though_the_clock_is_running(self):
         """
         The extension must not turn "one frame" into a pass.
@@ -2464,7 +2631,7 @@ class TestNode3PowerWindowIsOnTheEngineClock(unittest.TestCase):
         # the stream does not.
         stream, tester, window = self._tester(100, power_period_sim_ms=600_000, duration_s=0.25)
 
-        result = tester.monitor_node3_power(duration_s=window)
+        result = stream.monitor(tester, window)
 
         self.assertFalse(result.passed, "a starved power stream must fail")
         self.assertEqual(stream.power_frames, 1, "the fixture must actually be starved")
@@ -2500,7 +2667,7 @@ class TestNode3PowerWindowIsOnTheEngineClock(unittest.TestCase):
         # a design period and the extension has real work to do either way.
         stream, tester, window = self._tester(19, duration_s=0.3)
 
-        result = tester.monitor_node3_power(duration_s=window)
+        result = stream.monitor(tester, window)
 
         self.assertTrue(result.passed, result.detail)
         self.assertGreaterEqual(stream.power_frames, 2, "the second frame never arrived")
@@ -2617,7 +2784,7 @@ class TestStimulusVehicleCheckFailures(unittest.TestCase):
         """
         stream = _EngineClockPowerStream(power_payload(), tick_sim_ms=100, deliver_power=False)
 
-        result = VehicleStimulusTester(stream).monitor_node3_power(duration_s=0.25)
+        result = stream.monitor(VehicleStimulusTester(stream), 0.25)
 
         self.assertFalse(result.passed, "no 0x300 on a live clock is a dead stream")
         self.assertEqual(stream.power_frames, 0, "the fixture must publish nothing at all")
@@ -3241,13 +3408,8 @@ class ObservingSilBackend(SilSocketBackend):
     ``drain_frames``, which is the correct outcome - a decode error is a failed
     test, never a warning.
 
-    ``received`` is collected from ``drain_frames``' own return value rather than
-    from a frame listener, because ``_pump`` installs and then restores its own
-    listener around every check; a listener registered at connect time would only
-    ever see the gaps between checks.  The explicit 0x7FE filter below is now
-    redundant - ``drain_frames`` withholds that channel by default, which
-    ``TestSilSocketFraming`` pins - and is kept so this witness can never mistake
-    a mock-BSP snapshot for telemetry even if that guarantee is ever lost.
+    Observe the decoder before a subsequent packet can replace the latest
+    snapshot. A TCP read can contain several ticks and telemetry frames.
     """
 
     def __init__(self, *args, **kwargs):
@@ -3255,26 +3417,17 @@ class ObservingSilBackend(SilSocketBackend):
         self.readbacks = []
         self.received = []
         self.sent_frames = []
-        self._last_readback = None
 
     def send_frame(self, can_id, payload):
         self.sent_frames.append((time.monotonic(), can_id, bytes(payload)))
         super().send_frame(can_id, payload)
 
-    def drain_frames(self, timeout_s=0.0, include_output_status=False):
-        collected = super().drain_frames(timeout_s, include_output_status)
-        for can_id, payload in collected:
-            if can_id != CAN_ID_SIL_OUTPUT_STATUS:
-                self.received.append((can_id, payload))
-        self._capture_readback()
-        return collected
-
-    def _capture_readback(self):
-        current = self.latest_outputs()
-        if current is not None and current is not self._last_readback:
-            self._last_readback = current
-            self.readbacks.append(current)
-        return current
+    def _record(self, can_id, payload):
+        super()._record(can_id, payload)
+        if can_id == CAN_ID_SIL_OUTPUT_STATUS:
+            self.readbacks.append(self.latest_outputs())
+        else:
+            self.received.append((can_id, payload))
 
     def pump_until(self, predicate, timeout_s):
         """
@@ -3291,10 +3444,9 @@ class ObservingSilBackend(SilSocketBackend):
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:
                 return None
-            self.drain_frames(min(READ_POLL_S, remaining))
-            current = self._capture_readback()
-            if current is not None and predicate(current):
-                return current
+            for current in self.drain_outputs(min(READ_POLL_S, remaining)):
+                if predicate(current):
+                    return current
 
     def sends_of(self, can_id):
         """Every frame written to ``can_id``, as ``(monotonic, payload)`` pairs."""
@@ -3705,39 +3857,30 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
                 "the last readback before the silence must still show thrust, or the drop below "
                 "proves nothing",
             )
-            silence_start = backend.readbacks[-1]
+            # Mark the final command with a two-unit change, smaller than one
+            # 10 ms slew step. Its first readback identifies the acceptance
+            # tick, even if earlier commands and snapshots were still in TCP.
+            marker = list(NEUTRAL_PWMS)
+            marker[channel] = pulse_us + 1
+            mark = len(backend.readbacks)
+            backend.send_frame(CAN_ID_THRUSTER_CMD, ThrusterCommand(pwm_us=marker).pack())
             dropped = backend.pump_until(lambda s: tuple(s.pwms) == NEUTRAL_PWMS, 2.0)
-            self.assertIsNotNone(
-                dropped,
-                f"the 250 ms heartbeat did not fire: the board stayed at "
-                f"{list(silence_start.pwms)} after the command stopped arriving",
+            self.assertIsNotNone(dropped, "the watchdog never returned the simulated channels to neutral")
+            window = backend.readbacks[mark:]
+            accepted = next((s for s in window if tuple(s.pwms) == tuple(marker)), None)
+            self.assertIsNotNone(accepted, "the firmware did not acknowledge the final thrust change in its outputs")
+            elapsed = dropped.sim_time_ms - accepted.sim_time_ms
+            tick_ms = 10
+            expected_ms = (round(HEARTBEAT_TIMEOUT_S * 1000) // tick_ms + 1) * tick_ms
+            self.assertEqual(elapsed, expected_ms, "neutral must begin on the first tick after heartbeat expiry")
+            held = [s for s in window if accepted.sim_time_ms <= s.sim_time_ms < dropped.sim_time_ms]
+            self.assertEqual(
+                [s.sim_time_ms - accepted.sim_time_ms for s in held],
+                list(range(0, expected_ms, tick_ms)),
+                "missing simulated ticks cannot establish continuous thrust before expiry",
             )
-            self.assertLessEqual(
-                dropped.sim_time_ms - silence_start.sim_time_ms,
-                round(HEARTBEAT_TIMEOUT_S * 1000) + 10,  # first 10 ms tick past the deadline
-                f"the watchdog took {dropped.sim_time_ms - silence_start.sim_time_ms} ms of sim time "
-                "to drop the channel. The first tick after the heartbeat deadline must stop it.",
-            )
-            # Between the last fed command and the trip the board must still be
-            # HOLDING the commanded value: a decaying channel here would mean the
-            # drop below was a slew, not the watchdog.
-            stragglers = [
-                s
-                for s in backend.readbacks
-                if silence_start.sim_time_ms < s.sim_time_ms < dropped.sim_time_ms
-            ]
-            self.assertTrue(
-                stragglers,
-                "the channel dropped instantly instead of after the 250 ms heartbeat window, so "
-                "the drop below is not evidence that the watchdog fired",
-            )
-            for snapshot in stragglers:
-                self.assertEqual(
-                    snapshot.pwms[channel],
-                    pulse_us,
-                    f"the channel decayed to {snapshot.pwms[channel]} us at "
-                    f"sim_time_ms={snapshot.sim_time_ms} while the command was still being fed",
-                )
+            for snapshot in held:
+                self.assertEqual(tuple(snapshot.pwms), tuple(marker), f"early drift at {snapshot.sim_time_ms} ms")
             # Keep reading past the trip so the "nothing came back" claim below is
             # an observation rather than a gap in the record.
             backend.pump_until(lambda s: s.sim_time_ms > dropped.sim_time_ms, 0.6)

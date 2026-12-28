@@ -57,6 +57,14 @@ def _port_refuses_connections(port: int, timeout: float = 1.0) -> bool:
 class TestSilProtocolRoundtrip(unittest.TestCase):
     """The pure framing layer; no native binary required."""
 
+    def test_signed_throttle_distinguishes_stop_from_the_pwm_view(self):
+        self.assertEqual(ThrusterCommand(pwm_us=[1500] * 8).pack(), bytes(16))
+        values = [-1000, -999, -1, 0, 1, 2, 999, 1000]
+        self.assertEqual(ThrusterCommand(throttle=values).pack(), struct.pack("<8h", *values))
+        for invalid in (-1001, 1001, 1500):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                ThrusterCommand(throttle=[0] * 7 + [invalid]).pack()
+
     def test_command_frame_roundtrip(self):
         payload = ThrusterCommand(
             pwm_us=[1500, 1600, 1400, 1500, 1500, 1500, 1500, 1500]
