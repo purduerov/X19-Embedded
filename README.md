@@ -13,7 +13,7 @@ For the recommended VS Code build, host SIL, ST-Link dev-bench bring-up, and veh
 | :--- | :--- | :--- | :--- |
 | **Node 1: Pi Shield** | `nodes/node1_pi_shield/` | STM32C542CCT6 (48-Pin) | BME280 leak & vacuum testing, INA237/226 5V monitor, GPIO leak traces, 10 Hz Leak stream (`0x210`), autonomous E-Stop (`0x001`). |
 | **Node 2: Control Board** | `nodes/node2_control_board/` | STM32C542CCT6 (48-Pin) | 8x Thruster PWM (`TIM1`/`TIM8`), 1 kHz ramping (`TIM6`), 10-ch SMC solenoids, BMI270/LSM6DSOXTR IMU (SPI), MS5837 Depth (I2C), 100 Hz Nav stream (`0x200`). |
-| **Node 3: Power Slab** | `nodes/node3_power_slab/` | STM32C542CCT6 (48-Pin) | PMBus I2C to 5 converter bricks (4x 12V 300W + 1x 5.2V 50W), PCB copper thermal ADC, LM74700 ideal diode status, 20 Hz Power stream (`0x300`), 0x005 eFuse Fault Alert. |
+| **Node 3: Power Slab** | `nodes/node3_power_slab/` | STM32C542CCT6 (48-Pin) | Four 12 V converter channels and an independent logic rail. Power telemetry (`0x300`) and faults (`0x005`). [Physical control and sensing gaps](docs/board_findings.md#x19-power-slab-board-node-3) remain. |
 | **PCIe USB Camera Hub** | N/A (Hardware Only) | Renesas UPD720201 + 4x USB2512 | Pure hardware PCIe-to-USB 3.0/2.0 hub powering 8x ExploreHD cameras. No standalone microcontroller or CAN interface. |
 | **CAN Bootloader** | `bootloader/` | STM32C542CCT6 (Sector 0) | High-speed underwater firmware updating over CAN FD (5 Mbps data phase). |
 | **Testing & R&D Sandbox** | `nodes/testing_and_rnd/` | STM32C542 (Dev/Nucleo) | Standalone STM32 + Raspberry Pi bench testing, bidirectional CAN FD ping-pong, and latency verification. |

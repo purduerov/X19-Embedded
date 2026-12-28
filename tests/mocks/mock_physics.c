@@ -354,8 +354,7 @@ void mock_physics_step(float dt_s) {
         imu.status = 3;
         mock_sensors_set_imu(&imu);
 
-        /* Address slots 0..3 feed thrusters. Slot 4 supplies the logic rail. */
-        mock_sensors_set_tps25990(PMBUS_BRICK_5V2_INDEX, g_phys.tether_voltage_48v, 5.2f, 2.5f, 30.0f, 0x0000);
+        mock_bsp_set_logic_current_a(2.5f);
         for (uint8_t i = 0; i < 4; i++) {
             uint16_t status = g_phys.efuse_tripped[i] ? 0x0800 : 0x0000;
             mock_sensors_set_tps25990(i, g_phys.tether_voltage_48v, g_phys.brick_voltages_v[i],

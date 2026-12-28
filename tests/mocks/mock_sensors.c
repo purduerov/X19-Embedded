@@ -5,6 +5,7 @@
  */
 
 #include "mock_sensors.h"
+#include "rov_parameters.h"
 #include <math.h>
 #include <string.h>
 
@@ -28,7 +29,7 @@ static struct {
     float temp_c;
     uint16_t status;
     bool valid;
-} g_mock_tps[PMBUS_BRICK_COUNT];
+} g_mock_tps[ROV_NUM_12V_BRICKS];
 
 void mock_sensors_reset(void) {
     memset(&g_mock_ms5837, 0, sizeof(g_mock_ms5837));
@@ -47,9 +48,9 @@ void mock_sensors_reset(void) {
     g_mock_imu.data.status = 3;
     g_mock_imu.valid = true;
 
-    for (uint8_t i = 0; i < PMBUS_BRICK_COUNT; i++) {
+    for (uint8_t i = 0; i < ROV_NUM_12V_BRICKS; i++) {
         g_mock_tps[i].v_in = 48.0f;
-        g_mock_tps[i].v_out = (i == PMBUS_BRICK_5V2_INDEX) ? 5.2f : 12.0f;
+        g_mock_tps[i].v_out = 12.0f;
         g_mock_tps[i].i_out = 2.0f;
         g_mock_tps[i].temp_c = 35.0f;
         g_mock_tps[i].status = 0;
@@ -160,7 +161,7 @@ bool mock_sensors_get_imu(imu_data_t *data) {
 }
 
 void mock_sensors_set_tps25990(uint8_t brick_idx, float v_in, float v_out, float i_out, float temp_c, uint16_t status) {
-    if (brick_idx < PMBUS_BRICK_COUNT) {
+    if (brick_idx < ROV_NUM_12V_BRICKS) {
         g_mock_tps[brick_idx].v_in = v_in;
         g_mock_tps[brick_idx].v_out = v_out;
         g_mock_tps[brick_idx].i_out = i_out;
@@ -172,7 +173,7 @@ void mock_sensors_set_tps25990(uint8_t brick_idx, float v_in, float v_out, float
 
 bool mock_sensors_get_tps25990(uint8_t brick_idx, float *v_in, float *v_out, float *i_out, float *temp_c,
                                uint16_t *status) {
-    if (brick_idx >= PMBUS_BRICK_COUNT || !g_mock_tps[brick_idx].valid)
+    if (brick_idx >= ROV_NUM_12V_BRICKS || !g_mock_tps[brick_idx].valid)
         return false;
     if (v_in)
         *v_in = g_mock_tps[brick_idx].v_in;

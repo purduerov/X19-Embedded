@@ -16,16 +16,6 @@
 extern "C" {
 #endif
 
-/* Power Slab PMBus addresses */
-#define PMBUS_BRICK_ADDR_12V_0 0x40U
-#define PMBUS_BRICK_ADDR_12V_1 0x41U
-#define PMBUS_BRICK_ADDR_12V_2 0x42U
-#define PMBUS_BRICK_ADDR_12V_3 0x43U
-#define PMBUS_BRICK_ADDR_5V2   0x44U
-
-#define PMBUS_BRICK_5V2_INDEX (PMBUS_BRICK_ADDR_5V2 - PMBUS_BRICK_ADDR_12V_0)
-#define PMBUS_BRICK_COUNT     (PMBUS_BRICK_5V2_INDEX + 1U)
-
 /* Standard PMBus commands */
 #define PMBUS_CMD_VOUT_MODE         0x20U
 #define PMBUS_CMD_STATUS_WORD       0x79U
@@ -58,7 +48,7 @@ typedef struct {
  * @brief Initialize a PMBus converter brick device.
  * @param dev Device structure.
  * @param bus Transport supporting combined command reads.
- * @param pmbus_addr PMBus address from 0x40 through 0x44.
+ * @param pmbus_addr 7-bit address assigned by the board.
  * @return ROV_OK on success or an error status.
  */
 rov_status_t pmbus_brick_init(pmbus_brick_dev_t *dev, const rov_i2c_bus_t *bus, uint8_t pmbus_addr);
@@ -76,24 +66,6 @@ rov_status_t pmbus_brick_read_telemetry(pmbus_brick_dev_t *dev);
  * @return Converted floating-point value.
  */
 float pmbus_linear11_to_float(uint16_t raw_value);
-
-/**
- * @brief Check whether an address belongs to a Power Slab PMBus brick.
- * @param pmbus_addr PMBus address.
- * @return true for addresses 0x40 through 0x44.
- */
-bool pmbus_brick_address_valid(uint8_t pmbus_addr);
-
-/**
- * @brief Return the next brick address in round-robin order.
- *
- * Sequence:
- * 0x40 -> 0x41 -> 0x42 -> 0x43 -> 0x44 -> 0x40
- *
- * @param current_addr Current brick address.
- * @return Next PMBus brick address.
- */
-uint8_t pmbus_brick_next_address(uint8_t current_addr);
 
 /**
  * @brief Check STATUS_WORD for output overcurrent.

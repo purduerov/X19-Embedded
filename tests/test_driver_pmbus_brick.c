@@ -7,6 +7,7 @@
 #include "bsp_i2c.h"
 #include "pmbus_brick.h"
 
+#include "mocks/mock_bsp.h"
 #include "mocks/mock_sensors.h"
 
 #include <assert.h>
@@ -34,7 +35,7 @@ static void test_pmbus_brick_driver(void) {
     pmbus_brick_dev_t dev;
 
     /* Negative test: NULL pointer */
-    assert(pmbus_brick_init(NULL, bsp_i2c_bus(), PMBUS_BRICK_ADDR_12V_0) == ROV_ERR_INVALID_ARG);
+    assert(pmbus_brick_init(NULL, bsp_i2c_bus(), 0x40U) == ROV_ERR_INVALID_ARG);
 
     assert(pmbus_brick_read_telemetry(NULL) == ROV_ERR_INVALID_ARG);
 
@@ -43,9 +44,9 @@ static void test_pmbus_brick_driver(void) {
     assert(pmbus_brick_read_telemetry(&zeroed_dev) == ROV_ERR_INVALID_ARG);
 
     /* Valid initialization leaves unmeasured telemetry zeroed */
-    assert(pmbus_brick_init(&dev, bsp_i2c_bus(), PMBUS_BRICK_ADDR_12V_1) == ROV_OK);
+    assert(pmbus_brick_init(&dev, bsp_i2c_bus(), 0x41U) == ROV_OK);
 
-    assert(dev.pmbus_addr == PMBUS_BRICK_ADDR_12V_1);
+    assert(dev.pmbus_addr == 0x41U);
     assert(float_near(dev.input_voltage_v, 0.0f));
     assert(float_near(dev.output_voltage_v, 0.0f));
 
@@ -112,75 +113,17 @@ static void test_pmbus_linear16_conversion(void) {
     printf("[PASS] test_pmbus_linear16_conversion\n");
 }
 
-/**
- * @brief Verify all five Power Slab PMBus addresses.
- */
 static void test_pmbus_address_validation(void) {
-    assert(pmbus_brick_address_valid(PMBUS_BRICK_ADDR_12V_0));
-
-    assert(pmbus_brick_address_valid(PMBUS_BRICK_ADDR_12V_1));
-
-    assert(pmbus_brick_address_valid(PMBUS_BRICK_ADDR_12V_2));
-
-    assert(pmbus_brick_address_valid(PMBUS_BRICK_ADDR_12V_3));
-
-    assert(pmbus_brick_address_valid(PMBUS_BRICK_ADDR_5V2));
-
-    assert(!pmbus_brick_address_valid(0x3FU));
-    assert(!pmbus_brick_address_valid(0x45U));
-
-    printf("[PASS] test_pmbus_address_validation\n");
-}
-
-/**
- * @brief Verify correct converter voltage initialization.
- */
-static void test_pmbus_brick_voltage_mapping(void) {
     pmbus_brick_dev_t dev;
-
-    assert(pmbus_brick_init(&dev, bsp_i2c_bus(), PMBUS_BRICK_ADDR_12V_0) == ROV_OK);
-    assert(float_near(dev.output_voltage_v, 0.0f));
-
-    assert(pmbus_brick_init(&dev, bsp_i2c_bus(), PMBUS_BRICK_ADDR_12V_1) == ROV_OK);
-    assert(float_near(dev.output_voltage_v, 0.0f));
-
-    assert(pmbus_brick_init(&dev, bsp_i2c_bus(), PMBUS_BRICK_ADDR_12V_2) == ROV_OK);
-    assert(float_near(dev.output_voltage_v, 0.0f));
-
-    assert(pmbus_brick_init(&dev, bsp_i2c_bus(), PMBUS_BRICK_ADDR_12V_3) == ROV_OK);
-    assert(float_near(dev.output_voltage_v, 0.0f));
-
-    assert(pmbus_brick_init(&dev, bsp_i2c_bus(), PMBUS_BRICK_ADDR_5V2) == ROV_OK);
-    assert(float_near(dev.output_voltage_v, 0.0f));
-
-    /* Invalid address */
-    assert(pmbus_brick_init(&dev, bsp_i2c_bus(), 0x45U) == ROV_ERR_INVALID_ARG);
-
-    printf("[PASS] test_pmbus_brick_voltage_mapping\n");
-}
-
-/**
- * @brief Verify round-robin polling order across all five bricks.
- */
-static void test_pmbus_round_robin(void) {
-    uint8_t address = PMBUS_BRICK_ADDR_12V_0;
-
-    address = pmbus_brick_next_address(address);
-    assert(address == PMBUS_BRICK_ADDR_12V_1);
-
-    address = pmbus_brick_next_address(address);
-    assert(address == PMBUS_BRICK_ADDR_12V_2);
-
-    address = pmbus_brick_next_address(address);
-    assert(address == PMBUS_BRICK_ADDR_12V_3);
-
-    address = pmbus_brick_next_address(address);
-    assert(address == PMBUS_BRICK_ADDR_5V2);
-
-    address = pmbus_brick_next_address(address);
-    assert(address == PMBUS_BRICK_ADDR_12V_0);
-
-    printf("[PASS] test_pmbus_round_robin\n");
+    const rov_i2c_bus_t *bus = bsp_i2c_bus();
+    assert(pmbus_brick_init(&dev, bus, 0U) == ROV_ERR_INVALID_ARG);
+    assert(pmbus_brick_init(&dev, bus, 0x07U) == ROV_ERR_INVALID_ARG);
+    assert(pmbus_brick_init(&dev, bus, 0x78U) == ROV_ERR_INVALID_ARG);
+    assert(pmbus_brick_init(&dev, bus, 0xFFU) == ROV_ERR_INVALID_ARG);
+    assert(pmbus_brick_init(&dev, bus, 0x30U) == ROV_OK);
+    assert(pmbus_brick_read_telemetry(&dev) == ROV_ERROR);
+    dev.pmbus_addr = 0U;
+    assert(pmbus_brick_read_telemetry(&dev) == ROV_ERR_INVALID_ARG);
 }
 
 /**
@@ -301,13 +244,12 @@ static void test_wire_transactions(void) {
 int main(void) {
     printf("Running PMBus Brick Driver Unit Tests...\n");
 
+    mock_bsp_reset();
     test_wire_transactions();
     test_pmbus_brick_driver();
     test_pmbus_linear11_conversion();
     test_pmbus_linear16_conversion();
     test_pmbus_address_validation();
-    test_pmbus_brick_voltage_mapping();
-    test_pmbus_round_robin();
     test_pmbus_status_word_faults();
 
     printf("All PMBus Brick Driver Tests Passed Successfully!\n");

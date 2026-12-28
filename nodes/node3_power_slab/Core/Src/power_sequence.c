@@ -1,13 +1,13 @@
 #include "power_sequence.h"
 
 #include "bsp.h"
+#include "rov_parameters.h"
 #include "rov_safety.h"
 #include <math.h>
 
 #define LOGIC_MIN_VOLTAGE_MV  5000U
 #define LOGIC_STABLE_TIME_MS  500U
 #define BRICK_STAGGER_TIME_MS 50U
-#define NUM_BRICKS            4U
 
 static power_seq_state_t g_state = PWR_SEQ_INIT;
 static uint32_t g_state_start_ms = 0U;
@@ -123,7 +123,7 @@ void power_sequence_step(void) {
             g_next_brick++;
             g_state_start_ms = now;
 
-            if (g_next_brick >= NUM_BRICKS) {
+            if (g_next_brick >= ROV_NUM_12V_BRICKS) {
                 g_state = PWR_SEQ_RUNNING;
             }
         }

@@ -22,6 +22,12 @@ float pmbus_linear11_to_float(uint16_t raw_value) {
     return ldexpf(result, exponent);
 }
 
+/* The BSP selects verified device addresses. Reject reserved I2C addresses
+ * here as well so an unconfigured board never issues a general call. */
+static bool pmbus_brick_address_valid(uint8_t addr) {
+    return addr >= 0x08U && addr <= 0x77U;
+}
+
 rov_status_t pmbus_brick_init(pmbus_brick_dev_t *dev, const rov_i2c_bus_t *bus, uint8_t pmbus_addr) {
     if (!dev || !bus || !bus->read_command || !pmbus_brick_address_valid(pmbus_addr)) {
         return ROV_ERR_INVALID_ARG;
@@ -75,22 +81,6 @@ rov_status_t pmbus_brick_read_telemetry(pmbus_brick_dev_t *dev) {
     dev->status_word = raw_status;
 
     return ROV_OK;
-}
-
-bool pmbus_brick_address_valid(uint8_t pmbus_addr) {
-    return (pmbus_addr >= PMBUS_BRICK_ADDR_12V_0) && (pmbus_addr <= PMBUS_BRICK_ADDR_5V2);
-}
-
-uint8_t pmbus_brick_next_address(uint8_t current_addr) {
-    if (!pmbus_brick_address_valid(current_addr)) {
-        return PMBUS_BRICK_ADDR_12V_0;
-    }
-
-    if (current_addr == PMBUS_BRICK_ADDR_5V2) {
-        return PMBUS_BRICK_ADDR_12V_0;
-    }
-
-    return (uint8_t)(current_addr + 1U);
 }
 
 bool pmbus_status_has_overcurrent(uint16_t status_word) {

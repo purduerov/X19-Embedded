@@ -37,6 +37,8 @@ static bool g_mock_brake_stuck;
 static bool g_auto_advance_delay = true;
 static bool g_mock_brick_enabled[4] = {false, false, false, false};
 static uint32_t g_mock_logic_voltage_mv = 5200;
+static float g_mock_logic_current_a = 2.0f;
+static uint8_t g_brick_addresses[ROV_NUM_12V_BRICKS];
 static bool g_mock_lm74700_ok = true;
 static float g_mock_pcb_temperature_c = 25.0f;
 
@@ -70,6 +72,10 @@ void mock_bsp_reset(void) {
         g_mock_brick_enabled[i] = false;
     }
     g_mock_logic_voltage_mv = 5200;
+    g_mock_logic_current_a = 2.0f;
+    /* Synthetic addresses only. The physical board requires a verified map. */
+    for (uint8_t i = 0; i < ROV_NUM_12V_BRICKS; i++)
+        g_brick_addresses[i] = (uint8_t)(0x40U + i);
     g_mock_lm74700_ok = true;
     g_mock_pcb_temperature_c = 25.0f;
     mock_physics_reset();
@@ -337,6 +343,23 @@ void bsp_power_brick_disable_all(void) {
     }
 }
 
+uint8_t bsp_power_brick_address(uint8_t index) {
+    return index < ROV_NUM_12V_BRICKS ? g_brick_addresses[index] : 0U;
+}
+
+void mock_bsp_set_brick_address(uint8_t index, uint8_t addr) {
+    if (index < ROV_NUM_12V_BRICKS)
+        g_brick_addresses[index] = addr;
+}
+
+float bsp_get_logic_current_a(void) {
+    return g_mock_logic_current_a;
+}
+
+void mock_bsp_set_logic_current_a(float amperes) {
+    g_mock_logic_current_a = amperes;
+}
+
 uint32_t bsp_get_logic_voltage_mv(void) {
     return g_mock_logic_voltage_mv;
 }
@@ -544,7 +567,10 @@ static bool mock_linear11(float value, uint16_t *word) {
 }
 
 static bool mock_brick_response(uint8_t addr, uint8_t command, uint16_t *raw_word) {
-    if (raw_word == NULL || addr < PMBUS_BRICK_ADDR_12V_0 || addr > PMBUS_BRICK_ADDR_5V2) {
+    uint8_t index = 0;
+    while (index < ROV_NUM_12V_BRICKS && addr != g_brick_addresses[index])
+        ++index;
+    if (!raw_word || !addr || index == ROV_NUM_12V_BRICKS) {
         return false;
     }
     if (g_pmbus_reads_to_drop > 0U && addr == g_pmbus_fault_address) {
@@ -553,7 +579,7 @@ static bool mock_brick_response(uint8_t addr, uint8_t command, uint16_t *raw_wor
     }
     float vin, vout, iout, temp;
     uint16_t status;
-    if (!mock_sensors_get_tps25990((uint8_t)(addr - PMBUS_BRICK_ADDR_12V_0), &vin, &vout, &iout, &temp, &status)) {
+    if (!mock_sensors_get_tps25990(index, &vin, &vout, &iout, &temp, &status)) {
         return false;
     }
     switch (command) {

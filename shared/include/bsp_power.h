@@ -14,6 +14,12 @@ extern "C" {
 #include <stdbool.h>
 #include <stdint.h>
 
+/** Board-specific 7-bit PMBus address, or zero for an unmapped channel. */
+uint8_t bsp_power_brick_address(uint8_t brick_idx);
+
+/** Measured 5.2 V logic current in amperes, or NaN if unavailable. */
+float bsp_get_logic_current_a(void);
+
 /**
  * @brief Enable a specific DC-DC converter brick on Node 3 (0 to 3).
  * @param brick_idx Converter brick index (0 to 3).

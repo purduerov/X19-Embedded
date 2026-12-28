@@ -2,7 +2,7 @@
  * @file app.c
  * @brief Node 3 (Power Slab) Application Layer Logic.
  *
- * Handles PMBus telemetry for 5 converter bricks (4x 12V 300W + 1x 5.2V 50W),
+ * Handles PMBus telemetry for four 12 V converters and a separate 5.2 V monitor,
  * PCB copper thermal monitoring, LM74700 diode status, 20 Hz Power Telemetry CAN stream,
  * and 0x005 eFuse Fault Alert broadcast upon overcurrent / overtemp trip.
  * Pure application logic with zero vendor ST HAL calls.
@@ -21,8 +21,8 @@
 #include "safety_service.h"
 #include <math.h>
 
-_Static_assert(PMBUS_BRICK_5V2_INDEX == 4U, "four 12 V rails must precede the logic rail");
-static pmbus_brick_dev_t g_pmbus_bricks[PMBUS_BRICK_COUNT];
+static pmbus_brick_dev_t g_pmbus_bricks[ROV_NUM_12V_BRICKS];
+static bool g_bricks_ready;
 static uint32_t g_last_power_time = 0;
 static bool g_can_ready = false;
 static bool g_fault_alert_latched = false;
@@ -53,6 +53,20 @@ static void node3_report_fault(void) {
     }
 }
 
+static bool init_converters(void) {
+    const rov_i2c_bus_t *bus = bsp_i2c_bus();
+    for (uint8_t i = 0; i < ROV_NUM_12V_BRICKS; ++i) {
+        uint8_t addr = bsp_power_brick_address(i);
+        for (uint8_t prev = 0; prev < i; ++prev) {
+            if (g_pmbus_bricks[prev].pmbus_addr == addr)
+                return false;
+        }
+        if (pmbus_brick_init(&g_pmbus_bricks[i], bus, addr) != ROV_OK)
+            return false;
+    }
+    return true;
+}
+
 void node3_app_init(void) {
     bsp_init();
     safety_service_init();
@@ -68,15 +82,11 @@ void node3_app_init(void) {
 
     g_can_ready = can_init();
 
-    for (uint8_t i = 0; i < PMBUS_BRICK_COUNT; ++i) {
-        if (pmbus_brick_init(&g_pmbus_bricks[i], bsp_i2c_bus(), (uint8_t)(PMBUS_BRICK_ADDR_12V_0 + i)) != ROV_OK) {
-            power_sequence_emergency_stop();
-        }
-    }
+    g_bricks_ready = init_converters();
 
     g_last_power_time = 0;
     g_fault_alert_latched = false;
-    if (!g_can_ready) {
+    if (!g_can_ready || !g_bricks_ready) {
         power_sequence_emergency_stop();
     }
 }
@@ -121,7 +131,7 @@ void node3_app_step(void) {
         int16_t max_temp_c_tenths = INT16_MIN;
         bool temp_valid = false;
 
-        for (uint8_t i = 0; i < PMBUS_BRICK_COUNT; ++i) {
+        for (uint8_t i = 0; g_bricks_ready && i < ROV_NUM_12V_BRICKS; ++i) {
             rov_status_t status = pmbus_brick_read_telemetry(&g_pmbus_bricks[i]);
             /* Retry a lost transaction once within this sample. A persistent
              * read error or a real fault word still trips on the same tick. */
@@ -140,26 +150,13 @@ void node3_app_step(void) {
                 measured_tether_voltage_v = g_pmbus_bricks[i].input_voltage_v;
             }
 
-            if (i == PMBUS_BRICK_5V2_INDEX) {
-                float v5_voltage_mv = g_pmbus_bricks[i].output_voltage_v * 1000.0f;
-                float v5_current_ma = g_pmbus_bricks[i].output_current_a * 1000.0f;
-                if (!node3_u16_value_valid(v5_voltage_mv) || !node3_u16_value_valid(v5_current_ma)) {
-                    fault_detected = true;
-                }
-                sample.v5_voltage_mv = node3_to_u16(v5_voltage_mv);
-                sample.v5_current_ma = node3_to_u16(v5_current_ma);
-                if (g_pmbus_bricks[i].output_current_a > ROV_LOGIC_RAIL_MAX_CURRENT_A) {
-                    overcurrent_fault = true;
-                }
-            } else {
-                float v12_current_ma = g_pmbus_bricks[i].output_current_a * 1000.0f;
-                if (!node3_u16_value_valid(v12_current_ma)) {
-                    fault_detected = true;
-                }
-                sample.v12_current_ma[i] = node3_to_u16(v12_current_ma);
-                if (g_pmbus_bricks[i].output_current_a > ROV_BRICK_MAX_CURRENT_A) {
-                    overcurrent_fault = true;
-                }
+            float v12_current_ma = g_pmbus_bricks[i].output_current_a * 1000.0f;
+            if (!node3_u16_value_valid(v12_current_ma)) {
+                fault_detected = true;
+            }
+            sample.v12_current_ma[i] = node3_to_u16(v12_current_ma);
+            if (g_pmbus_bricks[i].output_current_a > ROV_BRICK_MAX_CURRENT_A) {
+                overcurrent_fault = true;
             }
 
             total_tether_power_w += g_pmbus_bricks[i].output_voltage_v * g_pmbus_bricks[i].output_current_a;
@@ -195,8 +192,19 @@ void node3_app_step(void) {
             }
         }
 
-        if (!power_lm74700_is_ok() || power_get_logic_voltage_mv() == 0U) {
+        /* The logic converter has no PMBus interface. Its measurements
+         * must come from a separate monitor, never the 48 V input shunt. */
+        uint32_t logic_mv = power_get_logic_voltage_mv();
+        float logic_a = bsp_get_logic_current_a();
+        if (!power_lm74700_is_ok() || logic_mv == 0U || logic_mv > UINT16_MAX ||
+            !node3_u16_value_valid(logic_a * 1000.0f)) {
             fault_detected = true;
+        } else {
+            sample.v5_voltage_mv = (uint16_t)logic_mv;
+            sample.v5_current_ma = node3_to_u16(logic_a * 1000.0f);
+            total_tether_power_w += (float)logic_mv * 0.001f * logic_a;
+            if (logic_a > ROV_LOGIC_RAIL_MAX_CURRENT_A)
+                overcurrent_fault = true;
         }
 
         if (isfinite(total_tether_power_w) && measured_tether_voltage_v > 0.0f) {

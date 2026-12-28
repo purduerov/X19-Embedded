@@ -132,6 +132,17 @@ __attribute__((weak)) void bsp_watchdog_init(uint32_t timeout_ms) {
 
 __attribute__((weak)) void bsp_watchdog_kick(void) {}
 
+/* There is no verified converter address map or logic current sensor in
+ * the current slab schematic. Never poll a simulated address on a board. */
+__attribute__((weak)) uint8_t bsp_power_brick_address(uint8_t brick_idx) {
+    (void)brick_idx;
+    return 0U;
+}
+
+__attribute__((weak)) float bsp_get_logic_current_a(void) {
+    return NAN;
+}
+
 __attribute__((weak)) void bsp_power_brick_enable(uint8_t brick_idx) {
     (void)brick_idx;
 }

@@ -180,21 +180,16 @@ static void test_closed_loop_depth_pid(void) {
            (double)target_depth_m);
 }
 
-static void test_tps25990_brick_indexing(void) {
+static void test_power_rail_indexing(void) {
     setup_powered_plant();
 
     /* Advance 1 step (10 ms) so physics updates mock sensors */
     mock_bsp_advance_time_ms(10);
 
-    /* Address 0x44 must be 5.2V logic rail (5.2V, 2.5A, 30.0C) */
+    assert(bsp_get_logic_voltage_mv() == 5200U);
+    assert(fabsf(bsp_get_logic_current_a() - 2.5f) < 0.01f);
     float v_in = 0.0f, v_out = 0.0f, i_out = 0.0f, temp_c = 0.0f;
     uint16_t status = 0;
-    assert(mock_sensors_get_tps25990(PMBUS_BRICK_5V2_INDEX, &v_in, &v_out, &i_out, &temp_c, &status));
-    assert(fabsf(v_out - 5.2f) < 0.01f);
-    assert(fabsf(i_out - 2.5f) < 0.01f);
-    assert(fabsf(temp_c - 30.0f) < 0.01f);
-    assert(fabsf(v_in - 48.0f) < 0.01f);
-
     /* Bricks 0..3 are 12V thruster bricks */
     for (uint8_t b = 0; b < 4; b++) {
         assert(mock_sensors_get_tps25990(b, &v_in, &v_out, &i_out, &temp_c, &status));
@@ -207,7 +202,7 @@ static void test_tps25990_brick_indexing(void) {
     (void)i_out;
     (void)temp_c;
     (void)status;
-    printf("[PASS] test_tps25990_brick_indexing\n");
+    printf("[PASS] test_power_rail_indexing\n");
 }
 
 static void test_pitched_surge_thrust_depth_coupling(void) {
@@ -335,7 +330,7 @@ int main(void) {
     test_vertical_dive_and_depth_sensor_sync();
     test_electrical_power_distribution();
     test_closed_loop_depth_pid();
-    test_tps25990_brick_indexing();
+    test_power_rail_indexing();
     test_pitched_surge_thrust_depth_coupling();
     test_added_mass_dynamics();
     test_orientation_and_sensor_sync();

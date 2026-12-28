@@ -95,8 +95,10 @@ void mock_bsp_set_brake_stuck(bool stuck);
 void mock_bsp_pmbus_fail_reads(uint8_t address, uint8_t count);
 
 /**
- * @brief Set the simulated 5.2V logic rail voltage in millivolts.
+ * @brief Set independent logic rail readings and the simulated PMBus map.
  */
+void mock_bsp_set_logic_current_a(float amperes);
+void mock_bsp_set_brick_address(uint8_t index, uint8_t addr);
 void mock_bsp_set_logic_voltage_mv(uint32_t mv);
 
 /**

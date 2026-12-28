@@ -14,6 +14,7 @@
 #include "rov_safety.h"
 #include "safety_service.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -30,12 +31,14 @@ static void setup(void) {
 void test_node3_nominal_telemetry(void) {
     setup();
 
-    /* The four 12 V channels at 0x40..0x43 must each keep their own slot.
-     * The adjacent 5.2 V converter is at 0x44. */
+    /* A non-contiguous board map must keep the same telemetry order. */
+    mock_bsp_set_brick_address(0U, 0x33U);
+    mock_bsp_set_brick_address(2U, 0x22U);
     for (uint8_t i = 0; i < 4; i++) {
         mock_sensors_set_tps25990(i, 48.0f, 12.0f, 5.0f + (float)i, 38.0f, 0);
     }
-    mock_sensors_set_tps25990(4, 48.0f, 5.2f, 2.0f, 32.0f, 0);
+    mock_bsp_set_logic_voltage_mv(5175U);
+    mock_bsp_set_logic_current_a(2.25f);
 
     node3_app_init();
 
@@ -55,8 +58,8 @@ void test_node3_nominal_telemetry(void) {
     rov_power_telemetry_t pwr;
     assert(rov_can_unpack_power_telemetry(tx_data, tx_len, &pwr) == ROV_OK);
     assert(pwr.tether_voltage_mv == 48000);
-    assert(pwr.v5_voltage_mv == 5200);
-    assert(pwr.v5_current_ma == 2000);
+    assert(pwr.v5_voltage_mv == 5175);
+    assert(pwr.v5_current_ma == 2250);
     for (uint8_t i = 0; i < 4; ++i) {
         assert(pwr.v12_current_ma[i] == 5000U + i * 1000U);
     }
@@ -339,7 +342,6 @@ void test_node3_app_fault_latches_the_sequencer(void) {
     setup();
 
     /* Nominal bricks, then one overcurrent on the 12 V rail. */
-    mock_sensors_set_tps25990(PMBUS_BRICK_5V2_INDEX, 48.0f, 5.2f, 2.0f, 32.0f, 0);
     for (int i = 0; i < 4; ++i) {
         mock_sensors_set_tps25990((uint8_t)i, 48.0f, 12.0f, 5.0f, 38.0f, 0);
     }
@@ -405,9 +407,33 @@ static void test_received_stop(void) {
     }
 }
 
-static void test_pmbus_dropped_reads(void) {
-    for (uint8_t addr = PMBUS_BRICK_ADDR_12V_0; addr <= PMBUS_BRICK_ADDR_5V2; ++addr) {
+static void test_missing_monitor_or_map(void) {
+    const uint8_t invalid_addresses[] = {0U, 0x40U, 0xFFU};
+    for (unsigned i = 0; i < sizeof(invalid_addresses); ++i) {
         setup();
+        mock_bsp_set_brick_address(1U, invalid_addresses[i]);
+        node3_app_init();
+        node3_app_step();
+        assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+        assert(!mock_bsp_is_power_brick_enabled(0));
+        assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 1);
+    }
+    const float bad_currents[] = {NAN, -1.0f, ROV_LOGIC_RAIL_MAX_CURRENT_A + 0.1f};
+    for (unsigned i = 0; i < sizeof(bad_currents) / sizeof(bad_currents[0]); ++i) {
+        setup();
+        mock_bsp_set_logic_current_a(bad_currents[i]);
+        node3_app_init();
+        mock_bsp_advance_time_ms(50U);
+        node3_app_step();
+        assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+        assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 1);
+    }
+}
+
+static void test_pmbus_dropped_reads(void) {
+    for (uint8_t failed = 0; failed < ROV_NUM_12V_BRICKS; ++failed) {
+        setup();
+        uint8_t addr = bsp_power_brick_address(failed);
         node3_app_init();
         mock_bsp_pmbus_fail_reads(addr, 1U);
         mock_bsp_advance_time_ms(50U);
@@ -426,10 +452,10 @@ static void test_pmbus_dropped_reads(void) {
         assert(mock_can_find_latest_tx(ROV_CAN_ID_POWER_TELEMETRY, data, &len));
         assert(rov_can_unpack_power_telemetry(data, len, &pwr) == ROV_OK);
         assert(pwr.tether_voltage_mv == 48000U);
-        assert(pwr.v5_voltage_mv == (addr == PMBUS_BRICK_ADDR_5V2 ? 0U : 5200U));
-        assert(pwr.v5_current_ma == (addr == PMBUS_BRICK_ADDR_5V2 ? 0U : 2000U));
+        assert(pwr.v5_voltage_mv == 5200U);
+        assert(pwr.v5_current_ma == 2000U);
         for (uint8_t i = 0; i < 4; ++i) {
-            assert(pwr.v12_current_ma[i] == (addr == PMBUS_BRICK_ADDR_12V_0 + i ? 0U : 2000U));
+            assert(pwr.v12_current_ma[i] == (failed == i ? 0U : 2000U));
         }
     }
 }
@@ -453,8 +479,8 @@ static void test_fast_fault_alert_and_retry(void) {
 
 static void test_temperature_limits(void) {
     setup();
-    for (uint8_t i = 0; i < 5; ++i) {
-        mock_sensors_set_tps25990(i, 48.0f, i == PMBUS_BRICK_5V2_INDEX ? 5.2f : 12.0f, 1.0f, 10.0f, 0);
+    for (uint8_t i = 0; i < ROV_NUM_12V_BRICKS; ++i) {
+        mock_sensors_set_tps25990(i, 48.0f, 12.0f, 1.0f, 10.0f, 0);
     }
     node3_app_init();
     mock_bsp_set_pcb_temperature_c(12.0f);
@@ -477,6 +503,7 @@ static void test_temperature_limits(void) {
 int main(void) {
     test_received_stop();
     test_temperature_limits();
+    test_missing_monitor_or_map();
     test_pmbus_dropped_reads();
     test_fast_fault_alert_and_retry();
     printf("Running Node 3 (Power Slab) SIL Unit Tests...\n");
