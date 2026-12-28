@@ -13,8 +13,6 @@ add_library(rov_drivers STATIC
     src/dshot.c
 )
 
-add_library(x19_drivers ALIAS rov_drivers)
-
 target_include_directories(rov_drivers PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/include

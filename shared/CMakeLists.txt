@@ -9,8 +9,6 @@ add_library(rov_shared STATIC
     src/rov_bsp_stub.c
 )
 
-add_library(x19_shared ALIAS rov_shared)
-
 target_include_directories(rov_shared PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )

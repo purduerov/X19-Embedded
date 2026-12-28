@@ -1,5 +1,5 @@
 enable_testing()
-add_definitions(-DROV_UNIT_TEST -DX19_UNIT_TEST -UNDEBUG)
+add_definitions(-DROV_UNIT_TEST -UNDEBUG)
 
 # Build the Software-in-the-Loop (SIL) Mock Infrastructure
 # Keep the mock BSP as an object library so its timing and I2C symbols are
@@ -354,9 +354,9 @@ function(add_target_bsp_contract node_id node_dir test_source)
         ${PROJECT_SOURCE_DIR}/drivers/include
     )
     if(MSVC)
-        target_compile_options(test_target_bsp_node${node_id} PRIVATE /UROV_UNIT_TEST /UX19_UNIT_TEST)
+        target_compile_options(test_target_bsp_node${node_id} PRIVATE /UROV_UNIT_TEST)
     else()
-        target_compile_options(test_target_bsp_node${node_id} PRIVATE -UROV_UNIT_TEST -UX19_UNIT_TEST)
+        target_compile_options(test_target_bsp_node${node_id} PRIVATE -UROV_UNIT_TEST)
     endif()
     add_test(NAME target_bsp_node${node_id} COMMAND test_target_bsp_node${node_id})
 endfunction()

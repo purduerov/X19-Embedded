@@ -48,13 +48,3 @@ rov_status_t rov_i2c_recover_bus(rov_gpio_write_fn scl_write, rov_gpio_read_fn s
 
     return ROV_ERR_BUS_LOCKED;
 }
-
-/* ========================================================================== */
-/* Backward Compatibility Export Symbols                                      */
-/* ========================================================================== */
-#undef x19_i2c_recover_bus
-
-rov_status_t x19_i2c_recover_bus(rov_gpio_write_fn scl_write, rov_gpio_read_fn sda_read, rov_gpio_write_fn sda_write,
-                                 rov_delay_us_fn delay_us) {
-    return rov_i2c_recover_bus(scl_write, sda_read, sda_write, delay_us);
-}

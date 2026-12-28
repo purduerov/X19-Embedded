@@ -210,49 +210,6 @@ typedef enum {
     ROV_BOOT_CMD_WRITE = 0x08 /* Reply opcode for CAN 0x701 */
 } rov_boot_cmd_t;
 
-/* ========================================================================== */
-/* BACKWARD COMPATIBILITY ALIASES (X19 Vehicle Profile)                       */
-/* ========================================================================== */
-typedef rov_status_t x19_status_t;
-#define X19_OK                ROV_OK
-#define X19_ERROR             ROV_ERROR
-#define X19_BUSY              ROV_BUSY
-#define X19_TIMEOUT           ROV_TIMEOUT
-#define X19_ERR_INVALID_ARG   ROV_ERR_INVALID_ARG
-#define X19_ERR_CRC_MISMATCH  ROV_ERR_CRC_MISMATCH
-#define X19_ERR_BUS_LOCKED    ROV_ERR_BUS_LOCKED
-#define X19_ERR_OVERCURRENT   ROV_ERR_OVERCURRENT
-#define X19_ERR_OVERTEMP      ROV_ERR_OVERTEMP
-#define X19_ERR_LEAK_DETECTED ROV_ERR_LEAK_DETECTED
-#define X19_ERR_SAFETY_TRIP   ROV_ERR_SAFETY_TRIP
-
-typedef rov_node_id_t x19_node_id_t;
-#define X19_NODE_PI_CORE       ROV_NODE_PI_CORE
-#define X19_NODE_PI_SHIELD     ROV_NODE_PI_SHIELD
-#define X19_NODE_CONTROL_BOARD ROV_NODE_CONTROL_BOARD
-#define X19_NODE_POWER_SLAB    ROV_NODE_POWER_SLAB
-#define X19_NODE_USB_HUB       ROV_NODE_USB_HUB
-#define X19_NODE_BROADCAST     ROV_NODE_BROADCAST
-
-typedef rov_thruster_cmd_t x19_thruster_cmd_t;
-typedef rov_solenoid_cmd_t x19_solenoid_cmd_t;
-typedef rov_time_sync_master_t x19_time_sync_master_t;
-typedef rov_time_sync_req_t x19_time_sync_req_t;
-typedef rov_time_sync_resp_t x19_time_sync_resp_t;
-typedef rov_nav_telemetry_t x19_nav_telemetry_t;
-typedef rov_env_telemetry_t x19_env_telemetry_t;
-typedef rov_power_telemetry_t x19_power_telemetry_t;
-typedef rov_usb_hub_telemetry_t x19_usb_hub_telemetry_t;
-typedef rov_boot_cmd_t x19_boot_cmd_t;
-
-#define X19_BOOT_CMD_PING        ROV_BOOT_CMD_PING
-#define X19_BOOT_CMD_ERASE_APP   ROV_BOOT_CMD_ERASE_APP
-#define X19_BOOT_CMD_START_FLASH ROV_BOOT_CMD_START_FLASH
-#define X19_BOOT_CMD_VERIFY_APP  ROV_BOOT_CMD_VERIFY_APP
-#define X19_BOOT_CMD_JUMP_APP    ROV_BOOT_CMD_JUMP_APP
-#define X19_BOOT_ACK             ROV_BOOT_ACK
-#define X19_BOOT_NACK            ROV_BOOT_NACK
-
 #ifdef __cplusplus
 }
 #endif

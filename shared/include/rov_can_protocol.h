@@ -74,40 +74,6 @@ rov_status_t rov_can_pack_power_telemetry(const rov_power_telemetry_t *power, ui
                                           size_t *packed_len);
 rov_status_t rov_can_unpack_power_telemetry(const uint8_t *buffer, size_t len, rov_power_telemetry_t *power);
 
-/* ========================================================================== */
-/* BACKWARD COMPATIBILITY ALIASES (X19 Vehicle Profile)                       */
-/* ========================================================================== */
-#define X19_CAN_ID_EMERGENCY_BREAK   ROV_CAN_ID_EMERGENCY_BREAK
-#define X19_CAN_ID_EFUSE_FAULT_ALERT ROV_CAN_ID_EFUSE_FAULT_ALERT
-#define X19_CAN_ID_TIME_SYNC_MASTER  ROV_CAN_ID_TIME_SYNC_MASTER
-#define X19_CAN_ID_TIME_SYNC_REQ     ROV_CAN_ID_TIME_SYNC_REQ
-#define X19_CAN_ID_TIME_SYNC_RESP    ROV_CAN_ID_TIME_SYNC_RESP
-#define X19_CAN_ID_THRUSTER_CMD      ROV_CAN_ID_THRUSTER_CMD
-#define X19_CAN_ID_SOLENOID_CMD      ROV_CAN_ID_SOLENOID_CMD
-#define X19_CAN_ID_NAV_TELEMETRY     ROV_CAN_ID_NAV_TELEMETRY
-#define X19_CAN_ID_ENV_TELEMETRY     ROV_CAN_ID_ENV_TELEMETRY
-#define X19_CAN_ID_POWER_TELEMETRY   ROV_CAN_ID_POWER_TELEMETRY
-#define X19_CAN_ID_USB_HUB_TELEMETRY ROV_CAN_ID_USB_HUB_TELEMETRY
-#define X19_CAN_ID_BOOTLOADER_CMD    ROV_CAN_ID_BOOTLOADER_CMD
-#define X19_CAN_ID_BOOTLOADER_DATA   ROV_CAN_ID_BOOTLOADER_DATA
-
-#define x19_can_pack_time_sync_master   rov_can_pack_time_sync_master
-#define x19_can_unpack_time_sync_master rov_can_unpack_time_sync_master
-#define x19_can_pack_time_sync_req      rov_can_pack_time_sync_req
-#define x19_can_unpack_time_sync_req    rov_can_unpack_time_sync_req
-#define x19_can_pack_time_sync_resp     rov_can_pack_time_sync_resp
-#define x19_can_unpack_time_sync_resp   rov_can_unpack_time_sync_resp
-#define x19_can_pack_thruster_cmd       rov_can_pack_thruster_cmd
-#define x19_can_unpack_thruster_cmd     rov_can_unpack_thruster_cmd
-#define x19_can_pack_solenoid_cmd       rov_can_pack_solenoid_cmd
-#define x19_can_unpack_solenoid_cmd     rov_can_unpack_solenoid_cmd
-#define x19_can_pack_nav_telemetry      rov_can_pack_nav_telemetry
-#define x19_can_unpack_nav_telemetry    rov_can_unpack_nav_telemetry
-#define x19_can_pack_env_telemetry      rov_can_pack_env_telemetry
-#define x19_can_unpack_env_telemetry    rov_can_unpack_env_telemetry
-#define x19_can_pack_power_telemetry    rov_can_pack_power_telemetry
-#define x19_can_unpack_power_telemetry  rov_can_unpack_power_telemetry
-
 #ifdef __cplusplus
 }
 #endif

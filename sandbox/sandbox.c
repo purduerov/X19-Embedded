@@ -11,7 +11,7 @@
  *   - ESC Power: 12V-24V DC Bench Supply / Battery
  */
 
-#if defined(ROV_UNIT_TEST) || defined(X19_UNIT_TEST)
+#ifdef ROV_UNIT_TEST
 
 #include "bsp.h"
 #include <stdio.h>

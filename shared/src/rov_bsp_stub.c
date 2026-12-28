@@ -1,5 +1,5 @@
 /**
- * @file x19_bsp_stub.c
+ * @file rov_bsp_stub.c
  * @brief Default board support package fallback routines for nodes.
  * @organization Purdue ROV
  */

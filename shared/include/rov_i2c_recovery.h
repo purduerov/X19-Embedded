@@ -22,14 +22,6 @@ typedef void (*rov_delay_us_fn)(uint32_t us);
 rov_status_t rov_i2c_recover_bus(rov_gpio_write_fn scl_write, rov_gpio_read_fn sda_read, rov_gpio_write_fn sda_write,
                                  rov_delay_us_fn delay_us);
 
-/* ========================================================================== */
-/* BACKWARD COMPATIBILITY ALIASES (X19 Vehicle Profile)                       */
-/* ========================================================================== */
-typedef rov_gpio_write_fn x19_gpio_write_fn;
-typedef rov_gpio_read_fn x19_gpio_read_fn;
-typedef rov_delay_us_fn x19_delay_us_fn;
-#define x19_i2c_recover_bus rov_i2c_recover_bus
-
 #ifdef __cplusplus
 }
 #endif

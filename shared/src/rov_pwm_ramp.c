@@ -86,17 +86,3 @@ int16_t rov_throttle_step_ramp(int16_t current, int16_t target, int16_t max_step
     }
     return current;
 }
-
-/* ========================================================================== */
-/* Backward Compatibility Export Symbols                                      */
-/* ========================================================================== */
-#undef x19_pwm_apply_expo
-#undef x19_pwm_step_ramp
-
-float x19_pwm_apply_expo(float raw_norm) {
-    return rov_pwm_apply_expo(raw_norm);
-}
-
-uint16_t x19_pwm_step_ramp(uint16_t current_us, uint16_t target_us, uint16_t max_step_us) {
-    return rov_pwm_step_ramp(current_us, target_us, max_step_us);
-}

@@ -39,27 +39,3 @@ void rov_safety_trigger_emergency_break(rov_safety_state_t *state) {
         return;
     state->emergency_break_active = true;
 }
-
-/* ========================================================================== */
-/* Backward Compatibility Export Symbols                                      */
-/* ========================================================================== */
-#undef x19_safety_init
-#undef x19_safety_feed_heartbeat
-#undef x19_safety_is_heartbeat_lost
-#undef x19_safety_trigger_emergency_break
-
-void x19_safety_init(rov_safety_state_t *state) {
-    rov_safety_init(state);
-}
-
-void x19_safety_feed_heartbeat(rov_safety_state_t *state, uint32_t current_time_ms) {
-    rov_safety_feed_heartbeat(state, current_time_ms);
-}
-
-bool x19_safety_is_heartbeat_lost(const rov_safety_state_t *state, uint32_t current_time_ms) {
-    return rov_safety_is_heartbeat_lost(state, current_time_ms);
-}
-
-void x19_safety_trigger_emergency_break(rov_safety_state_t *state) {
-    rov_safety_trigger_emergency_break(state);
-}

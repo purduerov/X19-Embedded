@@ -48,20 +48,6 @@ void rov_safety_feed_heartbeat(rov_safety_state_t *state, uint32_t current_time_
 bool rov_safety_is_heartbeat_lost(const rov_safety_state_t *state, uint32_t current_time_ms);
 void rov_safety_trigger_emergency_break(rov_safety_state_t *state);
 
-/* ========================================================================== */
-/* BACKWARD COMPATIBILITY ALIASES (X19 Vehicle Profile)                       */
-/* ========================================================================== */
-#define X19_LEAK_PRESSURE_DROP_THRESHOLD_HPA ROV_LEAK_PRESSURE_DROP_THRESHOLD_HPA
-#define X19_LEAK_HUMIDITY_MAX_PCT            ROV_LEAK_HUMIDITY_MAX_PCT
-#define X19_PCB_MAX_SAFE_TEMP_C              ROV_PCB_MAX_SAFE_TEMP_C
-
-typedef rov_safety_state_t x19_safety_state_t;
-
-#define x19_safety_init                    rov_safety_init
-#define x19_safety_feed_heartbeat          rov_safety_feed_heartbeat
-#define x19_safety_is_heartbeat_lost       rov_safety_is_heartbeat_lost
-#define x19_safety_trigger_emergency_break rov_safety_trigger_emergency_break
-
 #ifdef __cplusplus
 }
 #endif
