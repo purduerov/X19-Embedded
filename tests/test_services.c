@@ -72,8 +72,14 @@ static void test_safety_service_tripping(void) {
     assert(!safety_emergency_reset());
     assert(safety_is_tripped());
 
-    /* Once dry, reset clears both software and hardware brake latches */
+    /* The reset write may succeed while the physical cutoff stays asserted. */
     mock_bsp_set_leak_probe(0, false);
+    mock_bsp_set_brake_stuck(true);
+    assert(!safety_emergency_reset());
+    assert(safety_is_tripped());
+    mock_bsp_set_brake_stuck(false);
+
+    /* Once dry and released, reset clears both latches. */
     assert(safety_emergency_reset());
     assert(!safety_is_tripped());
 

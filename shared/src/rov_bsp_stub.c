@@ -9,19 +9,9 @@
 #include <math.h>
 #include <stddef.h>
 
+/* No time_get_ms, time_get_us or delay_ms fallback. Missing clocks must
+ * fail at link time instead of silently disabling timeout and sensor logic. */
 __attribute__((weak)) void bsp_init(void) {}
-
-__attribute__((weak)) uint32_t time_get_ms(void) {
-    return 0;
-}
-
-__attribute__((weak)) uint64_t time_get_us(void) {
-    return (uint64_t)time_get_ms() * 1000ULL;
-}
-
-__attribute__((weak)) void delay_ms(uint32_t ms) {
-    (void)ms;
-}
 
 __attribute__((weak)) bool bsp_i2c_write(uint8_t addr, const uint8_t *data, uint16_t len) {
     (void)addr;

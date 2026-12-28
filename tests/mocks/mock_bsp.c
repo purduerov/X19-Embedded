@@ -32,6 +32,7 @@ static bool g_mock_dshot_init_ok = true;
 static uint16_t g_mock_solenoid_mask = 0;
 static bool g_mock_leak_probes[2] = {false, false};
 static bool g_mock_emergency_brake_tripped = false;
+static bool g_mock_brake_stuck;
 static bool g_auto_advance_delay = true;
 static bool g_mock_brick_enabled[4] = {false, false, false, false};
 static uint32_t g_mock_logic_voltage_mv = 5200;
@@ -61,6 +62,7 @@ void mock_bsp_reset(void) {
     g_mock_leak_probes[0] = false;
     g_mock_leak_probes[1] = false;
     g_mock_emergency_brake_tripped = false;
+    g_mock_brake_stuck = false;
     g_mock_dshot_init_ok = true;
     g_auto_advance_delay = true;
     for (int i = 0; i < 4; i++) {
@@ -303,8 +305,14 @@ bool bsp_is_emergency_brake_tripped(void) {
     return g_mock_emergency_brake_tripped;
 }
 
+void mock_bsp_set_brake_stuck(bool stuck) {
+    g_mock_brake_stuck = stuck;
+}
+
 bool bsp_emergency_brake_reset(void) {
-    g_mock_emergency_brake_tripped = false;
+    if (!g_mock_brake_stuck) {
+        g_mock_emergency_brake_tripped = false;
+    }
     return true;
 }
 

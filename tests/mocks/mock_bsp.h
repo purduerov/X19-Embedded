@@ -86,6 +86,9 @@ void mock_bsp_set_auto_advance_delay(bool enable);
  */
 bool mock_bsp_is_emergency_brake_tripped(void);
 
+/** Simulate a brake that stays asserted after accepting a reset. */
+void mock_bsp_set_brake_stuck(bool stuck);
+
 /**
  * @brief Drop the next count PMBus word reads from a specific slave.
  */

@@ -32,7 +32,12 @@ bool safety_emergency_reset(void) {
     if (leak_probe_is_wet(0) || leak_probe_is_wet(1)) {
         return false;
     }
-    if (bsp_is_emergency_brake_tripped() && !bsp_emergency_brake_reset()) {
+    if (safety_is_tripped() && !bsp_emergency_brake_reset()) {
+        return false;
+    }
+    /* A completed reset write does not prove the physical cutoff released. */
+    if (bsp_is_emergency_brake_tripped() || leak_probe_is_wet(0) || leak_probe_is_wet(1)) {
+        safety_emergency_trip();
         return false;
     }
     g_emergency_tripped = false;

@@ -42,7 +42,8 @@ void safety_emergency_trip(void);
 bool safety_is_tripped(void);
 
 /**
- * @brief Reset the safety emergency trip latch if all interlocks are clear.
+ * @brief Reset the local brake after checking both leak probes and cutoff readback.
+ * This does not clear node-specific faults or re-arm outputs.
  * @return true if cleared, false if fault condition persists.
  */
 bool safety_emergency_reset(void);
