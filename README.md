@@ -196,7 +196,17 @@ Example output:
 ```
 
 #### 6. `rov test` - Native Host SIL Verification
-Compiles and executes the host Software-in-the-Loop test suite via CTest:
+For a quick start, run `python rov.py context` with an optional topic such as
+`G474`, `CAN` or `bsp_dshot_init`. It reads local Git status, lists matching
+source and test locations, and suggests a host check. It works offline and
+doesn't read hardware or change files. A suggested suite is a starting point.
+Run the full host suite before handing off a firmware change.
+
+`python rov.py test --suite bsp --compact` prints the CTest summary on success
+and a bounded diagnostic on failure. Set `ROV_COMPACT=1` for compact test and
+lint output throughout a session. Unset it and omit `--compact` for full logs.
+
+The following commands compile and run host tests through CTest.
 
 ```bash
 # Run the full host SIL suite:

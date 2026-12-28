@@ -38,6 +38,7 @@ Examples:
   rov flash control_board -b g474         Build and flash Node 2
   rov monitor                             Auto-detect COM port and open serial monitor
   rov test                                Run Host SIL CTest test suites
+  rov context bsp_dshot_init              Find relevant source, tests and guides offline
   rov lint                                Check firmware invariants, layers, and formatting
   rov memory status                       Inspect institutional memory and budget health
   rov devices                             List connected ST-Link probes and COM ports
@@ -101,7 +102,7 @@ Examples:
                         help="Run the target_* readiness contracts instead of the host SIL suite")
     test_p.add_argument("--preset", default=None, help="Optional CMakePresets build preset")
     test_p.add_argument("--dry-run", action="store_true", help="Print the resolved commands without running them")
-    test_p.add_argument("--compact", action="store_true", help="Emit concise output (failures only) for agent workflows")
+    test_p.add_argument("--compact", action="store_true", help="Show the CTest summary and bounded failure details (also ROV_COMPACT=1)")
 
     # 7. Generate (STM32CubeMX CLI)
     gen_p = subparsers.add_parser("generate", help="Regenerate peripheral drivers from .ioc files via STM32CubeMX CLI")
@@ -166,6 +167,9 @@ Examples:
     size_p = subparsers.add_parser("size", help="Report ELF Flash/RAM section sizes and top -fstack-usage functions")
     size_p.add_argument("--build-dir", default=None, help="Build directory to scan (default: build)")
     size_p.add_argument("--top", type=int, default=15, help="Number of top stack-heavy functions to display")
+
+    ctx = subparsers.add_parser("context", help="Show local changes, relevant source locations and focused checks")
+    ctx.add_argument("topic", nargs="?", default="", help="Literal symbol, filename or topic to look up offline")
 
     args = parser.parse_args()
 
@@ -274,8 +278,6 @@ Examples:
 
         compact = getattr(args, "compact", False) or os.environ.get("ROV_COMPACT") == "1"
         cmd = ["ctest", "--test-dir", build_dir, "--output-on-failure", "--no-tests=error"]
-        if compact:
-            cmd.append("--quiet")
         if args.regex:
             cmd += ["-R", args.regex]
         if args.target:
@@ -306,8 +308,8 @@ Examples:
         if not args.dry_run and not compact:
             print("\033[1;32m=== Building & Executing Host SIL CTest Test Suites ===\033[0m")
         for c in build_cmds:
-            run_cmd(c, cwd=REPO_ROOT)
-        run_cmd(cmd, cwd=REPO_ROOT)
+            run_cmd(c, cwd=REPO_ROOT, compact=compact)
+        run_cmd(cmd, cwd=REPO_ROOT, compact=compact)
 
     elif args.command == "devices":
         print("\n\033[1;36m=== Connected ST-Link Probes ===\033[0m")
@@ -397,6 +399,10 @@ Examples:
                     if tidy_res.returncode != 0:
                         rc = tidy_res.returncode
         sys.exit(rc)
+
+    elif args.command == "context":
+        from .context import show_context
+        show_context(args.topic)
 
     elif args.command == "memory":
         from .memory import run_memory

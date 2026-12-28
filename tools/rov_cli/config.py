@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
+from collections import deque
 from pathlib import Path
 
 # Python 3.11+ tomllib support
@@ -388,14 +391,49 @@ default_baud = 115200
     print(f"\033[1;32m[SUCCESS] Synced {len(new_boards_found)} new board(s) into rov.toml.\033[0m")
 
 
-def run_cmd(cmd: list[str], cwd: Path = REPO_ROOT) -> None:
+def _run_compact(cmd: list[str], cwd: Path, env: dict[str, str]) -> None:
+    """Keep verbose builds off the terminal and preserve failed CTest assertions."""
+    progress = re.compile(r"^(?:\[\d+/\d+\] |\s*Start +\d+:|\s*\d+/\d+ Test +#\d+:.*\sPassed\s)")
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as log:
+        result = subprocess.run(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
+        log.seek(0)
+        if not result.returncode:
+            if cmd[0] == "ctest":
+                for line in log:
+                    if re.match(r"^\d+% tests passed\b", line) or "***Skipped" in line:
+                        print(line.strip())
+            return
+
+        print(f"{' '.join(cmd)} failed (exit {result.returncode})", file=sys.stderr)
+        tail = deque(maxlen=6)
+        count = 0
+        for line in log:
+            if not line.strip() or progress.match(line):
+                continue
+            count += 1
+            message = line.rstrip()
+            if len(message) > 320:
+                message = message[:150] + " ... " + message[-150:]
+            if count <= 20:
+                print(message, file=sys.stderr)
+            else:
+                tail.append(message)
+        if count > 20 + len(tail):
+            print(f"... {count - 20 - len(tail)} lines omitted, rerun without compact output ...", file=sys.stderr)
+        for message in tail:
+            print(message, file=sys.stderr)
+        sys.exit(result.returncode)
+
+
+def run_cmd(cmd: list[str], cwd: Path = REPO_ROOT, *, compact: bool = False) -> None:
     """Execute a system command in the given directory with colored terminal logs."""
-    display = " ".join(cmd)
-    print(f"\033[1;34m>>> Running:\033[0m {display}")
     env = os.environ.copy()
     msys_bin = Path("C:/msys64/ucrt64/bin")
     if msys_bin.is_dir():
         env["PATH"] = str(msys_bin) + os.pathsep + env.get("PATH", "")
+    if compact:
+        return _run_compact(cmd, cwd, env)
+    print(f"\033[1;34m>>> Running:\033[0m {' '.join(cmd)}")
     result = subprocess.run(cmd, cwd=cwd, env=env)
     if result.returncode != 0:
         sys.exit(f"\033[1;31mCommand failed with exit code {result.returncode}\033[0m")

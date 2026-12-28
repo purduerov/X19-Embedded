@@ -1,6 +1,8 @@
 """Verify firmware selection without running a programmer or touching build caches."""
 
+import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -200,3 +202,55 @@ class TestCTestSelection(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--test-dir") + 1], "build/sil-debug")
         self.assertEqual(cmd[cmd.index("-E") + 1], "^target_bsp_")
         self.assertIn("--no-tests=error", cmd)
+
+    def test_compact_does_not_suppress_failed_assertions(self):
+        for flags, env in [(["--compact"], "0"), ([], "1")]:
+            with self.subTest(flags=flags), patch.dict(os.environ, ROV_COMPACT=env), patch.object(
+                sys, "argv", ["rov", "test", "--suite", "bsp", *flags]
+            ), patch.object(cli, "run_cmd") as run:
+                cli.main()
+                self.assertEqual(len(run.call_args_list), 3)
+                for invocation in run.call_args_list:
+                    self.assertTrue(invocation.kwargs["compact"])
+                cmd = run.call_args.args[0]
+                self.assertIn("--output-on-failure", cmd)
+                self.assertNotIn("--quiet", cmd)
+                self.assertIn("^suite:bsp$", cmd)
+
+
+class CompactOutputTests(unittest.TestCase):
+    def invoke(self, cmd, output, rc):
+        def simulate(argv, **kwargs):
+            kwargs["stdout"].write(output)
+            self.assertEqual(kwargs["stderr"], subprocess.STDOUT)
+            return subprocess.CompletedProcess(argv, rc)
+
+        with patch.object(subprocess, "run", side_effect=simulate), patch.object(
+            sys, "stdout", new_callable=io.StringIO
+        ) as out, patch.object(sys, "stderr", new_callable=io.StringIO) as err:
+            if rc:
+                with self.assertRaises(SystemExit) as stop:
+                    config.run_cmd(cmd, compact=True)
+                self.assertEqual(stop.exception.code, rc)
+            else:
+                config.run_cmd(cmd, compact=True)
+        return out.getvalue() + err.getvalue()
+
+    def test_success_has_only_the_test_summary(self):
+        self.assertEqual(self.invoke(["cmake", "--build", "build-native"], "[1/1] Building\n", 0), "")
+        for summary in ("100% tests passed, 0 tests failed out of 48\n", "100% tests passed out of 10\n"):
+            self.assertEqual(self.invoke(["ctest"], "Start 1: test_a\n" + summary + "Label Time Summary:\n", 0), summary)
+
+    def test_failure_includes_assertions_and_preserves_exit_code(self):
+        progress = "   Start 1: test_a\n1/2 Test #1: test_a ...........   Passed   0.01 sec\n"
+        msg = self.invoke(["ctest"], progress * 50 + "2/2 Test #2: target_bsp_node1 ***Failed\n[FAIL] leak probe\n", 8)
+        self.assertIn("target_bsp_node1", msg)
+        self.assertIn("[FAIL] leak probe", msg)
+        self.assertNotIn("test_a", msg)
+
+    def test_build_errors_and_empty_test_selections_remain_visible(self):
+        log = "[1/2] Building widgets\n" * 100 + "foo.c:17: error: broken\n" + "more output\n" * 300
+        msg = self.invoke(["cmake", "--build", "build-native"], log, 1)
+        self.assertIn("foo.c:17: error: broken", msg)
+        self.assertLess(len(msg.splitlines()), 40)
+        self.assertIn("No tests were found", self.invoke(["ctest"], "No tests were found!!!\n", 8))

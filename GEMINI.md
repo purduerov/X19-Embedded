@@ -14,6 +14,7 @@ The `Embedded/X19-Embedded/` repository contains the C11 firmware, shared protoc
 
 ## Core Developer Commands (`python rov.py ...`)
 
+- `python rov.py context [topic]` shows the local branch, edits, relevant source locations and a focused host check.
 - `python rov.py check`: Verify CMake, Ninja, `arm-none-eabi-gcc`, `STM32_Programmer_CLI`, and git hooks.
 - `python rov.py lint [--format-check] [--json]`: Enforce layer boundaries, firmware invariants, hygiene, and formatting.
 - `python rov.py test [--node N] [--suite S] [-R REGEX] [-k CASE] [--compact]`: Build & run Host SIL CTest suites (`build-native/`).
