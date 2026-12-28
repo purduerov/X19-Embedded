@@ -128,8 +128,10 @@ bool can_is_bus_off(void) {
 }
 
 void can_recover(void) {
-    HAL_FDCAN_Stop(&hfdcan1);
-    (void)can_init(active_rx_mode);
+    /* The hardware sets INIT on bus-off. Request resynchronization without
+     * putting the HAL through its blocking Stop path or changing the filters. */
+    if (hfdcan1.State == HAL_FDCAN_STATE_BUSY && can_is_bus_off())
+        CLEAR_BIT(hfdcan1.Instance->CCCR, FDCAN_CCCR_INIT);
 }
 
 bool can_get_diagnostics(can_diagnostics_t *diag) {

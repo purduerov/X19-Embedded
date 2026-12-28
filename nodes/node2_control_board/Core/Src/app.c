@@ -42,6 +42,7 @@ static uint8_t g_depth_status;
 static uint32_t g_last_nav_time = 0;
 static uint32_t g_last_ramp_time = 0;
 static bool g_can_ready = false;
+static can_recovery_t g_can_recovery;
 static bool g_dshot_ready = false;
 
 static void node2_force_thrusters_stop(void) {
@@ -71,6 +72,7 @@ void node2_app_init(void) {
     rov_safety_init(&g_safety_state);
     rov_timesync_init(&g_timesync);
 
+    g_can_recovery = (can_recovery_t){0};
     g_can_ready = can_init(CAN_RX_CONTROL_BOARD);
     g_dshot_ready = bsp_dshot_init();
     actuator_service_init();
@@ -104,6 +106,8 @@ void node2_app_step(void) {
         return;
     }
 
+    can_service_bus_off(&g_can_recovery, current_time);
+
     if (g_esc_state == ESC_STATE_ARMING && (uint32_t)(current_time - g_esc_arming_start_ms) >= ESC_ARMING_TIME_MS) {
         g_esc_state = ESC_STATE_ACTIVE;
         g_last_ramp_time = current_time;
@@ -118,7 +122,11 @@ void node2_app_step(void) {
         g_last_ramp_time = current_time;
     }
 
-    /* Process all incoming CAN frames */
+    /* A controller fault invalidates motion immediately. Drain any old
+     * command frames while offline but still honor a pending safety alert. */
+    if (g_can_recovery.offline)
+        g_safety_state.heartbeat_initialized = false;
+
     uint32_t rx_id;
     uint8_t rx_data[64];
     uint8_t rx_len;
@@ -127,6 +135,8 @@ void node2_app_step(void) {
         if (rx_len >= 2U && ((rx_id == ROV_CAN_ID_EMERGENCY_BREAK && rx_data[0] == 0xAA && rx_data[1] == 0x55) ||
                              (rx_id == ROV_CAN_ID_EFUSE_FAULT_ALERT && rx_data[0] == 0xEF && rx_data[1] == 0x01))) {
             node2_latch_emergency();
+        } else if (g_can_recovery.offline) {
+            continue;
         } else if (rx_id == ROV_CAN_ID_THRUSTER_CMD) {
             /* Thruster commands are accepted only after ESC arming completes */
             if ((g_esc_state == ESC_STATE_ACTIVE) && (!g_safety_state.emergency_break_active)) {
@@ -244,7 +254,8 @@ void node2_app_step(void) {
 
         uint8_t tx_buf[64];
         size_t packed_len = 0;
-        if (rov_can_pack_nav_telemetry(&nav, tx_buf, sizeof(tx_buf), &packed_len) == ROV_OK) {
+        if (!g_can_recovery.offline &&
+            rov_can_pack_nav_telemetry(&nav, tx_buf, sizeof(tx_buf), &packed_len) == ROV_OK) {
             can_send(ROV_CAN_ID_NAV_TELEMETRY, tx_buf, (uint8_t)packed_len);
         }
 

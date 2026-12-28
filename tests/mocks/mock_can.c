@@ -64,6 +64,8 @@ rov_node_id_t mock_can_get_current_node(void) {
 
 static bool enqueue_node_frame(uint8_t node_idx, const mock_can_frame_t *frame) {
     mock_node_bus_state_t *st = &g_nodes[node_idx];
+    if (st->is_bus_off)
+        return false;
     mock_can_fifo_t *fifo = &st->normal;
     if (st->rx_mode != CAN_RX_ALL_STANDARD) {
         unsigned i = 0;
@@ -156,6 +158,9 @@ uint32_t mock_can_count_tx_by_id(uint32_t target_id) {
 void mock_can_set_bus_off(bool bus_off) {
     uint8_t cur_idx = node_to_index(g_current_node);
     g_nodes[cur_idx].is_bus_off = bus_off;
+    /* A pending stop is still actionable. Old motion commands are not. */
+    if (bus_off)
+        g_nodes[cur_idx].normal.count = 0U;
 }
 
 void mock_can_set_tx_fail(bool fail) {
@@ -227,9 +232,9 @@ bool can_send_emergency(uint32_t id, const uint8_t *data, uint8_t len) {
 bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
     uint8_t cur_idx = node_to_index(g_current_node);
     mock_node_bus_state_t *st = &g_nodes[cur_idx];
-    /* A bus-off controller cannot receive frames until it recovers. */
+    /* Only frames received before the fault can remain in the safety FIFO. */
     mock_can_fifo_t *fifo = st->safety.count ? &st->safety : &st->normal;
-    if (st->is_bus_off || fifo->count == 0) {
+    if (fifo->count == 0) {
         return false;
     }
 

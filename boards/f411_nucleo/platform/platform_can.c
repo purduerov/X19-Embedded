@@ -104,11 +104,6 @@ bool can_is_bus_off(void) {
 }
 
 void can_recover(void) {
-    if (hcan1.Instance != CAN1) {
-        return;
-    }
-    if (can_is_bus_off()) {
-        HAL_CAN_Stop(&hcan1);
-        HAL_CAN_Start(&hcan1);
-    }
+    /* The F446 enables bxCAN AutoBusOff at initialization. No polling
+     * stop/start sequence is required. The F411 has no CAN controller. */
 }

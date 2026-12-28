@@ -516,7 +516,34 @@ static void test_temperature_limits(void) {
     assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 1);
 }
 
+static void test_power_fault_during_bus_off(void) {
+    setup();
+    node3_app_init();
+    advance_to_stagger_enable();
+    mock_bsp_advance_time_ms(50U);
+    power_sequence_step();
+    assert(mock_bsp_is_power_brick_enabled(0U));
+
+    mock_can_set_bus_off(true);
+    mock_bsp_set_pcb_temperature_c(60.0f);
+    mock_bsp_advance_time_ms(50U);
+    node3_app_step();
+    assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+    assert(!mock_bsp_is_power_brick_enabled(0U));
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 0U);
+
+    mock_bsp_set_pcb_temperature_c(25.0f);
+    mock_bsp_advance_time_ms(1000U);
+    node3_app_step();
+    assert(!can_is_bus_off());
+    node3_app_step();
+    node3_app_step();
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 1U);
+    assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+}
+
 int main(void) {
+    test_power_fault_during_bus_off();
     test_received_stop();
     test_temperature_limits();
     test_missing_monitor_or_map();

@@ -81,6 +81,26 @@ bool can_is_bus_off(void);
  */
 void can_recover(void);
 
+/* One state per controller, including when SIL runs three nodes in one process.
+ * Allow automatic hardware recovery first. A restart request is not evidence
+ * that the link is back. Only the next status read can establish that. */
+typedef struct {
+    bool offline;
+    uint32_t last_attempt_ms;
+} can_recovery_t;
+
+static inline void can_service_bus_off(can_recovery_t *state, uint32_t now_ms) {
+    if (!can_is_bus_off()) {
+        state->offline = false;
+    } else if (!state->offline) {
+        state->offline = true;
+        state->last_attempt_ms = now_ms;
+    } else if (now_ms - state->last_attempt_ms >= 1000U) {
+        state->last_attempt_ms = now_ms;
+        can_recover();
+    }
+}
+
 /**
  * @brief Diagnostic information from hardware CAN controller.
  */

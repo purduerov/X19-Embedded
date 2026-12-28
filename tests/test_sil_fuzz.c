@@ -146,12 +146,20 @@ void test_bus_off_fault_injection(void) {
     node2_app_step();
     assert(mock_bsp_get_pwm_us(0) > ROV_PWM_STOP_US);
 
-    /* Isolate Node 2's controller; other nodes remain online. */
+    /* No ordinary command queued before isolation, or sent during it, may
+     * restart the motors when the bus comes back. */
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, tx_buf, (uint8_t)tx_len));
     mock_can_set_bus_off(true);
+    mock_can_set_current_node(ROV_NODE_PI_CORE);
+    assert(can_send(ROV_CAN_ID_THRUSTER_CMD, tx_buf, (uint8_t)tx_len));
+    mock_can_set_current_node(ROV_NODE_CONTROL_BOARD);
     assert(can_is_bus_off());
     uint32_t tx_count_at_fault = mock_can_get_tx_count();
 
-    /* Lost receive traffic must expire the heartbeat and ramp every thruster to neutral. */
+    /* A known link fault forces neutral without waiting for the heartbeat deadline. */
+    node2_app_step();
+    assert(mock_bsp_get_pwm_us(0) == ROV_PWM_STOP_US);
+    assert(!mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, tx_buf, (uint8_t)tx_len));
     for (int cycle = 0; cycle < 40; cycle++) {
         mock_bsp_advance_time_ms(10);
         node2_app_step();
@@ -161,8 +169,11 @@ void test_bus_off_fault_injection(void) {
         assert(mock_bsp_get_pwm_us((uint8_t)ch) == ROV_PWM_STOP_US);
     }
 
-    /* Recovery restores the link and allows a fresh command to move the outputs. */
+    /* Restore the physical link before the firmware retry and wait for a fresh command. */
     mock_can_set_bus_off(false);
+    mock_bsp_advance_time_ms(10U);
+    node2_app_step();
+    assert(mock_bsp_get_pwm_us(0) == ROV_PWM_STOP_US);
     assert(!can_is_bus_off());
     mock_can_set_current_node(ROV_NODE_PI_CORE);
     assert(can_send(ROV_CAN_ID_THRUSTER_CMD, tx_buf, (uint8_t)tx_len));
@@ -170,6 +181,37 @@ void test_bus_off_fault_injection(void) {
     mock_can_set_current_node(ROV_NODE_CONTROL_BOARD);
     node2_app_step();
     assert(mock_bsp_get_pwm_us(0) > ROV_PWM_STOP_US);
+    /* A controller requiring software restart must also recover, including
+     * across tick wrap. Only a fresh command may leave neutral. */
+    mock_bsp_set_time_ms(UINT32_MAX - 500U);
+    mock_can_set_bus_off(true);
+    node2_app_step();
+    mock_bsp_advance_time_ms(999U);
+    node2_app_step();
+    assert(can_is_bus_off());
+    mock_bsp_advance_time_ms(1U);
+    node2_app_step();
+    assert(!can_is_bus_off());
+    assert(mock_bsp_get_pwm_us(0) == ROV_PWM_STOP_US);
+    mock_bsp_advance_time_ms(10U);
+    node2_app_step();
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, tx_buf, (uint8_t)tx_len));
+    mock_bsp_advance_time_ms(10U);
+    node2_app_step();
+    assert(mock_bsp_get_pwm_us(0) > ROV_PWM_STOP_US);
+
+    /* Stops received just before disconnection survive even a quick recovery. */
+    const uint8_t stop[] = {0xAA, 0x55};
+    assert(mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, stop, sizeof(stop)));
+    mock_can_set_bus_off(true);
+    node2_app_step();
+    assert(mock_bsp_is_emergency_brake_tripped());
+    mock_can_set_bus_off(false);
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, tx_buf, (uint8_t)tx_len));
+    mock_bsp_advance_time_ms(10U);
+    node2_app_step();
+    assert(mock_bsp_get_pwm_us(0) == ROV_PWM_STOP_US);
+    assert(mock_bsp_is_emergency_brake_tripped());
     printf("[PASS] test_bus_off_fault_injection (neutral failsafe and recovery)\n");
 }
 

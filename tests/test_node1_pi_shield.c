@@ -535,7 +535,31 @@ void test_node1_rail_zero_on_fault(void) {
     printf("[PASS] test_node1_rail_zero_on_fault\n");
 }
 
+static void test_leak_during_bus_off(void) {
+    setup();
+    node1_app_init();
+    mock_can_set_bus_off(true);
+    mock_bsp_set_leak_probe(0, true);
+    node1_leak_irq_handler();
+    node1_app_step();
+    assert(mock_bsp_is_emergency_brake_tripped());
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_EMERGENCY_BREAK) == 0U);
+
+    mock_bsp_set_leak_probe(0, false);
+    mock_bsp_advance_time_ms(1000U);
+    node1_app_step();
+    assert(!can_is_bus_off());
+    node1_app_step();
+    node1_app_step();
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_EMERGENCY_BREAK) == 1U);
+    uint8_t data[64], len;
+    assert(mock_can_find_latest_tx(ROV_CAN_ID_EMERGENCY_BREAK, data, &len));
+    assert(len == 8U && data[2] == 0x02U);
+    assert(mock_bsp_is_emergency_brake_tripped());
+}
+
 int main(void) {
+    test_leak_during_bus_off();
     printf("Running Node 1 (Pi Shield) SIL Unit Tests...\n");
 
     test_node1_nominal_telemetry();

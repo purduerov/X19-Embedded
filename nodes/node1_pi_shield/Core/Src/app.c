@@ -28,6 +28,7 @@ static uint32_t g_last_telemetry_time = 0;
 static float g_baseline_pressure_hpa = 0.0f;
 static bool g_bme280_valid = false;
 static bool g_can_ready = false;
+static can_recovery_t g_can_recovery;
 
 /*
  * Once an emergency has been transmitted, latch the state so that the
@@ -100,7 +101,8 @@ static void node1_trigger_emergency(uint8_t leak_bits) {
     g_pending_leak_bits |= leak_bits;
     uint8_t alert_payload[8] = {0xAA, 0x55, g_pending_leak_bits};
     /* Keep the cause after a transient TX failure, even if the probe dries. */
-    g_emergency_latched = can_send_emergency(ROV_CAN_ID_EMERGENCY_BREAK, alert_payload, sizeof(alert_payload));
+    g_emergency_latched =
+        !g_can_recovery.offline && can_send_emergency(ROV_CAN_ID_EMERGENCY_BREAK, alert_payload, sizeof(alert_payload));
 }
 
 /**
@@ -173,6 +175,7 @@ void node1_app_init(void) {
 #endif
 
     g_emergency_latched = false;
+    g_can_recovery = (can_recovery_t){0};
     g_can_ready = can_init(CAN_RX_ALL_STANDARD);
     if (!g_can_ready) {
         /* A node without a verified CAN transport must not report healthy. */
@@ -203,6 +206,8 @@ void node1_app_step(void) {
         safety_emergency_trip();
         return;
     }
+
+    can_service_bus_off(&g_can_recovery, current_time);
 
     uint8_t irq_bits = atomic_exchange(&g_irq_leak_bits, 0U);
     if (!g_emergency_latched && (irq_bits || g_pending_leak_bits)) {
@@ -289,7 +294,8 @@ void node1_app_step(void) {
         uint8_t tx_buf[64];
         size_t packed_len = 0;
 
-        if (rov_can_pack_env_telemetry(&g_env_telemetry, tx_buf, sizeof(tx_buf), &packed_len) == ROV_OK) {
+        if (!g_can_recovery.offline &&
+            rov_can_pack_env_telemetry(&g_env_telemetry, tx_buf, sizeof(tx_buf), &packed_len) == ROV_OK) {
 
             can_send(ROV_CAN_ID_ENV_TELEMETRY, tx_buf, (uint8_t)packed_len);
         }

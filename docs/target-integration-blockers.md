@@ -49,6 +49,14 @@ still use `CAN_RX_ALL_STANDARD`. On a bench, verify rejection of extended and
 unrelated standard frames under load and check 100 Hz navigation output
 with synchronized timestamps. SIL tests the identifier table and queues.
 
+On observed bus-off, Node 2 immediately clears motion and requires a
+fresh valid thrust command. The controller gets one second for automatic
+recovery before firmware requests resynchronization, at most once per
+second. The F446 uses bxCAN automatic recovery. Local leak and power
+protection continue while offline, and the applications retry pending
+alerts on reconnect. A queued emergency remains latched. Verify bus-off,
+actual frame delivery and recovery timing on hardware.
+
 The G474 and F4 bench targets lack a DShot transmitter. The normal Node 2
 application stays disarmed if DShot initialization fails. The C542 CubeMX2
 build links DShot and HAL2 I2C1. The depth sensor uses PB10 for SCL and PA12

@@ -25,6 +25,7 @@ static pmbus_brick_dev_t g_pmbus_bricks[ROV_NUM_12V_BRICKS];
 static bool g_bricks_ready;
 static uint32_t g_last_power_time = 0;
 static bool g_can_ready = false;
+static can_recovery_t g_can_recovery;
 static bool g_fault_alert_latched = false;
 
 static bool node3_u16_value_valid(float value) {
@@ -49,7 +50,8 @@ static void node3_report_fault(void) {
     if (!g_fault_alert_latched) {
         safety_emergency_trip();
         const uint8_t alert[8] = {0xEF, 0x01, 0x01};
-        g_fault_alert_latched = can_send_emergency(ROV_CAN_ID_EFUSE_FAULT_ALERT, alert, sizeof(alert));
+        g_fault_alert_latched =
+            !g_can_recovery.offline && can_send_emergency(ROV_CAN_ID_EFUSE_FAULT_ALERT, alert, sizeof(alert));
     }
 }
 
@@ -80,6 +82,7 @@ void node3_app_init(void) {
      */
     power_sequence_init();
 
+    g_can_recovery = (can_recovery_t){0};
     g_can_ready = can_init(CAN_RX_SAFETY_ONLY);
 
     g_bricks_ready = init_converters();
@@ -100,6 +103,8 @@ void node3_app_step(void) {
         safety_emergency_trip();
         return;
     }
+
+    can_service_bus_off(&g_can_recovery, current_time);
 
     /* Check for a stop before the sequencer can enable another converter. */
     uint32_t id;
@@ -239,7 +244,8 @@ void node3_app_step(void) {
         /* Stream 0x300 Power Telemetry over CAN FD */
         uint8_t tx_buf[64];
         size_t packed_len = 0;
-        if (rov_can_pack_power_telemetry(&sample, tx_buf, sizeof(tx_buf), &packed_len) == ROV_OK) {
+        if (!g_can_recovery.offline &&
+            rov_can_pack_power_telemetry(&sample, tx_buf, sizeof(tx_buf), &packed_len) == ROV_OK) {
             can_send(ROV_CAN_ID_POWER_TELEMETRY, tx_buf, (uint8_t)packed_len);
         }
 
