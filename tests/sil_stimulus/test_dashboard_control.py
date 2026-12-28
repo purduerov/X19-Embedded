@@ -27,32 +27,23 @@ import unittest
 from unittest.mock import Mock, patch
 from pathlib import Path
 
-try:
-    from .sil_test_support import (
-        CAN_ID_SIL_OUTPUT_STATUS,
-        REPO_ROOT,
-        SIL_PACKET_SIZE,
-        ServerBackedTestCase,
-        SilServerProcess,
-        describe_exit,
-        free_tcp_port,
-        recv_frames,
-        require_server_executable,
-        unpack_sil_output_status,
-    )
-except ImportError:  # pragma: no cover - direct execution fallback
-    from sil_test_support import (  # type: ignore[no-redef]
-        CAN_ID_SIL_OUTPUT_STATUS,
-        REPO_ROOT,
-        SIL_PACKET_SIZE,
-        ServerBackedTestCase,
-        SilServerProcess,
-        describe_exit,
-        free_tcp_port,
-        recv_frames,
-        require_server_executable,
-        unpack_sil_output_status,
-    )
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tests.sil_stimulus.sil_test_support import (
+    ServerBackedTestCase,
+    SilServerProcess,
+    describe_exit,
+    free_tcp_port,
+    require_server_executable,
+)
+from tools.rov_can.protocol import (
+    CAN_ID_SIL_OUTPUT_STATUS,
+    SIL_PACKET_SIZE,
+    unpack_sil_output_status,
+)
+from tools.rov_can.sil import recv_frames
 
 # tests/sil_stimulus/test_dashboard_control.py -> tests/sil_stimulus -> tests
 DASHBOARD_DIR = REPO_ROOT / "tests" / "sil_dashboard"
@@ -323,10 +314,10 @@ class TestSolenoidInterlock(unittest.TestCase):
     """
 
     def test_the_tool_and_the_client_share_one_interlock_rule(self):
-        from tools import can_stimulus  # noqa: PLC0415 - only needed by this test
+        from tools.rov_can import protocol  # noqa: PLC0415 - only needed by this test
 
         self.assertIs(
-            can_stimulus.conflicting_solenoid_valve,
+            protocol.conflicting_solenoid_valve,
             sil_dashboard_client.conflicting_solenoid_valve,
             "one firmware rule, one implementation: a second copy would drift and "
             "the drift would be invisible",

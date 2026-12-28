@@ -4,21 +4,9 @@ VehicleStimulusTester implementation for can_stimulus.
 
 from __future__ import annotations
 
-import contextlib
 import math
-import sys
 import time
-from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
-
-TOOLS_DIR = Path(__file__).resolve().parent.parent
-REPO_ROOT = TOOLS_DIR.parent
-SIL_BRIDGE_DIR = REPO_ROOT / "tests" / "sil_companion_bridge"
-SIL_STIMULUS_DIR = REPO_ROOT / "tests" / "sil_stimulus"
-SIL_DASHBOARD_DIR = REPO_ROOT / "tests" / "sil_dashboard"
-for _path in (SIL_STIMULUS_DIR, SIL_BRIDGE_DIR, SIL_DASHBOARD_DIR):
-    if str(_path) not in sys.path:
-        sys.path.insert(0, str(_path))
 
 from tools.rov_can.protocol import (
     CAN_ID_EMERGENCY_BREAK,
@@ -33,19 +21,18 @@ from tools.rov_can.protocol import (
     PowerTelemetry,
     SolenoidCommand,
     ThrusterCommand,
-    unpack_sil_can_frame,
+    SOLENOID_MASK_MAX,
+    conflicting_solenoid_valve,
 )
-from sil_dashboard_client import conflicting_solenoid_valve
+from tools.rov_params import HEARTBEAT_TIMEOUT_S
 
 from .constants import (
     COMMAND_PERIOD_S,
-    DEFAULT_RECV_TIMEOUT_S,
     EMERGENCY_FRAME,
     EMERGENCY_TIMEOUT_S,
     ESC_ARMING_SIM_MS,
     ESTOP_LATCH_WINDOW_S,
     FIRST_OUTPUT_TIMEOUT_S,
-    HEARTBEAT_TIMEOUT_S,
     MIN_ARMING_SAMPLES,
     MIN_TELEMETRY_HZ,
     NEUTRAL_PWMS,
@@ -54,8 +41,6 @@ from .constants import (
     NUM_THRUSTERS,
     POST_ESTOP_PROBE_PWM_US,
     POWER_TELEMETRY_SIM_PERIOD_MS,
-    PWM_MAX_US,
-    PWM_MIN_US,
     PWM_SLEW_RATE_US_PER_MS,
     RAMP_TIMEOUT_S,
     READ_POLL_S,
@@ -65,7 +50,6 @@ from .constants import (
     SMOKE_ALL_PWM_US,
     SMOKE_SINGLE_PWM_US,
     SMOKE_SOLENOID_MASK,
-    SOLENOID_MASK_MAX,
     SOLENOID_OBSERVE_TIMEOUT_S,
     UNAUTHORIZED_FRAME,
     UNAUTHORIZED_FRAME_WINDOW_S,
@@ -78,7 +62,7 @@ from .protocol import (
     validate_can_id,
     validate_payload,
 )
-from .backends import PythonCanBackend, UartBackend, _BaseBackend
+from .backends import _BaseBackend
 
 
 class VehicleStimulusTester:
@@ -121,7 +105,7 @@ class VehicleStimulusTester:
             name,
             False,
             f"refused before sending any frame: the {describe_can_id(CAN_ID_SIL_OUTPUT_STATUS)} "
-            "output-status readback is a SIL-only mock-BSP channel (sil_protocol.py:22) and this "
+            "output-status readback is a SIL-only mock-BSP channel (CAN_ID_SIL_OUTPUT_STATUS) and this "
             "transport cannot supply it, so no actuation sent over "
             f"{self.backend.describe_destination(0)} could be verified. A thruster or valve "
             "command that moves something and cannot be read back is a blind actuation, so this "

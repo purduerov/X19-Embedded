@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from typing import List, NamedTuple, Sequence, Tuple
 
-from tools.rov_can.protocol import unpack_sil_output_status
-
-from .constants import SOLENOID_VALVES
+from tools.rov_can.protocol import SOLENOID_VALVES, unpack_sil_output_status
 
 
 class OutputStatus(NamedTuple):

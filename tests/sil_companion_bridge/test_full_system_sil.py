@@ -63,27 +63,8 @@ BRIDGE_DIR = os.path.dirname(__file__)
 if BRIDGE_DIR not in sys.path:
     sys.path.insert(0, BRIDGE_DIR)
 from pi_core_sil_bridge import PiCoreSilBridge
+from tools.rov_can.sil import server_executable
 
-def find_server_binary() -> str:
-    base = os.path.dirname(__file__)
-    configured_binary = os.environ.get("X19_SIL_SERVER")
-    if configured_binary:
-        if not os.path.isfile(configured_binary):
-            raise FileNotFoundError(f"X19_SIL_SERVER does not exist: {configured_binary}")
-        return os.path.abspath(configured_binary)
-    candidates = [
-        os.path.abspath(os.path.join(base, "../../build-native/tests/sil_bridge_server")),
-        os.path.abspath(os.path.join(base, "../../build-native/tests/sil_bridge_server.exe")),
-        os.path.abspath(os.path.join(base, "../../build/tests/sil_bridge_server.exe")),
-        os.path.abspath(os.path.join(base, "../../build/tests/sil_bridge_server")),
-        os.path.abspath(os.path.join(base, "../../tests/build/tests/sil_bridge_server.exe")),
-        os.path.abspath(os.path.join(base, "../../tests/build/tests/sil_bridge_server")),
-    ]
-    for c in candidates:
-        if os.path.isfile(c) and os.access(c, os.X_OK | os.R_OK):
-            return c
-    # Fallback to default
-    return candidates[0]
 
 class TestTelemetryBridge(unittest.TestCase):
     def setUp(self):
@@ -169,7 +150,9 @@ class TestFullSystemSil(unittest.TestCase):
         self.topside_telemetry_sub = None
         self.addCleanup(self._cleanup)
 
-        server_exe = find_server_binary()
+        server_exe = server_executable()
+        if server_exe is None:
+            self.fail("Build sil_bridge_server or point X19_SIL_SERVER at the binary")
         self.sil_port = self._free_tcp_port()
         telemetry_port = self._free_tcp_port()
         joystick_port = self._free_tcp_port()

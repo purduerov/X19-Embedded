@@ -205,19 +205,21 @@ python tools/can_stimulus.py --mode sil --node2-arm
 | `--raw-send ID:HEX` | the write reached the transport; asserts nothing about the vehicle |
 | `--sniff S` | decodes every non-`0x7FE` frame for `S` seconds |
 
-### Node 2 Legacy Flags
+### Migrating Node 2 commands
 
-[`tools/node2_stimulus.py`](../tools/node2_stimulus.py) is a **compatibility wrapper**, not a second implementation. It translates the legacy Node 2 flag names and then delegates every check, every verdict, and the exit status to `can_stimulus.py`. New work belongs in the canonical tool.
+Use `python tools/can_stimulus.py --mode sil --node2-depth 2`. The old
+`node2_stimulus.py` wrapper has been removed. Migrate scripts before use.
 
-```powershell
-# --test-depth 2 is translated to --node2-depth 2, then delegated
-python tools/node2_stimulus.py --mode sil --test-depth 2
+| Retired flag | Current flag |
+|---|---|
+| `--test-thruster`, `--test-all` | `--node2-thruster`, `--node2-all` |
+| `--test-arm`, `--test-depth` | `--node2-arm`, `--node2-depth` |
+| `--test-solenoid`, `--test-emergency` | `--node2-solenoid`, `--emergency-break` |
+| `--serial-port` | `--uart-port` |
 
-# The wrapper's help prints the whole legacy-to-canonical table
-python tools/node2_stimulus.py --help
-```
-
-A legacy invocation also prints a one-line `[COMPAT]` notice on stderr naming the canonical flag and whether it actuates. Three legacy flags (`--bitrate`, `--data-bitrate`, `--channel`) have no canonical counterpart and are refused with exit 2 rather than silently dropped.
+Configure CAN bitrates on the interface and use `--interface` to select it.
+The emergency check commands thrust before it tests the latch. Run it only
+on an isolated simulation you control.
 
 ### Unified `rov can` Tooling with SIL Bridge
 
@@ -337,13 +339,13 @@ The [dashboard worker](../tests/sil_dashboard/sil_dashboard_client.py) resends t
 
 ### 7.2 Exit status of the stimulus tools
 
-`tools/can_stimulus.py`, and therefore `tools/node2_stimulus.py`, exits:
+`tools/can_stimulus.py` uses these exit codes.
 
 | Status | Meaning |
 | --- | --- |
 | `0` | every selected check **observed** what it required |
 | `1` | at least one check failed, or the engine could not be reached |
-| `2` | usage error: no action selected, an unusable value, a refused legacy flag, or a refusal to actuate an engine this run did not start (see 3) |
+| `2` | usage error: no action selected, an unusable value, an unknown flag, or a refusal to actuate an engine this run did not start (see 3) |
 
 A nonzero exit means a required SIL observation was **missing, malformed, stale, or incorrect**. It never means a crash was swallowed: each check turns its own observation failures into a failed result, a guard converts anything that still escapes into a failed result, and the CLI turns a failure to reach the transport into a nonzero status. The tool cannot report success while a check did not actually run. Every result is also streamed as it completes, so a run killed part way through still leaves per-check evidence in its output.
 
@@ -351,7 +353,7 @@ A nonzero exit means a required SIL observation was **missing, malformed, stale,
 
 ### 7.3 The emergency check actuates
 
-**`--emergency-break` drives all eight thrusters to 1800 us and ramps them back** before it sends the authorized `AA 55 01` frame, because a latch claim is only worth something if the board was demonstrably accepting thrust beforehand. It then latches the brake for the life of that engine. Measured cost on a developer machine: about 1.5 s against an engine that is already armed, and about 7 s when the tool has to launch an engine of its own and wait out the 3000 ms arming window first. The legacy `--test-emergency` does the same thing. Know this before running either.
+**`--emergency-break` drives all eight thrusters to 1800 us and ramps them back** before it sends the authorized `AA 55 01` frame, because a latch claim is only worth something if the board was demonstrably accepting thrust beforehand. It then latches the brake for the life of that engine. Measured cost on a developer machine: about 1.5 s against an engine that is already armed, and about 7 s when the tool has to launch an engine of its own and wait out the 3000 ms arming window first.
 
 ### 7.4 The arming check needs a fresh engine
 
@@ -401,7 +403,7 @@ python tests/sil_companion_bridge/test_full_system_sil.py
 
 # Syntax gate for everything the suites import or shell out to. PowerShell does
 # not expand a glob for a native command, so expand it explicitly.
-python -m py_compile (Get-ChildItem tests/sil_dashboard/*.py, tests/sil_companion_bridge/*.py).FullName tools/can_stimulus.py tools/node2_stimulus.py
+python -m py_compile (Get-ChildItem tests/sil_dashboard/*.py, tests/sil_companion_bridge/*.py, tools/can_stimulus_pkg/*.py, tools/rov_can/*.py).FullName tools/can_stimulus.py
 
 Remove-Item Env:X19_SIL_SERVER
 ```
@@ -409,7 +411,7 @@ Remove-Item Env:X19_SIL_SERVER
 The same gate under bash, which is what CI runs, can use the glob directly:
 
 ```bash
-python -m py_compile tests/sil_dashboard/*.py tests/sil_companion_bridge/*.py tools/can_stimulus.py tools/node2_stimulus.py
+python -m py_compile tests/sil_dashboard/*.py tests/sil_companion_bridge/*.py tools/can_stimulus.py tools/can_stimulus_pkg/*.py tools/rov_can/*.py
 ```
 
 Install the packages used by the Python CI checks before discovery.

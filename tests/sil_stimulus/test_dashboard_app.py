@@ -46,45 +46,33 @@ import time
 import unittest
 from typing import List, Tuple
 
-try:
-    from .sil_test_support import (
-        CAN_ID_EMERGENCY_BREAK,
-        CAN_ID_THRUSTER_CMD,
-        REPO_ROOT,
-        SIL_PACKET_SIZE,
-        ServerBackedTestCase,
-        SilServerProcess,
-        ThrusterCommand,
-        pack_sil_can_frame,
-        require_server_executable,
-    )
-except ImportError:  # pragma: no cover - direct execution fallback
-    from sil_test_support import (  # type: ignore[no-redef]
-        CAN_ID_EMERGENCY_BREAK,
-        CAN_ID_THRUSTER_CMD,
-        REPO_ROOT,
-        SIL_PACKET_SIZE,
-        ServerBackedTestCase,
-        SilServerProcess,
-        ThrusterCommand,
-        pack_sil_can_frame,
-        require_server_executable,
-    )
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tests.sil_stimulus.sil_test_support import (
+    ServerBackedTestCase,
+    SilServerProcess,
+    require_server_executable,
+)
+from tools.rov_can.protocol import (
+    CAN_ID_EMERGENCY_BREAK,
+    CAN_ID_ENV_TELEMETRY,
+    CAN_ID_THRUSTER_CMD,
+    SIL_MAGIC_HEADER_LEGACY,
+    EnvTelemetry,
+    read_sil_frames,
+    SIL_PACKET_SIZE,
+    ThrusterCommand,
+    pack_sil_can_frame,
+)
 
 # tests/sil_stimulus/test_dashboard_app.py -> tests/sil_stimulus -> tests
 DASHBOARD_DIR = REPO_ROOT / "tests" / "sil_dashboard"
 if str(DASHBOARD_DIR) not in sys.path:
     sys.path.insert(0, str(DASHBOARD_DIR))
-
-# sil_test_support puts tests/sil_companion_bridge on sys.path, so sil_protocol
-# resolves by name once the import above has run.  These are read from the
-# protocol module rather than off sil_dashboard_client on purpose: the point of
-# the legacy-magic test is that the reader honours the protocol's accepted set,
-# so sourcing them from the reader would make the assertion circular.
-import sil_protocol  # noqa: E402  (path setup must precede it)
-
-CAN_ID_ENV_TELEMETRY = sil_protocol.CAN_ID_ENV_TELEMETRY
-SIL_MAGIC_HEADER_LEGACY = sil_protocol.SIL_MAGIC_HEADER_LEGACY
 
 from sil_dashboard_client import (  # noqa: E402  (path setup must precede it)
     CONTROL_PERIOD_S,
@@ -358,7 +346,7 @@ class _WireRecorder:
             if not chunk:
                 return
             with self._lock:
-                self._frames.extend(sil_protocol.read_sil_frames(self._buffer, chunk))
+                self._frames.extend(read_sil_frames(self._buffer, chunk))
 
     def frames(self) -> List[Tuple[int, bytes]]:
         with self._lock:
@@ -2819,7 +2807,7 @@ class TestDashboardUiThroughStreamlit(unittest.TestCase):
         self.client.engage(ControlState.ARMED)
 
         def render(pressure, flags=0, age=0):
-            self.client.env_data = sil_protocol.EnvTelemetry(pressure, 40.0, 0.0, flags, 5200, 300)
+            self.client.env_data = EnvTelemetry(pressure, 40.0, 0.0, flags, 5200, 300)
             self.client.last_rx_monotonic[CAN_ID_ENV_TELEMETRY] = time.monotonic() - age
             self._run()
             return " ".join(e.value for e in self.at.success)

@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 from tools.rov_params import (
+    ROV_NUM_SOLENOIDS,
+    ROV_NUM_SOLENOID_CHANNELS,
     ROV_NUM_THRUSTERS,
     ROV_PWM_STOP_US,
     ROV_THROTTLE_MAX,
@@ -135,19 +137,38 @@ class ThrusterCommand:
         throttles = list(_STRUCT_8h.unpack(data[:16]))
         return cls(throttle=throttles)
 
+SOLENOID_VALVES = ROV_NUM_SOLENOIDS
+SOLENOID_MASK_BITS = ROV_NUM_SOLENOID_CHANNELS
+SOLENOID_MASK_MAX = (1 << SOLENOID_MASK_BITS) - 1
+
+
+def conflicting_solenoid_valve(mask: int) -> Optional[int]:
+    """
+    Return the first valve whose two opposing coils are both energised, else None.
+
+    Node 2 clears all solenoid outputs if it receives a conflicting mask.
+    The dashboard and stimulus tool use this check to refuse it before sending.
+    """
+    for valve in range(SOLENOID_VALVES):
+        pair_mask = 0x3 << (2 * valve)
+        if (mask & pair_mask) == pair_mask:
+            return valve
+    return None
+
+
 @dataclass
 class SolenoidCommand:
     solenoid_mask: int  # 10 bits
 
     def pack(self) -> bytes:
-        return _STRUCT_H.pack(self.solenoid_mask & 0x03FF)
+        return _STRUCT_H.pack(self.solenoid_mask & SOLENOID_MASK_MAX)
 
     @classmethod
     def unpack(cls, data: bytes) -> "SolenoidCommand":
         if len(data) < 2:
             raise ValueError(f"SolenoidCommand requires at least 2 bytes, got {len(data)}")
         (mask,) = _STRUCT_H.unpack(data[:2])
-        return cls(solenoid_mask=mask & 0x03FF)
+        return cls(solenoid_mask=mask & SOLENOID_MASK_MAX)
 
 @dataclass
 class NavTelemetry:

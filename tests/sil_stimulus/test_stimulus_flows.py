@@ -42,7 +42,41 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tools import can_stimulus  # noqa: E402  (path setup must precede the import)
-from tools.can_stimulus import (  # noqa: E402
+from tools.can_stimulus import main
+from tools.can_stimulus_pkg.backends import (
+    ForeignEngineError,
+    PythonCanBackend,
+    SilSocketBackend,
+    UartBackend,
+    _optional_module_available,
+)
+from tools.can_stimulus_pkg.cli import build_parser, run_selected_action
+from tools.can_stimulus_pkg.constants import (
+    COMMAND_PERIOD_S,
+    EMERGENCY_FRAME,
+    EMERGENCY_SIGNATURE,
+    ESC_ARMING_SIM_MS,
+    MIN_ARMING_SAMPLES,
+    NEUTRAL_PWMS,
+    NEUTRAL_US,
+    POST_ESTOP_PROBE_PWM_US,
+    POWER_TELEMETRY_SIM_PERIOD_MS,
+    PWM_MAX_US,
+    PWM_MIN_US,
+    READ_POLL_S,
+    SMOKE_SOLENOID_MASK,
+    UNAUTHORIZED_FRAME,
+)
+from tools.can_stimulus_pkg.models import (
+    CheckResult,
+    OutputStatus,
+    StimulusReport,
+    energised_coils,
+    format_result,
+)
+from tools.can_stimulus_pkg.protocol import int_literal
+from tools.can_stimulus_pkg.tester import VehicleStimulusTester
+from tools.rov_can.protocol import (
     CAN_ID_EFUSE_FAULT_ALERT,
     CAN_ID_EMERGENCY_BREAK,
     CAN_ID_ENV_TELEMETRY,
@@ -51,48 +85,27 @@ from tools.can_stimulus import (  # noqa: E402
     CAN_ID_SIL_OUTPUT_STATUS,
     CAN_ID_SOLENOID_CMD,
     CAN_ID_THRUSTER_CMD,
-    ESC_ARMING_SIM_MS,
-    NEUTRAL_PWMS,
-    NEUTRAL_US,
-    PWM_MAX_US,
-    PWM_MIN_US,
-    SIL_PACKET_SIZE,
-    CheckResult,
-    OutputStatus,
-    SilSocketBackend,
-    StimulusReport,
-    VehicleStimulusTester,
-    main,
-    pack_sil_can_frame,
-    run_selected_action,
-)
-from sil_protocol import (  # noqa: E402  (via can_stimulus's sys.path setup)
-    SIL_OUTPUT_STATUS_STRUCT,
-    read_sil_frames,
     EnvTelemetry,
     PowerTelemetry,
+    SIL_OUTPUT_STATUS_STRUCT,
+    SIL_PACKET_SIZE,
     ThrusterCommand,
+    conflicting_solenoid_valve,
+    pack_sil_can_frame,
+    read_sil_frames,
 )
+from tools.rov_params import HEARTBEAT_TIMEOUT_S
 
-try:
-    from .sil_test_support import (
-        ServerBackedTestCase,
-        SilServerProcess,
-        free_tcp_port,
-        require_server_executable,
-    )
-except ImportError:  # pragma: no cover - direct execution fallback
-    from sil_test_support import (  # type: ignore[no-redef]
-        ServerBackedTestCase,
-        SilServerProcess,
-        free_tcp_port,
-        require_server_executable,
-    )
-
+from tests.sil_stimulus.sil_test_support import (
+    ServerBackedTestCase,
+    SilServerProcess,
+    free_tcp_port,
+    require_server_executable,
+)
 
 # The pulse the post-ESTOP probe uses; mirrored so a scripted board can reproduce
 # the channels coming back off neutral.
-POST_ESTOP_PULSE_US = can_stimulus.POST_ESTOP_PROBE_PWM_US
+POST_ESTOP_PULSE_US = POST_ESTOP_PROBE_PWM_US
 
 
 def status(pwms=None, brake_active=False, solenoids=0, sim_time_ms=0):
@@ -108,14 +121,14 @@ def status(pwms=None, brake_active=False, solenoids=0, sim_time_ms=0):
 # Telemetry payload builders for the injected stream.
 #
 # These are test *fixtures*, not a second definition of the wire: the checks
-# decode with the public sil_protocol unpackers, so if either side changes the
+# decode with the public protocol unpackers, so if either side changes the
 # fixture and the check stop agreeing and the failure-path tests fail loudly.
-# Each format is the one sil_protocol uses (its module-level struct objects) and
+# Each format is the one protocol uses (its module-level struct objects) and
 # mirrors the matching field order in shared/include/rov_can_protocol.h:
 #   env   "<3fBHH" pressure_hpa, humidity_pct, temperature_c, leak_flags, rail mV, rail mA (17 B)
 #   nav   "<Q8fB" timestamp_us, 4 quat, 3 gyro, depth_meters, imu_status  (41 B)
 #   power "<HHHH4HhH" tether V/mA, 5 V V/mA, 4x 12 V mA, pcb temp tenths, flags (20 B)
-# The checks' own minimum lengths come from sil_protocol's unpack guards.
+# The checks' own minimum lengths come from protocol's unpack guards.
 def env_payload(
     pressure_hpa=1013.25,
     humidity_pct=35.0,
@@ -210,7 +223,7 @@ class _ScriptedTransport:
             self._last_status = self.statuses(self._read_index)
         elif self.statuses:
             self._last_status = self.statuses.pop(0)
-        time.sleep(can_stimulus.READ_POLL_S / 2.0)
+        time.sleep(READ_POLL_S / 2.0)
         return self._last_status
 
     def connect(self, timeout_s=None):
@@ -650,15 +663,15 @@ class TestStimulusPwmAndSolenoidValidation(unittest.TestCase):
         # 0x0000 plus one coil per valve, taken from either side of each pair.
         for mask in (0x0000, 0x0001, 0x0002, 0x0004, 0x0005, 0x0015, 0x02AA, 0x0155):
             with self.subTest(mask=hex(mask)):
-                self.assertIsNone(can_stimulus.conflicting_solenoid_valve(mask))
+                self.assertIsNone(conflicting_solenoid_valve(mask))
 
     def test_solenoid_mask_with_both_coils_of_a_pair_is_rejected(self):
         # Valve v owns bits 2v and 2v+1; energising both shorts the valve.
         for valve in range(5):
             pair = 0x3 << (2 * valve)
             with self.subTest(valve=valve):
-                self.assertEqual(can_stimulus.conflicting_solenoid_valve(pair), valve)
-                self.assertEqual(can_stimulus.conflicting_solenoid_valve(pair | 0x0001), valve)
+                self.assertEqual(conflicting_solenoid_valve(pair), valve)
+                self.assertEqual(conflicting_solenoid_valve(pair | 0x0001), valve)
 
     def test_all_ten_coils_is_rejected_as_a_whole_mask(self):
         """
@@ -667,7 +680,7 @@ class TestStimulusPwmAndSolenoidValidation(unittest.TestCase):
         It is the case most likely to be sent by mistake, and the one where the
         firmware zeroes the *entire* mask rather than trimming one pair.
         """
-        self.assertEqual(can_stimulus.conflicting_solenoid_valve(0x03FF), 0)
+        self.assertEqual(conflicting_solenoid_valve(0x03FF), 0)
 
     def test_solenoid_check_explains_the_interlock_instead_of_reporting_a_zero_mask(self):
         """
@@ -724,10 +737,10 @@ class TestStimulusPwmAndSolenoidValidation(unittest.TestCase):
     def test_raw_send_writes_a_signed_safety_frame(self):
         backend = FakeBackend()
         result = VehicleStimulusTester(backend).raw_send(
-            CAN_ID_EMERGENCY_BREAK, can_stimulus.EMERGENCY_FRAME
+            CAN_ID_EMERGENCY_BREAK, EMERGENCY_FRAME
         )
         self.assertTrue(result.passed)
-        self.assertEqual(backend.sent, [(CAN_ID_EMERGENCY_BREAK, can_stimulus.EMERGENCY_FRAME)])
+        self.assertEqual(backend.sent, [(CAN_ID_EMERGENCY_BREAK, EMERGENCY_FRAME)])
 
     def test_raw_send_asserts_the_write_only(self):
         """
@@ -961,7 +974,7 @@ class TestStimulusCliStatus(unittest.TestCase):
         """
         seen = []
         tester = InstantTester(
-            FakeBackend(), on_result=lambda result: seen.append(can_stimulus.format_result(result))
+            FakeBackend(), on_result=lambda result: seen.append(format_result(result))
         )
         report = tester.run_full_smoke()
         self.assertEqual(len(seen), len(report.results))
@@ -1043,7 +1056,7 @@ class TestOptionalHardwareBackends(unittest.TestCase):
     def test_python_can_backend_reports_the_missing_dependency_clearly(self):
         import builtins
 
-        backend = can_stimulus.PythonCanBackend(interface="vcan0")
+        backend = PythonCanBackend(interface="vcan0")
         real_import = builtins.__import__
 
         def fake_import(name, *args, **kwargs):
@@ -1059,8 +1072,8 @@ class TestOptionalHardwareBackends(unittest.TestCase):
         self.assertNotIsInstance(caught.exception, ImportError)
 
     def test_uart_backend_reports_a_missing_dependency_clearly(self):
-        backend = can_stimulus.UartBackend(port="/dev/definitely-not-a-tty")
-        if not can_stimulus._optional_module_available("serial"):
+        backend = UartBackend(port="/dev/definitely-not-a-tty")
+        if not _optional_module_available("serial"):
             with self.assertRaises(RuntimeError) as caught:
                 backend.connect()
             self.assertIn("pyserial", str(caught.exception))
@@ -1074,12 +1087,12 @@ class TestOptionalHardwareBackends(unittest.TestCase):
         satisfy the readback the checks demand; the adapter must say so rather
         than fabricate a snapshot.
         """
-        for backend in (can_stimulus.PythonCanBackend(), can_stimulus.UartBackend()):
+        for backend in (PythonCanBackend(), UartBackend()):
             with self.subTest(backend=type(backend).__name__):
                 self.assertIsNone(backend.latest_outputs())
 
     def test_hardware_backends_reject_oversized_payloads_too(self):
-        for backend in (can_stimulus.PythonCanBackend(), can_stimulus.UartBackend()):
+        for backend in (PythonCanBackend(), UartBackend()):
             with self.subTest(backend=type(backend).__name__):
                 with self.assertRaises(ValueError):
                     backend.send_frame(CAN_ID_THRUSTER_CMD, b"x" * 65)
@@ -1404,7 +1417,7 @@ class TestEngineOwnership(unittest.TestCase):
     def test_connect_refuses_an_engine_this_backend_did_not_start(self):
         backend = SilSocketBackend("127.0.0.1", self.engine.port, auto_start=False)
         self.addCleanup(backend.close)
-        with self.assertRaises(can_stimulus.ForeignEngineError) as caught:
+        with self.assertRaises(ForeignEngineError) as caught:
             backend.connect(timeout_s=2.0)
         message = str(caught.exception)
         self.assertIn(str(self.engine.port), message, "the refusal must name the port it found")
@@ -1693,10 +1706,10 @@ class TestStimulusNonSilTransport(unittest.TestCase):
         """
         backend = NonSilBackend()
         tester = VehicleStimulusTester(backend)
-        signed = tester.raw_send(CAN_ID_EMERGENCY_BREAK, can_stimulus.EMERGENCY_FRAME)
+        signed = tester.raw_send(CAN_ID_EMERGENCY_BREAK, EMERGENCY_FRAME)
         self.assertTrue(signed.passed)
         self.assertIn("not any vehicle response", signed.detail)
-        self.assertEqual(backend.sent, [(CAN_ID_EMERGENCY_BREAK, can_stimulus.EMERGENCY_FRAME)])
+        self.assertEqual(backend.sent, [(CAN_ID_EMERGENCY_BREAK, EMERGENCY_FRAME)])
 
     def test_uart_destination_text_does_not_claim_an_arbitration_id(self):
         """
@@ -1706,7 +1719,7 @@ class TestStimulusNonSilTransport(unittest.TestCase):
         "wrote ... to CAN 0x001" would be a false statement about three
         unaddressed bytes.
         """
-        backend = can_stimulus.UartBackend(port="/dev/ttyFAKE", baudrate=9600)
+        backend = UartBackend(port="/dev/ttyFAKE", baudrate=9600)
         description = backend.describe_destination(CAN_ID_EMERGENCY_BREAK)
         self.assertIn("/dev/ttyFAKE", description)
         self.assertIn("9600 baud", description)
@@ -1714,7 +1727,7 @@ class TestStimulusNonSilTransport(unittest.TestCase):
         self.assertIn("was NOT addressed", description)
 
     def test_can_destination_text_names_the_interface(self):
-        backend = can_stimulus.PythonCanBackend(interface="vcan0")
+        backend = PythonCanBackend(interface="vcan0")
         self.assertEqual(
             backend.describe_destination(CAN_ID_THRUSTER_CMD), "CAN 0x100 on vcan0"
         )
@@ -1784,7 +1797,7 @@ class ScriptedBoard(_ScriptedTransport):
     def send_frame(self, can_id, payload):
         self.sent.append((can_id, bytes(payload)))
         if can_id == CAN_ID_EMERGENCY_BREAK:
-            if bytes(payload).startswith(can_stimulus.EMERGENCY_SIGNATURE):
+            if bytes(payload).startswith(EMERGENCY_SIGNATURE):
                 self.saw_authorized_trip = True
                 if self.trips_on_authorized:
                     # app.c:113-118: trip, disarm, force neutral. Latched: nothing
@@ -2010,13 +2023,13 @@ class TestOperatorIntegerLiterals(unittest.TestCase):
     )
 
     def test_the_solenoid_mask_flag_accepts_every_common_spelling(self):
-        parser = can_stimulus.build_parser()
+        parser = build_parser()
         for text, expected in self.SPELLINGS:
             with self.subTest(text=text):
                 self.assertEqual(parser.parse_args(["--node2-solenoid", text]).node2_solenoid, expected)
 
     def test_a_raw_send_can_id_accepts_every_common_spelling(self):
-        parser = can_stimulus.build_parser()
+        parser = build_parser()
         for text, expected in self.SPELLINGS:
             with self.subTest(text=text):
                 args = parser.parse_args(["--raw-send", f"{text}:AA5501"])
@@ -2038,7 +2051,7 @@ class TestOperatorIntegerLiterals(unittest.TestCase):
         self.assertEqual([can_id for can_id, _ in backend.sent], [10])
 
     def test_an_unparseable_value_is_still_a_usage_error(self):
-        parser = can_stimulus.build_parser()
+        parser = build_parser()
         for text in ("0x", "twelve", "", "1.5", "0xZZ"):
             with self.subTest(text=text), self.assertRaises(SystemExit) as caught:
                 parser.parse_args(["--node2-solenoid", text])
@@ -2049,7 +2062,7 @@ class TestOperatorIntegerLiterals(unittest.TestCase):
         A second spelling is a second set of rules, which is how the file ended up
         with both wrong forms in it.
         """
-        parser = can_stimulus.build_parser()
+        parser = build_parser()
         solenoid = next(
             action
             for action in parser._actions
@@ -2057,7 +2070,7 @@ class TestOperatorIntegerLiterals(unittest.TestCase):
         )
         self.assertIs(
             solenoid.type,
-            can_stimulus.int_literal,
+            int_literal,
             "--node2-solenoid must use the shared prefix-aware parser",
         )
         self.assertNotEqual(solenoid.type, int)
@@ -2141,13 +2154,13 @@ class TestStimulusSolenoidBehaviour(unittest.TestCase):
         self.assertIn("a change from the pre-command 0x0000", result.detail)
 
     def test_energised_coils_names_every_coil(self):
-        self.assertEqual(can_stimulus.energised_coils(0x0001), ["valve 0 coil A"])
-        self.assertEqual(can_stimulus.energised_coils(0x0004), ["valve 1 coil A"])
+        self.assertEqual(energised_coils(0x0001), ["valve 0 coil A"])
+        self.assertEqual(energised_coils(0x0004), ["valve 1 coil A"])
         self.assertEqual(
-            can_stimulus.energised_coils(0x0155),
+            energised_coils(0x0155),
             [f"valve {v} coil A" for v in range(5)],
         )
-        self.assertEqual(can_stimulus.energised_coils(0x0000), [])
+        self.assertEqual(energised_coils(0x0000), [])
 
 
 class _PairedTelemetryStream:
@@ -2304,9 +2317,9 @@ class _EngineClockPowerStream:
         self._payload = payload
         self._tick_sim_ms = tick_sim_ms
         self._deliver_power = deliver_power
-        self._window_s = window_s if window_s is not None else can_stimulus.READ_POLL_S
+        self._window_s = window_s if window_s is not None else READ_POLL_S
         self._power_period_sim_ms = (
-            can_stimulus.POWER_TELEMETRY_SIM_PERIOD_MS
+            POWER_TELEMETRY_SIM_PERIOD_MS
             if power_period_sim_ms is None
             else power_period_sim_ms
         )
@@ -2432,7 +2445,7 @@ class TestNode3PowerWindowIsOnTheEngineClock(unittest.TestCase):
         # so passing required the check to keep reading on the sim clock.
         self.assertLess(
             stream.sim_ms - 2 * self.SLOW_TICK_SIM_MS,
-            can_stimulus.POWER_TELEMETRY_SIM_PERIOD_MS,
+            POWER_TELEMETRY_SIM_PERIOD_MS,
             "the fixture is no longer the slow host this test is about",
         )
 
@@ -2479,8 +2492,8 @@ class TestNode3PowerWindowIsOnTheEngineClock(unittest.TestCase):
         simulated clock.
         """
         tester_for_budget = VehicleStimulusTester(_EngineClockPowerStream(power_payload()))
-        budget_s = can_stimulus.VehicleStimulusTester._sim_period_wall_budget_s(tester_for_budget)
-        budget_windows = budget_s / can_stimulus.READ_POLL_S
+        budget_s = VehicleStimulusTester._sim_period_wall_budget_s(tester_for_budget)
+        budget_windows = budget_s / READ_POLL_S
         self.assertGreater(budget_s, 0.0, "the slow-host budget must be a real interval")
 
         # A tick just under real time, so the first window covers a good part of
@@ -2610,7 +2623,7 @@ class TestStimulusVehicleCheckFailures(unittest.TestCase):
         self.assertEqual(stream.power_frames, 0, "the fixture must publish nothing at all")
         self.assertGreater(
             stream.sim_ms,
-            can_stimulus.POWER_TELEMETRY_SIM_PERIOD_MS,
+            POWER_TELEMETRY_SIM_PERIOD_MS,
             "the clock must have covered a design period, or this is the slow-host "
             "case rather than a dead stream",
         )
@@ -3199,13 +3212,13 @@ SIL_V5_MA = 2500
 SIL_V12_MA = (400, 400, 400, 400)
 # The four converter sensors and the PCB TMP1075 start at 25.0 C.
 SIL_PCB_TENTHS_C = 250
-SIL_POWER_PAYLOAD_LEN = 20  # struct "<HHHH4HhH" (sil_protocol._STRUCT_POWER)
+SIL_POWER_PAYLOAD_LEN = 20  # struct "<HHHH4HhH" (protocol._STRUCT_POWER)
 # The emergency break latches for the life of the engine
 # (nodes/node2_control_board/Core/Src/app.c:116 sets ESC_STATE_DISARMED and
 # shared/src/rov_safety.c has no clear path), so it is always the last thing a
 # test asks a fresh engine to do.
-AUTHORIZED_BREAK_FRAME = can_stimulus.EMERGENCY_FRAME
-UNAUTHORIZED_BREAK_FRAME = can_stimulus.UNAUTHORIZED_FRAME
+AUTHORIZED_BREAK_FRAME = EMERGENCY_FRAME
+UNAUTHORIZED_BREAK_FRAME = UNAUTHORIZED_FRAME
 
 
 class ObservingSilBackend(SilSocketBackend):
@@ -3278,7 +3291,7 @@ class ObservingSilBackend(SilSocketBackend):
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:
                 return None
-            self.drain_frames(min(can_stimulus.READ_POLL_S, remaining))
+            self.drain_frames(min(READ_POLL_S, remaining))
             current = self._capture_readback()
             if current is not None and predicate(current):
                 return current
@@ -3516,7 +3529,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
             inside = [s for s in backend.readbacks if s.sim_time_ms < ESC_ARMING_SIM_MS]
             self.assertGreaterEqual(
                 len(inside),
-                can_stimulus.MIN_ARMING_SAMPLES,
+                MIN_ARMING_SAMPLES,
                 "the arming window must be watched, not inferred from a single post-boundary "
                 f"snapshot; only {len(inside)} readback(s) landed inside {ESC_ARMING_SIM_MS} ms",
             )
@@ -3593,7 +3606,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
             self.assertTrue(result.passed, result.detail)
 
             # Only this check's traffic: the arming precondition above wrote its
-            # own 0x100 frames (1700 us, can_stimulus.SMOKE_SINGLE_PWM_US) and
+            # own 0x100 frames (1700 us, SMOKE_SINGLE_PWM_US) and
             # those are not evidence about this command.
             phase = backend.sent_frames[send_mark:]
             for _, frame_id, _ in phase:
@@ -3630,7 +3643,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
             resend_hz = (len(sends) - 1) / (sends[-1] - sends[0])
             self.assertLessEqual(
                 max(gaps),
-                can_stimulus.HEARTBEAT_TIMEOUT_S,
+                HEARTBEAT_TIMEOUT_S,
                 f"the longest gap between 0x100 frames was {max(gaps) * 1000:.1f} ms, which the "
                 "250 ms watchdog (rov_parameters.h:71, node2 app.c:183-189) would have turned "
                 "into a neutral drop",
@@ -3677,10 +3690,10 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
                     break
                 if now >= next_send:
                     backend.send_frame(CAN_ID_THRUSTER_CMD, thrust)
-                    next_send = now + can_stimulus.COMMAND_PERIOD_S
+                    next_send = now + COMMAND_PERIOD_S
                 driven = backend.pump_until(
                     lambda s: s.pwms[channel] == pulse_us,
-                    min(can_stimulus.COMMAND_PERIOD_S, deadline - time.monotonic()),
+                    min(COMMAND_PERIOD_S, deadline - time.monotonic()),
                 )
             self.assertIsNotNone(
                 driven,
@@ -3701,7 +3714,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
             )
             self.assertLessEqual(
                 dropped.sim_time_ms - silence_start.sim_time_ms,
-                round(can_stimulus.HEARTBEAT_TIMEOUT_S * 1000) + 10,  # first 10 ms tick past the deadline
+                round(HEARTBEAT_TIMEOUT_S * 1000) + 10,  # first 10 ms tick past the deadline
                 f"the watchdog took {dropped.sim_time_ms - silence_start.sim_time_ms} ms of sim time "
                 "to drop the channel. The first tick after the heartbeat deadline must stop it.",
             )
@@ -3748,9 +3761,9 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
         Valve 0 coil A (0x0001) passes the interlock. Require an observed
         transition to that mask and then back to zero.
         """
-        mask = can_stimulus.SMOKE_SOLENOID_MASK
+        mask = SMOKE_SOLENOID_MASK
         self.assertIsNone(
-            can_stimulus.conflicting_solenoid_valve(mask),
+            conflicting_solenoid_valve(mask),
             f"0x{mask:04X} energises both coils of a valve and the firmware would reject it",
         )
         with _engine(self.server_exe, self) as run:
@@ -3977,7 +3990,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
                 )
                 self.assertIn("never reached 1700 us", pwm.detail)
             with self.subTest("solenoid command against a latched board"):
-                solenoid = tester.test_node2_solenoid(can_stimulus.SMOKE_SOLENOID_MASK, timeout_s=0.8)
+                solenoid = tester.test_node2_solenoid(SMOKE_SOLENOID_MASK, timeout_s=0.8)
                 self.assertFalse(
                     solenoid.passed,
                     "the firmware refuses 0x110 while the break is active (node2 app.c:150), so "

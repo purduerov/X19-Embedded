@@ -16,10 +16,6 @@ from typing import List, Optional, Dict, Any
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
-BRIDGE_DIR = os.path.join(REPO_ROOT, "tests", "sil_companion_bridge")
-if BRIDGE_DIR not in sys.path:
-    sys.path.insert(0, BRIDGE_DIR)
-
 from tools.rov_params import (  # noqa: E402
     HEARTBEAT_TIMEOUT_S,
     ROV_NUM_THRUSTERS,
@@ -40,7 +36,10 @@ try:
 except Exception:
     telemetry_pb2 = None
 
-from sil_protocol import (
+from tools.rov_can.protocol import (
+    SOLENOID_MASK_MAX,
+    SOLENOID_VALVES,
+    conflicting_solenoid_valve,
     CAN_ID_EMERGENCY_BREAK,
     CAN_ID_EFUSE_FAULT_ALERT,
     CAN_ID_THRUSTER_CMD,
@@ -59,20 +58,7 @@ from sil_protocol import (
     read_sil_frames,
     unpack_sil_output_status,
 )
-
-SERVER_EXE_PATH = os.environ.get("X19_SIL_SERVER") or next(
-    (
-        candidate
-        for candidate in (
-            os.path.join(REPO_ROOT, "build-native", "tests", "sil_bridge_server.exe"),
-            os.path.join(REPO_ROOT, "build-native", "tests", "sil_bridge_server"),
-            os.path.join(REPO_ROOT, "build", "tests", "sil_bridge_server.exe"),
-            os.path.join(REPO_ROOT, "build", "tests", "sil_bridge_server"),
-        )
-        if os.path.isfile(candidate)
-    ),
-    os.path.join(REPO_ROOT, "build-native", "tests", "sil_bridge_server.exe"),
-)
+from tools.rov_can.sil import server_executable
 
 # --- Deadman control constants -------------------------------------------------
 # These mirror the firmware in shared/include/rov_parameters.h.  They are the
@@ -96,29 +82,6 @@ CONTROL_THREAD_NAME = "sil-dashboard-control"
 # Node 2 only accepts a thruster command after this authorized signature check
 # (nodes/node2_control_board/app.c).  The exact bytes are load-bearing.
 EMERGENCY_BREAK_SIGNATURE = b"\xAA\x55\x01"
-
-# --- Solenoid interlock -------------------------------------------------------
-# Five double-acting valves, two opposing coils each (shared/include/
-# rov_parameters.h:53-54), so the mask is ten bits and coil B of valve N is bit
-# 2N+1.
-SOLENOID_VALVES = 5
-SOLENOID_MASK_BITS = 10
-SOLENOID_MASK_MAX = (1 << SOLENOID_MASK_BITS) - 1
-
-
-def conflicting_solenoid_valve(mask: int) -> Optional[int]:
-    """
-    Return the first valve whose two opposing coils are both energised, else None.
-
-    Node 2 clears all solenoid outputs if it receives a conflicting mask.
-    The dashboard and stimulus tool use this check to refuse it before sending.
-    """
-    for valve in range(SOLENOID_VALVES):
-        pair_mask = 0x3 << (2 * valve)
-        if (mask & pair_mask) == pair_mask:
-            return valve
-    return None
-
 
 class ControlState(str, Enum):
     """
@@ -368,11 +331,12 @@ class SilDashboardClient:
         }
 
     def start_server_process(self) -> bool:
-        if not os.path.exists(SERVER_EXE_PATH):
+        executable = server_executable()
+        if executable is None:
             return False
         if self.server_proc is None or self.server_proc.poll() is not None:
             self.server_proc = subprocess.Popen(
-                [SERVER_EXE_PATH, "--port", str(self.port)],
+                [str(executable), "--port", str(self.port)],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,

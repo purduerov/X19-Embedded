@@ -9,22 +9,11 @@ import contextlib
 import importlib.util
 import socket
 import subprocess
-import sys
 import time
-from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
-TOOLS_DIR = Path(__file__).resolve().parent.parent
-REPO_ROOT = TOOLS_DIR.parent
-SIL_BRIDGE_DIR = REPO_ROOT / "tests" / "sil_companion_bridge"
-SIL_STIMULUS_DIR = REPO_ROOT / "tests" / "sil_stimulus"
-SIL_DASHBOARD_DIR = REPO_ROOT / "tests" / "sil_dashboard"
-for _path in (SIL_STIMULUS_DIR, SIL_BRIDGE_DIR, SIL_DASHBOARD_DIR):
-    if str(_path) not in sys.path:
-        sys.path.insert(0, str(_path))
-
 from tools.rov_can.protocol import CAN_ID_SIL_OUTPUT_STATUS, pack_sil_can_frame
-from sil_test_support import (
+from tools.rov_can.sil import (
     SERVER_SHUTDOWN_TIMEOUT_S,
     SERVER_START_TIMEOUT_S,
     SERVER_STEM,
@@ -48,7 +37,7 @@ class _BaseBackend:
     Shared payload validation and capability declaration for every transport.
 
     ``provides_output_readback`` is False by default on purpose.  0x7FE is a
-    SIL-only mock-BSP channel (``sil_protocol.py:22``,
+    SIL-only mock-BSP channel (``CAN_ID_SIL_OUTPUT_STATUS``,
     ``tests/sil_bridge_server.c:62``), so a transport that cannot supply it must
     not be asked to verify an actuation.  A check consults this *before* it
     writes anything, which is what stops a blind actuation leaving the bus.
@@ -100,14 +89,14 @@ class SilSocketBackend(_BaseBackend):
     Responsibilities, all of which the tests pin:
 
     * resolve the server through ``X19_SIL_SERVER`` and then the build trees
-      (``sil_test_support.server_executable``);
+      (``tools.rov_can.sil.server_executable``);
     * connect to an already-running server if one is listening, and only launch
       a child when nothing answers *and* auto_start is on *and* the mode is SIL;
     * refuse an engine it did not start, unless ``attach_existing`` says the
       caller meant it (:class:`ForeignEngineError`);
     * refuse a payload over 64 bytes with ``ValueError`` before touching the wire;
     * buffer partial TCP reads across calls (delegated to
-      ``sil_test_support.recv_frames``, whose buffer is keyed per socket);
+      ``tools.rov_can.sil.recv_frames``, whose buffer is keyed per socket);
     * decode to ``(can_id, payload)`` pairs;
     * track the latest 0x7FE output-status readback in ``latest_outputs()``;
     * terminate the child in ``close()`` on every path, including exceptions.
@@ -341,7 +330,7 @@ class SilSocketBackend(_BaseBackend):
         :meth:`recv_frame` returns: 0x7FE snapshots are recorded into
         ``latest_outputs()`` and withheld.  That is not pedantry - the channel is
         a SIL-only mock-BSP readout and not a vehicle CAN message
-        (``sil_protocol.py:22``), and the engine publishes it every 10 ms tick
+        (``CAN_ID_SIL_OUTPUT_STATUS``), and the engine publishes it every 10 ms tick
         (``sil_bridge_server.c:339-359``), roughly ten times more often than any
         telemetry frame, so a caller counting this list would report its counts
         dominated by a mock channel.  Pass ``True`` to receive the raw stream
@@ -447,7 +436,7 @@ class PythonCanBackend(_BaseBackend):
 
     What this transport is honestly for: **observing a real bus, not driving
     one.**  There is no 0x7FE readback on real hardware - that channel exists
-    only in the SIL mock (``sil_protocol.py:22``) - so a command sent here could
+    only in the SIL mock (``CAN_ID_SIL_OUTPUT_STATUS``) - so a command sent here could
     never be verified, and the checks that require a readback refuse before they
     write anything.  That refusal is the point: a thruster or valve command that
     moves something on a real vehicle and cannot be read back is exactly the

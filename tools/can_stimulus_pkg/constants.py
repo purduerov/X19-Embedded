@@ -2,41 +2,16 @@
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from typing import Dict, Tuple
 
-TOOLS_DIR = Path(__file__).resolve().parent.parent
-REPO_ROOT = TOOLS_DIR.parent
-SIL_BRIDGE_DIR = REPO_ROOT / "tests" / "sil_companion_bridge"
-SIL_STIMULUS_DIR = REPO_ROOT / "tests" / "sil_stimulus"
-SIL_DASHBOARD_DIR = REPO_ROOT / "tests" / "sil_dashboard"
-for _path in (REPO_ROOT, SIL_STIMULUS_DIR, SIL_BRIDGE_DIR, SIL_DASHBOARD_DIR):
-    if str(_path) not in sys.path:
-        sys.path.insert(0, str(_path))
-
-from tools.rov_params import (  # noqa: E402
-    HEARTBEAT_TIMEOUT_S,
+from tools.rov_params import (
     ROV_NUM_THRUSTERS,
     ROV_PWM_MAX_US,
     ROV_PWM_MIN_US,
     ROV_PWM_STOP_US,
 )
 
-from tools.rov_can.protocol import (
-    CAN_ID_EFUSE_FAULT_ALERT,
-    CAN_ID_EMERGENCY_BREAK,
-    CAN_ID_ENV_TELEMETRY,
-    CAN_ID_NAV_TELEMETRY,
-    CAN_ID_POWER_TELEMETRY,
-    CAN_ID_SIL_OUTPUT_STATUS,
-    CAN_ID_SOLENOID_CMD,
-    CAN_ID_THRUSTER_CMD,
-    CAN_ID_TIME_SYNC_MASTER,
-    CAN_ID_TIME_SYNC_REQ,
-    CAN_ID_TIME_SYNC_RESP,
-    CAN_ID_USB_HUB_TELEMETRY,
-)
+from tools.rov_can.protocol import CAN_ID_EFUSE_FAULT_ALERT, CAN_ID_EMERGENCY_BREAK
 
 NUM_THRUSTERS = ROV_NUM_THRUSTERS
 NEUTRAL_US = ROV_PWM_STOP_US
@@ -48,9 +23,6 @@ ESC_ARMING_SIM_MS = 3000
 MIN_ARMING_SAMPLES = 3
 SIM_MS_PER_WALL_S = 0.8
 SIM_WALL_SLACK_S = 6.0
-SOLENOID_VALVES = 5
-SOLENOID_MASK_BITS = 10
-SOLENOID_MASK_MAX = (1 << SOLENOID_MASK_BITS) - 1
 EMERGENCY_SIGNATURE = b"\xAA\x55"
 EMERGENCY_FRAME = b"\xAA\x55\x01"
 UNAUTHORIZED_FRAME = b"\xAA\x56\x01"
@@ -68,7 +40,6 @@ DEFAULT_SIL_HOST = "127.0.0.1"
 DEFAULT_SIL_PORT = 8765
 DEFAULT_RECV_TIMEOUT_S = 0.5
 SOCKET_TIMEOUT_S = 2.0
-SERVER_SHUTDOWN_TIMEOUT_S = 2.0
 
 FIRST_OUTPUT_TIMEOUT_S = 3.0
 READ_POLL_S = 0.02

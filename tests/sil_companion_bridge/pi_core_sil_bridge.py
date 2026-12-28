@@ -15,6 +15,7 @@ import time
 import socket
 import struct
 import select
+from pathlib import Path
 from typing import Optional
 
 # Dynamically import from the sibling X19-Core codebase.
@@ -30,7 +31,8 @@ if X19_CORE_DIR not in sys.path:
 
 from src.python.messaging import Publisher, Subscriber
 from src.protocols.python import telemetry_pb2
-from sil_protocol import (
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.rov_can.protocol import (
     CAN_ID_EMERGENCY_BREAK,
     CAN_ID_THRUSTER_CMD,
     CAN_ID_SOLENOID_CMD,

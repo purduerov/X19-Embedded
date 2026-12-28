@@ -29,31 +29,13 @@ ACTION_FLAGS = (
 )
 
 
-def build_parser(
-    prog: str = "can_stimulus.py", epilog: Optional[str] = None
-) -> argparse.ArgumentParser:
-    """
-    Build the canonical parser, with the two fields a wrapper legitimately owns.
-
-    ``prog`` defaults to this file's own name and is not derived from
-    ``sys.argv[0]``: the tool is run as a script *and* imported by the tests and
-    by ``tools/node2_stimulus.py``, so an argv-derived name would read ``-c`` or
-    the wrapper's path. Pinning it is what makes the usage line name the program
-    the operator ran.
-
-    ``epilog`` and the formatter are the other half of that: a wrapper needs to
-    print its own legacy table under the canonical flags, and it gets there by
-    passing them here rather than by mutating a parser it does not own. That is
-    why there is no second parser and no monkey-patch anywhere in this file.
-    """
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog=prog,
+        prog="can_stimulus.py",
         description=(
             "Inject stimulus at the X19 CAN boundary and verify the result. "
             "Exits nonzero unless every requested check passed."
         ),
-        epilog=epilog,
-        formatter_class=argparse.RawDescriptionHelpFormatter if epilog else argparse.HelpFormatter,
     )
     parser.add_argument(
         "--mode",

@@ -16,7 +16,7 @@ def validate_payload(payload: bytes) -> bytes:
     if len(payload) > MAX_SIL_PAYLOAD:
         raise ValueError(
             f"SIL frame payload is {len(payload)} bytes; the packet carries at most "
-            f"{MAX_SIL_PAYLOAD} (sil_protocol.SIL_PACKET_FMT)"
+            f"{MAX_SIL_PAYLOAD} (SIL_PACKET_FMT)"
         )
     return payload
 
@@ -41,7 +41,7 @@ def _validate_pulse_us(pulse_us: object) -> int:
     if not PWM_MIN_US <= pulse_us <= PWM_MAX_US:
         raise ValueError(
             f"PWM {pulse_us} us is outside the firmware envelope "
-            f"{PWM_MIN_US}-{PWM_MAX_US} us (rov_parameters.h:39-40)"
+            f"{PWM_MIN_US}-{PWM_MAX_US} us (rov_parameters.h)"
         )
     return pulse_us
 
@@ -52,7 +52,7 @@ def _validate_channel(channel: object) -> int:
     if not 0 <= channel < NUM_THRUSTERS:
         raise ValueError(
             f"thruster channel {channel} does not exist; the board drives {NUM_THRUSTERS} "
-            "channels (rov_parameters.h:37)"
+            "channels (rov_parameters.h)"
         )
     return channel
 
