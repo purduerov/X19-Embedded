@@ -42,9 +42,11 @@ jobs:
         run: |
           cmake --preset arm-c542-debug
 
-      - name: Build All STM32 Nodes & Libraries (-Werror)
+      - name: Build Cortex-M33 libraries and Cortex-M4 bench images
         run: |
           cmake --build --preset arm-c542-debug --verbose
+          cmake --preset arm-m4-debug -DX19_BUILD_NODE2_ROOT=ON
+          cmake --build --preset arm-m4-debug
 
       - name: Configure Node 2 STM32G474
         working-directory: nodes/node2_control_board
@@ -55,6 +57,17 @@ jobs:
         working-directory: nodes/node2_control_board
         run: |
           cmake --build --preset Debug
+
+      - name: Build F4 bench firmware and check selected board drivers
+        run: |
+          cmake -S nodes/testing_and_rnd/Projects --preset Debug
+          cmake --build nodes/testing_and_rnd/Projects/build/Debug
+          for image in build/arm-m4-debug/boards/{g474_nucleo/g474,zz_can/zz_can}_node2_control_board.elf nodes/node2_control_board/build/Debug/node2_control_board.elf; do
+            arm-none-eabi-nm "$image" > "$RUNNER_TEMP/board-symbols"
+            for symbol in can_init can_receive bsp_i2c_read bsp_i2c_write time_get_ms; do
+              grep -E " T $symbol$" "$RUNNER_TEMP/board-symbols"
+            done
+          done
 
       - name: Run Embedded Unit Tests (CTest)
         run: |
@@ -92,8 +105,8 @@ jobs:
           # converter enable pins, and the ideal-diode status pin. A green run here is
           # evidence about the host simulation, never about hardware.
           #
-          # streamlit is the only third-party package the suites need, and it is
-          # required rather than optional: tests/sil_stimulus/test_dashboard_app.py
+          # Install python-can and cantools for the CAN and DBC tests.
+          # The dashboard also needs Streamlit. test_dashboard_app.py
           # raises SkipTest from setUpModule when dashboard_app.py cannot be
           # imported, which costs all 55 of its tests. Relying on that clean skip
           # would drop the whole UI safety layer - the button-to-handler bindings,
@@ -111,14 +124,14 @@ jobs:
           # Single source of truth for the bound, so the documented version in
           # docs/sil_simulation_guide.md cannot drift away from the installed one.
           STREAMLIT_SPEC="streamlit>=1.40,<2"
-          python -m pip install --disable-pip-version-check --upgrade "$STREAMLIT_SPEC"
+          python -m pip install --disable-pip-version-check --upgrade "$STREAMLIT_SPEC" python-can cantools
           grep -qF "$STREAMLIT_SPEC" docs/sil_simulation_guide.md || {
             echo "::error title=Streamlit bound drift::docs/sil_simulation_guide.md no longer states the bound this step installs ($STREAMLIT_SPEC). Update the guide and this step together."
             exit 1
           }
           python -m py_compile tests/sil_dashboard/*.py tests/sil_companion_bridge/*.py tools/can_stimulus.py tools/node2_stimulus.py
-          python -m unittest -v tests/test_agent_harness.py tests/test_can_flash.py tests/test_can_sniffer.py
-          if python -c "import cantools" 2>/dev/null; then python tests/test_dbc_fidelity.py; fi
+          python -m unittest -v tests/test_agent_harness.py tests/test_can_flash.py tests/test_can_sniffer.py tests/test_rov_build.py
+          python tests/test_dbc_fidelity.py
 
           # Runs after the native build so the engine exists. X19_SIL_SERVER is passed
           # explicitly rather than relying on the build-native/tests default, so a

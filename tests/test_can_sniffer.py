@@ -1,5 +1,10 @@
+import io
+import struct
+import sys
 import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
 
 try:
     import can
@@ -50,10 +55,6 @@ class TestCanSniffer(unittest.TestCase):
         )
         sniffer.decode_msg(msg_emergency)
 
-        import io
-        import struct
-        from contextlib import redirect_stdout
-
         buf = io.StringIO()
         msg_thr = can.Message(
             arbitration_id=sniffer.CAN_ID_THRUSTER_CMD,
@@ -66,6 +67,37 @@ class TestCanSniffer(unittest.TestCase):
         self.assertIn("T2:+200", out)
         self.assertIn("T3:-200", out)
         self.assertIn("T5:-1000", out)
+
+
+    def test_can_fd_padding_preserves_nav_timestamp_and_rail_values(self):
+        nav = struct.pack("<Q8fB7x", 1234567, 1, 0, 0, 0, 0, 0, 0, 12.25, 3)
+        env = struct.pack("<fffBHH3x", 1000, 44, 25, 0, 5200, 2500)
+        for packet, arb_id, text in (
+            (nav, 0x200, "ts=1234567us"),
+            (nav[:41], 0x200, "Depth=12.25m"),
+            (nav[:40], 0x200, "Malformed"),
+            (env, 0x210, "5.20V @ 2500mA"),
+            (env[:17], 0x210, "5.20V @ 2500mA"),
+            (env[:19], 0x210, "Malformed"),
+        ):
+            with self.subTest(length=len(packet)), redirect_stdout(io.StringIO()) as out:
+                sniffer.decode_msg(can.Message(arbitration_id=arb_id, data=packet))
+                self.assertIn(text, out.getvalue())
+
+    def test_open_failure_returns_nonzero_and_reports_interface(self):
+        with (
+            patch.object(sys, "argv", ["sniffer", "--interface", "missing"]),
+            patch.object(can, "Bus", side_effect=OSError("no device")),
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(sniffer.main(), 1)
+            self.assertIn("missing", err.getvalue())
+
+    def test_interrupt_closes_bus(self):
+        with patch.object(sys, "argv", ["sniffer"]), patch.object(can, "Bus") as bus:
+            bus.return_value.__iter__.side_effect = KeyboardInterrupt()
+            self.assertEqual(sniffer.main(), 0)
+            bus.return_value.shutdown.assert_called_once_with()
 
 
 if __name__ == "__main__":

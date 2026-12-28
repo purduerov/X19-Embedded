@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Purdue ROV CAN FD Telemetry Sniffer & Live Dashboard.
-Decodes 100 Hz Nav, 10 Hz Leak, 20 Hz Power, and Thruster PWM streams.
+Decodes navigation, environment, power, and signed thruster command streams.
 Purdue ROV 2026-2027.
 """
 
@@ -113,22 +113,22 @@ def decode_msg(msg: can.Message):
             print(f"[{ts}] [CAN 0x110] WARNING: Malformed Solenoid CMD packet (len={len(data)}, expected 2)")
 
     elif msg_id == CAN_ID_NAV_TELEMETRY:
-        if len(data) == 41:
+        if len(data) in (41, 48):
             ts_us, qw, qx, qy, qz, gx, gy, gz, depth, status = _STRUCT_NAV_TS.unpack(data[:41])
             print(f"[{ts}] [CAN 0x200] Nav [ts={ts_us}us]: Depth={depth:5.2f}m | Gyro=({gx:+.2f}, {gy:+.2f}, {gz:+.2f}) | Quat=({qw:.2f}, {qx:.2f}, {qy:.2f}, {qz:.2f}) | Cal={status}")
-        elif len(data) >= 33:
+        elif len(data) == 33:
             qw, qx, qy, qz, gx, gy, gz, depth, status = _STRUCT_NAV_LEGACY.unpack(data[:33])
             print(f"[{ts}] [CAN 0x200] Nav (Legacy 33B): Depth={depth:5.2f}m | Gyro=({gx:+.2f}, {gy:+.2f}, {gz:+.2f}) | Quat=({qw:.2f}, {qx:.2f}, {qy:.2f}, {qz:.2f}) | Cal={status}")
         else:
-            print(f"[{ts}] [CAN 0x200] WARNING: Malformed Nav Telemetry packet (len={len(data)}, expected 41 or 33)")
+            print(f"[{ts}] [CAN 0x200] WARNING: Malformed Nav Telemetry packet (len={len(data)}, expected 48, 41 or 33)")
 
     elif msg_id == CAN_ID_ENV_TELEMETRY:
-        if len(data) == 17:
+        if len(data) in (17, 20):
             press, hum, temp, leak, rail_mv, rail_ma = _STRUCT_ENV.unpack(data[:17])
             leak_str = "LEAK ALERT!" if leak != 0 else "OK"
             print(f"[{ts}] [CAN 0x210] Env: P={press:6.1f}hPa | Hum={hum:4.1f}% | Temp={temp:4.1f}C | Rail={rail_mv/1000.0:4.2f}V @ {rail_ma}mA | Status={leak_str}")
         else:
-            print(f"[{ts}] [CAN 0x210] WARNING: Malformed Env Telemetry packet (len={len(data)}, expected 17)")
+            print(f"[{ts}] [CAN 0x210] WARNING: Malformed Env Telemetry packet (len={len(data)}, expected 20 or 17)")
 
     elif msg_id == CAN_ID_POWER_TELEMETRY:
         if len(data) == 20:
@@ -137,7 +137,8 @@ def decode_msg(msg: can.Message):
         else:
             print(f"[{ts}] [CAN 0x300] WARNING: Malformed Power Telemetry packet (len={len(data)}, expected 20)")
 
-def main():
+
+def main() -> int:
     parser = argparse.ArgumentParser(description="Purdue ROV CAN FD Telemetry Sniffer")
     parser.add_argument("--interface", default="can0", help="CAN interface (default: can0 or vcan0)")
     args = parser.parse_args()
@@ -146,8 +147,8 @@ def main():
     try:
         bus = can.Bus(channel=args.interface, interface="socketcan", fd=True)
     except Exception as e:
-        print(f"Error opening interface {args.interface}: {e}")
-        return
+        print(f"Error opening interface {args.interface}: {e}", file=sys.stderr)
+        return 1
 
     print("Sniffer running. Press Ctrl+C to exit.\n")
     try:
@@ -155,6 +156,10 @@ def main():
             decode_msg(msg)
     except KeyboardInterrupt:
         print("\nSniffer stopped.")
+    finally:
+        bus.shutdown()
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
