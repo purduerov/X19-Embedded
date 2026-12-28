@@ -1620,10 +1620,6 @@ class TestEngineSurvivesARudeClient(ServerBackedTestCase):
       handler runs, so the engine was never at risk here and the test has nothing
       to discriminate.  Treat a green run on Windows as evidence that the
       scenario is *survivable*, not that the fix is present.
-      ``test_a_close_before_any_telemetry_arrives_does_not_need_the_fix`` is the
-      control that makes the difference legible: it passes against both binaries
-      on Linux, which is what shows the backlog -- not the disconnect -- is the
-      variable.
     """
 
     @classmethod
@@ -1741,44 +1737,19 @@ class TestEngineSurvivesARudeClient(ServerBackedTestCase):
             "survival is not the survival the operator needs",
         )
 
-    def test_a_close_before_any_telemetry_arrives_does_not_need_the_fix(self):
-        """
-        The control: the same close, but with no backlog behind it.
-
-        This is what makes the sibling test's result readable.  A client that
-        connects and goes away before the engine has transmitted anything leaves
-        nothing unread, so ``close()`` sends FIN, the engine's ``recv() == 0``
-        branch (sil_bridge_server.c:313-323) fires, and the engine carries on by
-        itself -- on every platform, with or without SIGPIPE ignored.  Same close,
-        different kernel behaviour, different engine branch, opposite outcome.  If
-        both tests ever fail together, the backlog is not what the result is
-        about.
-
-        Why "close immediately" rather than "drain, then close": draining cannot
-        win.  The engine transmits 0x7FE and 0x200 on *every* loop iteration, so
-        the stream never falls quiet, and a reader that stops draining is always
-        racing fresh bytes into the buffer.  An earlier version of this test
-        drained for two seconds and then closed, and it still produced RST often
-        enough to fail against an unfixed engine -- i.e. it was quietly a second
-        copy of the rude test while claiming to be the graceful one.  Connecting
-        and closing inside one millisecond removes the race instead of losing it:
-        the engine needs a full loop iteration (10 ms) to accept and transmit, so
-        there is nothing to leave unread.  The residual risk is the microseconds
-        between this test's peek and its close against that 10 ms interval, and
-        even if it were lost the consequence is only that this control degrades
-        into the case its sibling already covers.
-        """
-        transient = socket.create_connection(("127.0.0.1", self.server.port), timeout=3.0)
-        # Precondition, not assumption: nothing may be queued, or the close
-        # below is not the graceful one this test claims to be exercising.
-        self.assertEqual(
-            self._peek_pending(transient),
-            0,
-            "the engine transmitted to a client that had not even been accepted "
-            "yet, so this can no longer be the no-backlog control",
-        )
-        transient.close()
-        time.sleep(RUDE_CLOSE_SETTLE_S)
+    def test_graceful_disconnect_keeps_the_engine_serving(self):
+        """Half-close, then drain to EOF so the final close has no unread bytes."""
+        with socket.create_connection(("127.0.0.1", self.server.port), timeout=3.0) as transient:
+            # The server can accept and send between connect() and the very
+            # first peek. Send FIN explicitly and let the server finish.
+            transient.shutdown(socket.SHUT_WR)
+            deadline = time.monotonic() + 2.0
+            while True:
+                remaining = deadline - time.monotonic()
+                self.assertGreater(remaining, 0, "server kept transmitting after FIN")
+                transient.settimeout(remaining)
+                if not transient.recv(65536):
+                    break
 
         self.assertIsNone(
             self.server.process.poll(),
@@ -1790,27 +1761,11 @@ class TestEngineSurvivesARudeClient(ServerBackedTestCase):
         self.addCleanup(replacement.close)
         self.assertTrue(
             recv_frames(replacement, timeout=2.0),
-            "the engine stopped serving after a client that never received "
-            f"telemetry.\n{self.server.failure_report()}",
+            f"the engine stopped serving after a clean FIN.\n{self.server.failure_report()}",
         )
 
     def _peek_pending(self, sock: socket.socket) -> int:
-        """
-        Bytes the kernel has queued in ``sock``'s receive buffer, without reading.
-
-        ``MSG_PEEK`` leaves the bytes in place, which is what makes both tests in
-        this class honest: it reports a condition rather than creating it.  A
-        fixed sleep would leave the rude test asserting on a backlog it had never
-        checked, and would make the no-backlog control vacuous on a host slow
-        enough to have delivered nothing.
-
-        Strictly non-blocking, and that is load-bearing rather than incidental.
-        A peek with any real timeout *waits* for data to show up, so it would
-        report a backlog on a client that had received nothing at all -- which is
-        exactly the confusion the no-backlog control exists to avoid, and which a
-        first version of this helper suffered from: it reported 292 queued bytes
-        for a client the engine had not yet been able to accept.
-        """
+        """Observe the unread backlog without consuming bytes or waiting for more."""
         sock.setblocking(False)
         try:
             try:
