@@ -45,6 +45,7 @@ import threading
 import time
 import unittest
 from typing import List, Tuple
+from unittest.mock import patch
 
 from pathlib import Path
 
@@ -193,6 +194,7 @@ class _RecordingClient:
     def __init__(self, control_state: ControlState = ControlState.ARMED,
                  connected: bool = True, estop_latched: bool = False) -> None:
         self.connected = connected
+        self.engine_stopped = False
         self.control_state = control_state
         self.estop_latched = estop_latched
         self.pwms: List[int] = list(NEUTRAL_PWMS)
@@ -267,13 +269,18 @@ class _RecordingClient:
         return self._record("stop_control_loop", send_neutral)
 
     # -- transport ------------------------------------------------------
-    def start_server_process(self) -> bool:
-        self.calls.append(("start_server_process", ()))
+    def restart_engine(self, settle_s: float) -> bool:
+        self.calls.append(("restart_engine", (settle_s,)))
+        return True
+
+    def start_server_process(self, *, automatic: bool = False) -> bool:
+        self.calls.append(("start_server_process", (automatic,)))
         self.started_server = True
         return True
 
     def stop_server_process(self) -> None:
         self.calls.append(("stop_server_process", ()))
+        self.engine_stopped = True
         self.connected = False
 
     def connect(self) -> bool:
@@ -495,6 +502,17 @@ class TestDashboardAppModule(unittest.TestCase):
 
     def test_dashboard_app_imports_and_exposes_main(self):
         self.assertTrue(callable(dashboard_app.main))
+
+    def test_command_preview_uses_signed_throttle_in_both_the_table_and_payload(self):
+        rows, payload = dashboard_app.thruster_command_preview(NEUTRAL_PWMS)
+        self.assertEqual(bytes.fromhex(payload), bytes(16))
+        self.assertTrue(all(row["Throttle"] == 0 and row["LE Hex"] == "00 00" for row in rows))
+        pwms = [1000, 1100, 1499, 1500, 1501, 1600, 1900, 2000]
+        rows, payload = dashboard_app.thruster_command_preview(pwms)
+        self.assertEqual([row["Throttle"] for row in rows], [-1000, -800, -2, 0, 2, 200, 800, 1000])
+        self.assertEqual(payload, "18 FC E0 FC FE FF 00 00 02 00 C8 00 20 03 E8 03")
+        self.assertEqual(" ".join(row["LE Hex"] for row in rows), payload)
+        self.assertEqual(bytes.fromhex(payload), ThrusterCommand(pwm_us=pwms).pack())
 
     def test_control_handlers_are_module_level_functions(self):
         """
@@ -1006,6 +1024,19 @@ class TestDashboardHandlerWiring(unittest.TestCase):
         self.assertNotIn("start_server_process", [name for name, _ in client.calls])
         self.assertNotIn("connect", [name for name, _ in client.calls])
 
+    def test_stop_engine_survives_automatic_refresh_without_an_estop(self):
+        client = SilDashboardClient()
+        dashboard_app.stop_engine(client)
+        with (
+            patch("sil_dashboard_client.server_executable", return_value=None) as find,
+            patch("sil_dashboard_client.socket.socket") as sock,
+        ):
+            for _ in range(3):
+                self.assertFalse(dashboard_app.ensure_transport(client))
+            self.assertFalse(client.start_server_process(automatic=True))
+            find.assert_not_called()
+            sock.assert_not_called()
+
     def test_restart_engine_is_the_explicit_path_that_clears_the_latch(self):
         """
         Invariant: restarting the engine is the only dashboard action that
@@ -1014,10 +1045,17 @@ class TestDashboardHandlerWiring(unittest.TestCase):
         client = _RecordingClient(control_state=ControlState.ESTOP,
                                   connected=False, estop_latched=True)
         self.assertTrue(dashboard_app.restart_engine(client, settle_s=0.0))
-        self.assertEqual(
-            [name for name, _ in client.calls],
-            ["stop_server_process", "start_server_process", "connect"],
-        )
+        self.assertEqual(client.calls, [("restart_engine", (0.0,))])
+
+    def test_failed_start_does_not_attach_to_an_unrelated_listener(self):
+        for operation in (dashboard_app.ensure_transport, lambda c: dashboard_app.restart_engine(c, settle_s=0.0)):
+            client = SilDashboardClient()
+            with (
+                patch("sil_dashboard_client.server_executable", return_value=None),
+                patch.object(client, "connect") as connect,
+            ):
+                self.assertFalse(operation(client))
+            connect.assert_not_called()
 
     def test_auto_refresh_loop_sends_no_second_command(self):
         """
@@ -1115,10 +1153,8 @@ class TestDashboardHandlerWiring(unittest.TestCase):
         """
         Invariant: a latched E-stop cannot be cleared by a transport hiccup.
 
-        ``SilDashboardClient.connect()`` clears the E-stop latch.  If the UI
-        reconnected automatically whenever the transport looked down, a reader
-        error would silently disarm a tripped emergency break with no operator
-        action.  The reconnect therefore requires an explicit button press.
+        The operator must explicitly restart a stopped engine. An automatic
+        render should leave both the process and the transport alone.
         """
         client = _RecordingClient(control_state=ControlState.ESTOP, connected=False,
                                   estop_latched=True)
@@ -1357,13 +1393,12 @@ class TestDashboardHandlerWiring(unittest.TestCase):
 
     def test_the_latch_property_states_the_caller_requirement_it_imposes(self):
         """
-        The docstring is the contract for the next caller, and the requirement is
-        easy to miss: any successful ``connect()`` clears the latch, so a caller
-        that reconnects without asking first disarms a tripped emergency break.
+        The next UI caller needs to distinguish connection from engine start.
         """
         doc = inspect.getdoc(SilDashboardClient.estop_latched.fget) or ""
         self.assertIn("BEFORE RECONNECTING", doc)
-        self.assertIn("clears the latch", doc)
+        self.assertIn("Reconnecting preserves the latch", doc)
+        self.assertIn("explicit start clears the latch", doc)
 
     def test_the_latch_gate_does_not_depend_on_the_displayed_state(self):
         """
@@ -1395,8 +1430,8 @@ class TestDashboardHandlerWiring(unittest.TestCase):
                 client = _RecordingClient(control_state=state, connected=False)
                 self.assertTrue(dashboard_app.ensure_transport(client))
                 self.assertEqual(
-                    [name for name, _ in client.calls],
-                    ["start_server_process", "connect"],
+                    client.calls,
+                    [("start_server_process", (True,)), ("connect", ())],
                 )
 
     def test_ensure_transport_leaves_a_live_connection_alone(self):
@@ -1826,18 +1861,14 @@ class TestDashboardHandlersAgainstRealClient(unittest.TestCase):
         Invariant: the real client's latch survives "Stop Engine" and the next
         automatic render.
 
-        This is the I-1 hole: ``stop_server_process()`` calls ``disconnect()``,
-        which overwrites ``control_state`` with ``DISCONNECTED`` while leaving the
-        latch set.  A gate that read ``control_state`` would therefore start a
-        new engine on the next render, and ``start_server_process()`` clears the
-        latch -- disarming a tripped emergency break as the side effect of an
-        operator asking for the engine to be shut *down*.
+        ``stop_server_process()`` sets the visible state to DISCONNECTED.
+        The UI still needs to honor the independent stop latch.
 
         The engine calls are recorded rather than delegated, so the test stays
         hermetic and cannot actually launch the native simulator.
         """
         engine_calls = []
-        self.client.start_server_process = lambda: (
+        self.client.start_server_process = lambda **_: (
             engine_calls.append("start_server_process"), True
         )[1]
         self.client.connect = lambda: (engine_calls.append("connect"), True)[1]
@@ -1871,38 +1902,20 @@ class TestDashboardHandlersAgainstRealClient(unittest.TestCase):
         )
         self.assertTrue(self.client.estop_latched, "the latch must still be set")
 
-    def test_restart_engine_clears_the_latch_for_real(self):
-        """
-        Invariant: the operator's documented escape hatch works.
-
-        ``restart_engine`` is the one dashboard action allowed to start a new
-        engine, and ``start_server_process()`` is what clears the latch.  Only
-        the engine start is recorded, so no simulator is launched, but the latch
-        clear itself is the real client's own behaviour.
-        """
+    def test_failed_explicit_restart_keeps_the_latch(self):
         self.assertTrue(self.client.request_emergency_break())
+        with patch("sil_dashboard_client.server_executable", return_value=None):
+            self.assertFalse(dashboard_app.restart_engine(self.client, settle_s=0.0))
         self.assertTrue(self.client.estop_latched)
-
-        def _fake_start() -> bool:
-            # Mirror the real start_server_process(), which clears the latch.
-            self.client._estop_latched = False
-            return True
-
-        self.client.start_server_process = _fake_start
-        dashboard_app.restart_engine(self.client, settle_s=0.0)
-        self.assertFalse(
-            self.client.estop_latched,
-            "Restart Engine is the documented way out of a latched E-stop",
-        )
+        self.assertFalse(self.client.connected)
 
     def _reset_to_armed(self) -> None:
         """
         Return the shared fixture to a clean armed transport between subtests.
 
         Done by hand rather than via ``disconnect()``/``connect()``: a real
-        reconnect would dial a port that is not listening, and ``connect()``
-        clearing the E-stop latch is exactly the behaviour under test
-        elsewhere, so it must not be used as test setup here.
+        reconnect would dial a port that is not listening. Reset the test-only
+        transport and its local latch together.
         """
         self.client._control_stop.set()
         thread = self.client._control_thread
@@ -2495,8 +2508,6 @@ class _StreamlitFakeClient(_RecordingClient):
         self.emergency_break_tripped = False
         self.emergency_break_requested = False
         self.last_rx_monotonic: dict = {}
-        self.pipeline_core_pwms = list(NEUTRAL_PWMS)
-        self.pipeline_core_can_hex = ""
         self.pipeline_core_to_surface = {
             "depth": 0.0, "temp": 0.0, "gyro_x": 0.0, "gyro_y": 0.0, "gyro_z": 0.0,
             "accel_x": 0.0, "accel_y": 0.0, "accel_z": 9.81, "timestamp_us": 0,

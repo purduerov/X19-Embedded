@@ -60,7 +60,7 @@ from tools.rov_can.protocol import (
     unpack_sil_output_status,
 )
 from tools.rov_can.pacing import ControlStop
-from tools.rov_can.sil import server_executable
+from tools.rov_can.sil import SERVER_START_TIMEOUT_S, server_executable
 
 # --- Deadman control constants -------------------------------------------------
 # These mirror the firmware in shared/include/rov_parameters.h.  They are the
@@ -85,18 +85,8 @@ class ControlState(str, Enum):
     """
     Explicit dashboard deadman state.
 
-        DISCONNECTED --connect()--> ARMED --non-neutral cmd--> RUNNING
-              ^                       ^                        |
-              |                       +-- neutral cmd / stop --+
-              |                       +-- explicit request_stop-+
-              |                                                |
-              +-- disconnect / transport loss -------------------+
-              |                                                |
-              +-- emergency break, from any state --------------> ESTOP
-
-    * ``DISCONNECTED``: no SIL transport. No frame is ever sent. Written by
-      ``connect()`` on failure, ``disconnect()``, and the worker when it finds
-      the transport gone.
+    * ``DISCONNECTED`` covers both a closed transport and a connection
+      waiting for its first output snapshot. Commands are disabled.
     * ``STOPPED``: an explicit ``request_stop()``, or a worker fault, cancelled
       the held command. ``_last_command`` is neutral and no worker is running.
     * ``ARMED``: transport up, no non-neutral command held, and deliberately
@@ -109,10 +99,9 @@ class ControlState(str, Enum):
     * ``RUNNING``: a non-neutral command is held and resent every 50 ms (20 Hz).
       The refreshed heartbeat is what keeps the board out of its failsafe while
       the operator is commanding thrust.
-    * ``ESTOP``: the authorized emergency frame was sent and the outputs are
-      forced neutral. This state LATCHES: it is never downgraded by a later
-      stop, worker fault, or transport error, and only ``connect()`` (a new
-      transport) or ``start_server_process()`` (a new engine) clears it.
+    * ``ESTOP`` inhibits commands after a local request, an incoming
+      stop or an active brake readback. Only the readback confirms the
+      simulated brake. The latch survives a disconnect and reconnect.
     """
 
     DISCONNECTED = "disconnected"
@@ -125,11 +114,11 @@ class ControlState(str, Enum):
 CAN_ID_MAP = {
     CAN_ID_EMERGENCY_BREAK: ("EMERGENCY_BREAK", "Emergency stop request"),
     CAN_ID_EFUSE_FAULT_ALERT: ("EFUSE_FAULT_ALERT", "Priority 0: Power Slab Fault"),
-    CAN_ID_THRUSTER_CMD: ("THRUSTER_CMD", "Priority 1: 8x ESC PWMs"),
+    CAN_ID_THRUSTER_CMD: ("THRUSTER_CMD", "Priority 1: 8 signed throttles"),
     CAN_ID_SOLENOID_CMD: ("SOLENOID_CMD", "Priority 1: 10-Ch Solenoids"),
     CAN_ID_NAV_TELEMETRY: ("NAV_TELEMETRY", "Priority 2: 100 Hz IMU + Depth"),
-    CAN_ID_ENV_TELEMETRY: ("ENV_TELEMETRY", "Priority 2: 10 Hz Leak & Temp"),
-    CAN_ID_POWER_TELEMETRY: ("POWER_TELEMETRY", "Priority 3: 20 Hz Power Slab"),
+    CAN_ID_ENV_TELEMETRY: ("ENV_TELEMETRY", "1 Hz SIL enclosure data and immediate leak flags"),
+    CAN_ID_POWER_TELEMETRY: ("POWER_TELEMETRY", "1 Hz SIL power data"),
     CAN_ID_SIL_OUTPUT_STATUS: ("SIL_OUTPUT_STATUS", "SIL-only mocked output snapshot"),
 }
 
@@ -219,9 +208,14 @@ class SilDashboardClient:
         self.port = port
         self.sock: Optional[socket.socket] = None
         self.server_proc: Optional[subprocess.Popen] = None
+        self.engine_stopped = False
         self.connected = False
         self.running = False
         self.lock = threading.Lock()
+        # Multiple dashboard sessions share this client. Never join workers
+        # under the state lock they use to finish a packet.
+        self._lifecycle_lock = threading.RLock()
+        self._stop_generation = 0
         # Serializes socket writes only. It is deliberately NOT the state lock:
         # holding self.lock across a blocking sendall would stall _rx_loop and
         # blind the dashboard to telemetry exactly when something has gone wrong.
@@ -243,8 +237,8 @@ class SilDashboardClient:
         self._last_logged_time: Dict[int, float] = {}
 
         # Live vehicle state
-        self.pwms = [1500] * 8
-        self.actual_pwms = [1500] * 8
+        self.pwms = list(NEUTRAL_PWMS)
+        self.actual_pwms = list(NEUTRAL_PWMS)
         self.solenoid_mask = 0
         self.actual_solenoid_mask = 0
         # Why the last send_solenoids() refused, for the UI to show. None means the
@@ -266,13 +260,14 @@ class SilDashboardClient:
         self.pipeline_surface_cmd: Dict[str, Any] = {
             "surge": 0.0, "sway": 0.0, "heave": 0.0,
             "yaw": 0.0, "pitch": 0.0, "roll": 0.0,
-            "timestamp_us": int(time.time() * 1e6),
-            "raw_hex": "08 00 15 00 00 00 00",
+            "timestamp_us": 0, "raw_hex": "", "raw_bytes": b"",
         }
-        self.pipeline_core_pwms: List[int] = [1500] * 8
-        self.pipeline_core_can_hex: str = "DC 05 DC 05 DC 05 DC 05 DC 05 DC 05 DC 05 DC 05"
-        self.pipeline_core_to_surface: Dict[str, Any] = {
-            "timestamp_us": int(time.time() * 1e6),
+        self.pipeline_core_to_surface = self._empty_preview()
+
+    @staticmethod
+    def _empty_preview() -> Dict[str, Any]:
+        return {
+            "timestamp_us": 0,
             "depth": None,
             "temp": None,
             "gyro_x": 0.0,
@@ -284,151 +279,141 @@ class SilDashboardClient:
             "raw_hex": "",
         }
 
-    def start_server_process(self) -> bool:
-        executable = server_executable()
-        if executable is None:
-            return False
-        if self.server_proc is None or self.server_proc.poll() is not None:
-            self.server_proc = subprocess.Popen(
-                [str(executable), "--port", str(self.port)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-            )
-            stdout_reader = threading.Thread(target=self._read_c_stdout, args=(self.server_proc.stdout,), daemon=True)
-            stdout_reader.start()
-            # Restarting the engine is one of the two explicit, operator-driven
-            # ways out of a latched ESTOP (the other is a fresh connect()).
-            self._estop_latched = False
-            time.sleep(0.4)
-            return True
-        return True
+    def restart_engine(self, settle_s: float = 0.3) -> bool:
+        """Restart and reconnect as one operation across dashboard sessions."""
+        generation = self._stop_generation
+        with self._lifecycle_lock:
+            self.stop_server_process()
+            time.sleep(settle_s)
+            return self._start_server_process(generation) and self.connect()
 
-    def _read_c_stdout(self, stream):
-        # Each reader owns its original pipe, even across rapid restarts.
+    def start_server_process(self, *, automatic: bool = False) -> bool:
+        """Only an explicit start of a new local engine can release an old stop."""
+        return self._start_server_process(None if automatic else self._stop_generation)
+
+    def _start_server_process(self, reset_generation: Optional[int]) -> bool:
+        with self._lifecycle_lock:
+            # Recheck here in case another tab stopped while we waited.
+            if self.engine_stopped and reset_generation is None:
+                return False
+            with self.lock:
+                if self._estop_latched and reset_generation != self._stop_generation:
+                    return False
+            if self.server_proc is not None and self.server_proc.poll() is None:
+                return True
+            executable = server_executable()
+            if not executable or self.connected or self.host not in ("127.0.0.1", "localhost"):
+                return False
+            try:
+                child = subprocess.Popen(
+                    [str(executable), "--port", str(self.port)],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                )
+            except OSError:
+                return False
+            self.server_proc = child
+            listening = threading.Event()
+            threading.Thread(target=self._read_c_stdout, args=(child.stdout, listening), daemon=True).start()
+            deadline = time.monotonic() + SERVER_START_TIMEOUT_S
+            while not listening.wait(0.05):
+                if child.poll() is not None or time.monotonic() >= deadline:
+                    break
+            if not listening.is_set() or child.poll() is not None:
+                self.stop_server_process(manual=False)
+                return False
+            self.engine_stopped = False
+            with self.lock:
+                if reset_generation == self._stop_generation:
+                    self._estop_latched = False
+                    self.emergency_break_requested = self.emergency_break_tripped = False
+            return True
+
+    def _read_c_stdout(self, stream, listening: threading.Event):
+        # Only a successful bind and listen in this child produce this line.
+        expected = f"Listening for Dashboard / Pi Companion on 127.0.0.1:{self.port}"
         with stream:
             for line in stream:
                 stripped = line.strip()
+                if stripped == expected:
+                    listening.set()
                 if stripped:
                     with self.lock:
                         self.c_stdout_log.append(f"[{time.strftime('%H:%M:%S')}] {stripped}")
 
-    def stop_server_process(self):
-        self.disconnect()
-        if self.server_proc and self.server_proc.poll() is None:
-            self.server_proc.terminate()
-            try:
-                self.server_proc.wait(timeout=1.5)
-            except subprocess.TimeoutExpired:
-                self.server_proc.kill()
-                self.server_proc.wait()
-        self.server_proc = None
+    def stop_server_process(self, *, manual: bool = True):
+        with self._lifecycle_lock:
+            if manual:
+                self.engine_stopped = True
+            self.disconnect()
+            if self.server_proc and self.server_proc.poll() is None:
+                self.server_proc.terminate()
+                try:
+                    self.server_proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    self.server_proc.kill()
+                    self.server_proc.wait()
+            self.server_proc = None
 
     def connect(self) -> bool:
-        with self.lock:
+        """Wait for this transport's first output status before accepting commands."""
+        with self._lifecycle_lock:
             if self.connected:
                 return True
-        # A reconnect can arrive while a worker from the PREVIOUS transport is
-        # still running.  The rx thread can end on its own for any reason --
-        # ``_rx_loop`` sets ``connected = False`` on every exit path, including a
-        # socket error -- and the 20 Hz worker is not watching that, so it keeps
-        # running and keeps transmitting.
-        #
-        # The body below installs a FRESH ``_control_stop`` and clears
-        # ``_control_thread``.  Doing that while a worker is alive orphans it: its
-        # thread object is no longer referenced, and the event it is waiting on is
-        # no longer reachable either, so ``stop_control_loop`` can neither signal
-        # it nor join it.  It then keeps pushing the command it was holding onto
-        # the NEW transport while this object reports ``ARMED`` and a neutral
-        # ``_last_command`` -- a stale reference presented as a clean state, and a
-        # non-neutral command on the wire behind a dashboard that says it is
-        # parked.  So the old worker is stopped and joined first.
-        #
-        # Deliberately BEFORE taking ``self.lock``, never inside the block below:
-        # ``stop_control_loop`` reaches ``_transition_stopped``, which takes
-        # ``self.lock`` itself, and ``self.lock`` is a plain non-reentrant
-        # ``Lock``, so a join under it would deadlock.
-        if self._control_thread is not None:
-            self.stop_control_loop(send_neutral=False)
-        with self.lock:
-            if self.connected:
-                return True
-            s = None
-            stale = self.sock
+            # A previous reader may have exited on its own while the control
+            # worker was still sending. Keep its event reachable until it exits.
+            self.disconnect()
+            if self._control_thread is not None or self.worker_thread is not None:
+                return False
+            sock = None
             try:
-                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.connect((self.host, self.port))
-                s.setblocking(False)
-                self.sock = s
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.settimeout(SERVER_START_TIMEOUT_S)
+                sock.connect((self.host, self.port))
+                sock.setblocking(False)
+            except OSError:
+                if sock is not None:
+                    sock.close()
+                return False
+
+            ready = threading.Event()
+            with self.lock:
+                self.sock = sock
                 self.last_rx_monotonic.clear()
                 self.output_status_received_monotonic = None
                 self.nav_data = self.env_data = self.power_data = None
-                self.connected = True
-                self.running = True
-                # A genuinely new transport is the operator explicitly
-                # reconnecting, so it clears a latched ESTOP and hands the
-                # control path back in a neutral, non-RUNNING state.
-                self._estop_latched = False
-                self.emergency_break_tripped = False
-                self.emergency_break_requested = False
+                self.history_depth.clear()
+                self.history_time.clear()
+                self.pipeline_core_to_surface = self._empty_preview()
+                self.emergency_break_tripped = self.emergency_break_requested = False
                 self.solenoid_mask = 0
                 self._last_command = list(NEUTRAL_PWMS)
                 self._control_stop = threading.Event()
-                self._control_thread = None
-                self.control_state = ControlState.ARMED
-                self.worker_thread = threading.Thread(target=self._rx_loop, daemon=True)
+                self.running = True
+                self.worker_thread = threading.Thread(target=self._rx_loop, args=(sock, ready), daemon=True)
                 self.worker_thread.start()
-                # The socket this one replaces is closed, not overwritten. Its
-                # reader is already gone -- ``connected`` was False, which only
-                # ``_rx_loop``'s own exit or ``disconnect()`` sets, and
-                # ``disconnect()`` closes it itself -- so nothing is reading it,
-                # and dropping the last reference leaked a descriptor on every
-                # reconnect. Same ordering as ``disconnect()``, which also closes
-                # a socket its reader may still be waking from.
-                if stale is not None:
-                    try:
-                        stale.close()
-                    except OSError:
-                        pass
+            if ready.wait(SERVER_START_TIMEOUT_S) and self.connected:
                 return True
-            except (ConnectionRefusedError, OSError):
-                if s is not None:
-                    try:
-                        s.close()
-                    except OSError:
-                        pass
-                # The socket this attempt replaces is closed here too, not only on
-                # the success path: ``self.sock = None`` below would otherwise drop
-                # the last reference to it and leak a descriptor on every failed
-                # reconnect, which is the case an operator hits repeatedly when
-                # they are trying to reach an engine that is not there.
-                if stale is not None:
-                    try:
-                        stale.close()
-                    except OSError:
-                        pass
-                self.sock = None
-                self.connected = False
-                self.control_state = ControlState.DISCONNECTED
-                return False
+            self.disconnect()
+            return False
 
     def disconnect(self):
-        # Stop transmitting BEFORE the socket goes away, so no frame can be
-        # written to a closing transport. The neutral frame is deliberately not
-        # sent here: the firmware heartbeat watchdog is what guarantees neutral
-        # once the transport is gone, and writing to a dead socket cannot.
-        self.running = False
-        self.stop_control_loop(send_neutral=False)
-        with self.lock:
-            if self.sock:
+        with self._lifecycle_lock:
+            with self.lock:
+                self.running = self.connected = False
+                reader, sock = self.worker_thread, self.sock
+                self.sock = None
+            self.stop_control_loop(send_neutral=False)
+            if sock is not None:
                 try:
-                    self.sock.close()
+                    sock.close()
                 except OSError:
                     pass
-                self.sock = None
-            self.connected = False
-            self.control_state = ControlState.DISCONNECTED
+            if reader is not None and reader is not threading.current_thread():
+                reader.join(timeout=CONTROL_JOIN_TIMEOUT_S)
+                if not reader.is_alive():
+                    self.worker_thread = None
+            with self.lock:
+                self.control_state = ControlState.DISCONNECTED
 
     def send_surface_pilot_command(self, surge: float, sway: float, heave: float, yaw: float, pitch: float = 0.0, roll: float = 0.0) -> bool:
         """
@@ -443,7 +428,6 @@ class SilDashboardClient:
         """
         timestamp_us = int(time.time() * 1e6)
         raw_pb_bytes = b""
-        raw_pb_hex = ""
 
         if HAVE_PROTOBUF and telemetry_pb2:
             try:
@@ -457,29 +441,22 @@ class SilDashboardClient:
                     yaw=float(yaw),
                 )
                 raw_pb_bytes = cmd_proto.SerializeToString()
-                raw_pb_hex = " ".join(f"{b:02X}" for b in raw_pb_bytes)
             except Exception:
-                raw_pb_hex = f"Surge={surge:+.2f} Sway={sway:+.2f} Heave={heave:+.2f} Yaw={yaw:+.2f}"
-        else:
-            raw_pb_hex = f"Surge={surge:+.2f} Sway={sway:+.2f} Heave={heave:+.2f} Yaw={yaw:+.2f}"
+                # The optional schema can be absent or incompatible. Only
+                # serialized bytes belong in the wire preview.
+                pass
 
         pwms = compute_thrust_allocation(surge, sway, heave, yaw, pitch, roll)
-        cmd = ThrusterCommand(pwm_us=pwms)
-        can_payload = cmd.pack()
-        can_hex = " ".join(f"{b:02X}" for b in can_payload)
-
         with self.lock:
-            if self._estop_latched:
+            if self._estop_latched or not self.connected or self.sock is None:
                 return False
             self.pipeline_surface_cmd = {
                 "surge": surge, "sway": sway, "heave": heave,
                 "yaw": yaw, "pitch": pitch, "roll": roll,
                 "timestamp_us": timestamp_us,
-                "raw_hex": raw_pb_hex or "08 00 15 00 00 00 00",
+                "raw_hex": raw_pb_bytes.hex(" ").upper(),
                 "raw_bytes": raw_pb_bytes,
             }
-            self.pipeline_core_pwms = list(pwms)
-            self.pipeline_core_can_hex = can_hex
 
         return self.send_pwms(pwms)
 
@@ -572,7 +549,7 @@ class SilDashboardClient:
                 daemon=True,
             )
             self._control_thread = thread
-        thread.start()
+            thread.start()
         return True
 
     def stop_control_loop(self, send_neutral: bool = True) -> bool:
@@ -583,14 +560,16 @@ class SilDashboardClient:
         Returns False only if a worker refused to stop within the join timeout,
         which is a test failure, not a normal outcome.
         """
-        thread = self._control_thread
-        self._control_stop.set()
+        with self.lock:
+            thread = self._control_thread
+            self._control_stop.set()
         joined = True
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=CONTROL_JOIN_TIMEOUT_S)
             joined = not thread.is_alive()
-        if joined:
-            self._control_thread = None
+        with self.lock:
+            if joined and self._control_thread is thread:
+                self._control_thread = None
         # _transition_stopped also sets _control_stop and clears the command; it
         # deliberately does not join, so the worker may call it on its own way out.
         self._transition_stopped(send_neutral=send_neutral)
@@ -625,23 +604,11 @@ class SilDashboardClient:
         """
         True while the emergency-break latch is holding.
 
-        Read-only on purpose: the latch is set by
-        :meth:`request_emergency_break`, a recognized incoming stop or a brake
-        readback. It is cleared only by
-        :meth:`start_server_process` (a new engine) or :meth:`connect` (a new
-        transport).  A UI has to be able to *ask* whether the latch is holding --
-        to refuse an automatic reconnect that would silently disarm it -- without
-        being able to set it.
-
-        CALLERS MUST GATE ON THIS BEFORE RECONNECTING.  Any successful
-        :meth:`connect` clears the latch, so a client that reconnects
-        automatically will disarm a tripped emergency break with no operator
-        action; the dashboard is the one caller in this repository and it gates on
-        this property in ``dashboard_app.ensure_transport`` before it ever reaches
-        ``start_server_process`` or ``connect``.  A new caller that reconnects on a
-        timer, or on a transport error, has to do the same or the latch is not an
-        interlock.  This is the contract the plan specified, so the behaviour is
-        unchanged and only the requirement on callers is stated.
+        A local stop, a recognized incoming stop or an active brake readback
+        sets this latch. Check it BEFORE RECONNECTING so an automatic render
+        leaves a stopped engine alone. Reconnecting preserves the latch.
+        Only a confirmed new engine after an explicit start clears the latch,
+        and a newer stop during startup takes priority.
 
         ``control_state`` cannot answer this question: :meth:`disconnect`
         overwrites it with ``DISCONNECTED`` while leaving the latch set, so a
@@ -730,12 +697,10 @@ class SilDashboardClient:
         with self.lock:
             if self._estop_latched:
                 return False
-            self.pwms = list(validated)
-            payload = command.pack()
-            self.pipeline_core_can_hex = " ".join(f"{b:02X}" for b in payload)
             if not self.connected or self.sock is None:
                 self.control_state = ControlState.DISCONNECTED
                 return False
+            self.pwms = list(validated)
             self._last_command = list(validated)
             if not neutral:
                 self.control_state = ControlState.RUNNING
@@ -766,6 +731,7 @@ class SilDashboardClient:
     def _latch_estop(self) -> None:
         """Inhibit motion locally without waiting for the sender or claiming a board response."""
         with self.lock:
+            self._stop_generation += 1
             self._estop_latched = True
             self.control_state = ControlState.ESTOP
             self._last_command = list(NEUTRAL_PWMS)
@@ -778,8 +744,8 @@ class SilDashboardClient:
         Trip the authorized emergency break and latch ESTOP.
 
         Node 2 only accepts 0xAA 0x55 (PR #46), so those bytes are sent exactly
-        as the firmware requires. The state latches until connect() or
-        start_server_process(): a latched ESTOP refuses every later command.
+        as the firmware requires. The stop survives reconnects until an
+        explicit start successfully launches a fresh local engine.
         """
         self._latch_estop()
         # Stop the worker without a neutral frame first: the emergency frame is
@@ -839,15 +805,15 @@ class SilDashboardClient:
             if self._estop_latched:
                 self.last_solenoid_refusal = "Emergency stop is latched."
                 return False
+            if not self.connected or self.sock is None:
+                self.last_solenoid_refusal = "No live SIL output snapshot."
+                return False
             self.solenoid_mask = requested
-            solenoid_mask = self.solenoid_mask
-        if not self.connected or self.sock is None:
-            return False
-        cmd = SolenoidCommand(solenoid_mask=solenoid_mask)
+        cmd = SolenoidCommand(solenoid_mask=requested)
         payload = cmd.pack()
         try:
             self._send_frame(
-                "Core -> STM32", CAN_ID_SOLENOID_CMD, payload, f"Bitmask: 0x{solenoid_mask:04X}"
+                "Core -> STM32", CAN_ID_SOLENOID_CMD, payload, f"Bitmask: 0x{requested:04X}"
             )
         except OSError:
             self.connected = False
@@ -877,14 +843,16 @@ class SilDashboardClient:
         )
         self.packet_log.append(rec)
 
-    def _rx_loop(self):
+    def _rx_loop(self, sock=None, ready: Optional[threading.Event] = None):
+        sock = self.sock if sock is None else sock
         buf = bytearray()
-        while self.running and self.connected and self.sock:
+        starting = ready is not None
+        while self.running and (starting or self.connected) and sock is not None and self.sock is sock:
             try:
-                rlist, _, _ = select.select([self.sock], [], [], 0.05)
+                rlist, _, _ = select.select([sock], [], [], 0.05)
                 if not rlist:
                     continue
-                chunk = self.sock.recv(SIL_PACKET_SIZE * 4)
+                chunk = sock.recv(SIL_PACKET_SIZE * 4)
                 if not chunk:
                     break
                 for can_id, payload in read_sil_frames(buf, chunk):
@@ -987,6 +955,20 @@ class SilDashboardClient:
                     self.last_rx_monotonic[can_id] = time.monotonic()
                     self._record_packet("STM32 -> Core", can_id, payload, summary)
 
+                # Process the whole batch, including any stop alert following
+                # the first snapshot, before publishing the connection.
+                if starting and self.output_status_received_monotonic is not None:
+                    with self.lock:
+                        if not self.running or self.sock is not sock:
+                            break
+                        self.control_state = ControlState.ESTOP if self._estop_latched else ControlState.ARMED
+                        self.connected = True
+                        starting = False
+                    ready.set()
             except Exception:
                 break
-        self.connected = False
+        with self.lock:
+            if self.sock is sock:
+                self.connected = False
+        if ready is not None:
+            ready.set()

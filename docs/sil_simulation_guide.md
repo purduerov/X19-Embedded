@@ -187,7 +187,9 @@ python tests/sil_companion_bridge/test_full_system_sil.py
 ```
 
 ### Interactive Testing Dashboard (Streamlit GUI)
-To interactively test thrusters, toggle pneumatic solenoids, inject fault conditions (e-breaks, leaks), and inspect live 100 Hz navigation, environmental, and power telemetry via browser UI:
+The browser dashboard shows 100 Hz navigation. The simulator forwards
+the first enclosure and power samples immediately, then limits each
+stream to 1 Hz. Leak flags bypass the enclosure rate limit.
 ```powershell
 cd X19-Embedded
 python tests/sil_dashboard/run_dashboard.py
@@ -202,6 +204,12 @@ provides controls for eight simulated thrusters and five double-acting
 valves. The PWM sliders display a compatibility view. A value of 1500 µs
 maps to signed throttle zero on the wire. Emergency stop tests the simulated
 brake latch. The dashboard cannot establish physical cutoff.
+
+The dashboard waits for its own simulator to report a successful bind,
+then for a fresh `0x7FE` output snapshot before it accepts commands. If
+the local port is occupied, startup fails and leaves that session alone.
+**Stop Engine** keeps the simulator off across browser refreshes until
+you choose **Restart Engine**.
 
 ### Per-Node and Whole-Vehicle Stimulus Checks
 
@@ -422,9 +430,10 @@ The dashboard and companion bridge recognize the same prefixes as Node 2.
 An emergency request starts with `AA 55` on `0x001`. An eFuse alert starts
 with `EF 01` on `0x005` and carries fault flags in byte 2. These requests
 inhibit further thrust and valve commands. Only the SIL output-status
-frame confirms the simulated brake state. A dashboard reconnect resets
-its local latch. A running engine with the brake still set will report it
-again. Restart that engine before testing motion.
+frame confirms the simulated brake state. Disconnecting or reconnecting
+preserves a dashboard stop. Use **Restart Engine** to start a fresh
+simulation. A failed launch or another stop during startup leaves the
+latch set.
 
 **All Stop sends neutral once and stops the worker.** Continuously resending neutral would keep the heartbeat alive and prevent the watchdog from releasing the solenoids. Each browser tab keeps its own command baseline so opening a second tab cannot silently resume held thrust.
 
