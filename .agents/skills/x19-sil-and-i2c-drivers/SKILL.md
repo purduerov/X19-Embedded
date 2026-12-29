@@ -19,10 +19,16 @@ description: >-
 ```bash
 python rov.py test --suite driver --compact
 python rov.py test --suite safety --compact
-python rov.py can sniff --sil localhost:8765
+python rov.py test --python-sil protocol --compact
+python rov.py test --python-sil dashboard -k reconnect --compact
 ```
+
+For a simulator you own with no other client attached, use
+`python rov.py can --sil :8765 sniff -t 2`. A new connection displaces the
+current client. Omitting `--sil` selects SocketCAN. The `pwm` command
+accepts signed throttle from −1000 to +1000 with zero for stop.
 
 ## 3. References
 
 - `docs/sil_simulation_guide.md`
-- `docs/superpowers/specs/2026-10-15-injected-i2c-bus-driver-architecture.md` (check `docs/INDEX.md` for exact filenames)
+- `docs/superpowers/specs/2026-10-15-injected-i2c-bus-driver-architecture-design.md`

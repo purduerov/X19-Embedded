@@ -33,7 +33,12 @@ python rov.py check --build-only --json
 python rov.py check
 ```
 
-In VS Code install the recommended extensions: **STM32CubeIDE for Visual Studio Code**, **CMake Tools**, and **C/C++**. The flash tasks and `rov` CLI automatically search standard installation paths for `STM32_Programmer_CLI`.
+Use the [workspace recommendations](../.vscode/extensions.json). Install
+**CMake Tools** and **C/C++** for development and **Cortex-Debug** for
+ST-Link debugging. The repository uses root presets and named tasks.
+STM32Cube's project discovery can treat `add_subdirectory` fragments
+as standalone projects, so the workspace omits that extension.
+The flash tasks and `rov` CLI search standard paths for `STM32_Programmer_CLI`.
 
 Open `X19-Embedded.code-workspace`, not an individual `Core` folder. The workspace keeps all nodes and shared libraries visible together.
 
@@ -62,7 +67,8 @@ default G474 sandbox leaves PA8 as an input. The general G474 board setup
 does not start PWM. Keep the separate spin examples off powered motor
 hardware until a verified operator input and independent stop are available.
 
-On your own running SIL bridge, put the transport before the action.
+Use a private SIL bridge with no other client attached. A connection
+replaces the current client. Put the transport before the action.
 
 ```sh
 python rov.py can --sil localhost:8765 sniff -t 2
@@ -106,7 +112,11 @@ ctest --preset sil-debug
 
 `sil-release` provides the corresponding release configuration in a separate build directory.
 
-`ctest --preset sil-debug` runs the host and startup checks. Use `python rov.py test --target` to include the outstanding board-I/O readiness checks described in [target integration blockers](target-integration-blockers.md).
+`ctest --preset sil-debug` runs the host and startup checks. Run
+`python rov.py test --python-sil --preset sil-debug --compact` for the
+Python suites against the same build. Report the separate
+`python rov.py test --target --compact` results against the
+[target integration blockers](target-integration-blockers.md).
 
 ---
 
@@ -142,7 +152,6 @@ CMake and `rov.toml` remain the single source of truth for all builds across hos
 
 References:
 
-- [STM32CubeIDE for VS Code extension](https://marketplace.visualstudio.com/items?itemName=stmicroelectronics.stm32-vscode-extension)
 - [ST VS Code extension commands and project discovery](https://dev.st.com/stm32cube-docs/stm32cubeide-vscode/latest/en/docs/markup/workspace_and_extension_workflow/extension_commands.html)
 - [ST multi-project workspaces](https://dev.st.com/stm32cube-docs/stm32cubeide-vscode/latest/en/docs/markup/workspace_and_extension_workflow/multi_project_workspaces.html)
 - [STM32CubeProgrammer GUI programming workflow](https://dev.st.com/stm32cube-docs/prog/2.23.0/en/docs/markup/CubeProg_UserManual/Memory_programming_and_erasing.html)
