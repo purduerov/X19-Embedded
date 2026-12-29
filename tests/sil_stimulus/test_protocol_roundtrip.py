@@ -261,10 +261,16 @@ class TestSilServerProcess(unittest.TestCase):
     def test_server_discovery_respects_explicit_path(self):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / SERVER_STEM
-            with patch.dict(os.environ, {"X19_SIL_SERVER": str(binary)}):
+            alias = Path(directory) / "nested"
+            alias.mkdir()
+            with patch.dict(os.environ, {"X19_SIL_SERVER": str(alias / ".." / SERVER_STEM)}):
                 self.assertIsNone(server_executable())
                 binary.touch()
-                self.assertEqual(server_executable(), binary)
+                selected = server_executable()
+                self.assertTrue(selected.is_absolute())
+                self.assertNotIn("..", selected.parts)
+                # Windows can expand an 8.3 TEMP directory during resolution.
+                self.assertTrue(selected.samefile(binary))
 
     def test_server_discovery_uses_native_build_by_default(self):
         with tempfile.TemporaryDirectory() as directory:
