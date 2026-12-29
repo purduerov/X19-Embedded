@@ -10,7 +10,7 @@ from typing import List, Optional
 
 from . import protocol as P
 from .pacing import command_sleep
-from .transport import open_transport
+from .transport import checked_payload, open_transport
 from tools.rov_params import (
     ROV_NUM_THRUSTERS,
     ROV_THROTTLE_MAX,
@@ -22,12 +22,35 @@ THROTTLE_MIN, THROTTLE_STOP, THROTTLE_MAX = ROV_THROTTLE_MIN, ROV_THROTTLE_STOP,
 ESTOP_FRAME = P.EMERGENCY_FRAME
 
 
+def _seconds_error(seconds: float) -> str | None:
+    if not math.isfinite(seconds) or seconds < 0:
+        return "--seconds must be finite and non-negative"
+    return None
+
+
+def _pwm_error(values: List[int], hz: float, seconds: float) -> str | None:
+    if len(values) not in (1, ROV_NUM_THRUSTERS):
+        return f"give 1 value (all channels) or {ROV_NUM_THRUSTERS} values"
+    if any(not isinstance(v, int) or isinstance(v, bool) for v in values):
+        return "throttle values must be signed integers"
+    bad = [v for v in values if not THROTTLE_MIN <= v <= THROTTLE_MAX]
+    if bad:
+        return f"{bad} outside {THROTTLE_MIN}..{THROTTLE_MAX} (stop is {THROTTLE_STOP})"
+    if not math.isfinite(hz) or hz <= 0:
+        return "--hz must be finite and greater than zero"
+    return _seconds_error(seconds)
+
+
+def _error(message: str) -> int:
+    print(f"error: {message}", file=sys.stderr)
+    return 2
+
+
 def cmd_sniff(t, seconds: float) -> int:
     from tools.can_sniffer import decode_frame
 
-    if not math.isfinite(seconds) or seconds < 0:
-        print("error: --seconds must be finite and non-negative", file=sys.stderr)
-        return 2
+    if error := _seconds_error(seconds):
+        return _error(error)
     end = time.monotonic() + seconds if seconds > 0 else None
     n = 0
     print("sniffing" + (f" for {seconds:g}s" if end else " (Ctrl+C to stop)"))
@@ -55,21 +78,10 @@ def cmd_estop(t) -> int:
 
 
 def cmd_pwm(t, values: List[int], hz: float, seconds: float) -> int:
+    if error := _pwm_error(values, hz, seconds):
+        return _error(error)
     if len(values) == 1:
         values = values * ROV_NUM_THRUSTERS
-    if len(values) != ROV_NUM_THRUSTERS:
-        print(f"error: give 1 value (all channels) or {ROV_NUM_THRUSTERS} values", file=sys.stderr)
-        return 2
-    bad = [v for v in values if not THROTTLE_MIN <= v <= THROTTLE_MAX]
-    if bad:
-        print(f"error: {bad} outside {THROTTLE_MIN}..{THROTTLE_MAX} (stop is {THROTTLE_STOP})", file=sys.stderr)
-        return 2
-    if not math.isfinite(hz) or hz <= 0:
-        print("error: --hz must be finite and greater than zero", file=sys.stderr)
-        return 2
-    if not math.isfinite(seconds) or seconds < 0:
-        print("error: --seconds must be finite and non-negative", file=sys.stderr)
-        return 2
     payload = P.ThrusterCommand(throttle=values).pack()
     period = 1.0 / hz
     end = time.monotonic() + seconds
@@ -87,16 +99,11 @@ def cmd_pwm(t, values: List[int], hz: float, seconds: float) -> int:
     return 0
 
 
-def cmd_send(t, can_id: int, hexdata: str) -> int:
-    t.send_message(can_id, bytes.fromhex(hexdata.replace(" ", "")))
-    print(f"sent 0x{can_id:03X} {hexdata}")
-    return 0
-
-
 def build_parser(p: Optional[argparse.ArgumentParser] = None) -> argparse.ArgumentParser:
     p = p or argparse.ArgumentParser(prog="rov can")
-    p.add_argument("-i", "--interface", default="can0", help="SocketCAN interface (default can0)")
-    p.add_argument("--sil", metavar="HOST[:PORT]", help="use the host SIL bridge instead of SocketCAN")
+    target = p.add_mutually_exclusive_group()
+    target.add_argument("-i", "--interface", default="can0", help="SocketCAN interface (default can0)")
+    target.add_argument("--sil", metavar="HOST[:PORT]", help="use the SIL bridge, with :PORT for loopback")
     sub = p.add_subparsers(dest="can_action", required=True)
     timing = sub.add_parser("timing", help="check CAN clock and bit timing offline")
     timing.add_argument("--shared-bus", action="store_true", help="require matching C542 and G474 FD rates")
@@ -118,19 +125,29 @@ def run(args: argparse.Namespace) -> int:
         from .timing import check_timing
 
         return check_timing(args.shared_bus)
+    # Validate before opening either connection, including requests that would
+    # otherwise claim an existing simulation's only client slot.
+    if args.can_action == "pwm" and (error := _pwm_error(args.values, args.hz, args.seconds)):
+        return _error(error)
+    if args.can_action == "sniff" and (error := _seconds_error(args.seconds)):
+        return _error(error)
     try:
-        t = open_transport(args.interface, args.sil)
-    except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-    with t:
-        if args.can_action == "sniff":
-            return cmd_sniff(t, args.seconds)
-        if args.can_action == "estop":
-            return cmd_estop(t)
-        if args.can_action == "pwm":
-            return cmd_pwm(t, args.values, args.hz, args.seconds)
-        return cmd_send(t, args.can_id, args.hexdata)
+        if args.can_action == "send":
+            data = checked_payload(args.can_id, bytes.fromhex(args.hexdata), physical=args.sil is None)
+        with open_transport(args.interface, args.sil) as t:
+            if args.can_action == "sniff":
+                return cmd_sniff(t, args.seconds)
+            if args.can_action == "estop":
+                return cmd_estop(t)
+            if args.can_action == "pwm":
+                return cmd_pwm(t, args.values, args.hz, args.seconds)
+            if args.can_action == "send":
+                t.send_message(args.can_id, data)
+                print(f"sent 0x{args.can_id:03X} {data.hex(' ')}")
+                return 0
+            return _error(f"unknown command {args.can_action}")
+    except (OSError, RuntimeError, ValueError) as exc:
+        return _error(str(exc))
 
 
 if __name__ == "__main__":

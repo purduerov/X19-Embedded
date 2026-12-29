@@ -330,6 +330,11 @@ python rov.py can --sil localhost:8765 pwm 100 0 0 0 0 0 0 0 --hz 50 -t 1
 python rov.py can --sil localhost:8765 estop
 ```
 
+**Omitting `--sil` selects SocketCAN, normally `can0`.** Supply a simulator
+host or `:PORT` for loopback. An empty `--sil` value is an error. Choose
+either `--sil` or `--interface`. Physical raw writes require an
+[exact CAN FD length](docs/sil_simulation_guide.md#exact-can-fd-lengths).
+
 The `pwm` command sends signed throttle in the range −1000 to +1000. One value applies to all eight channels. Zero requests stop. The CLI attempts a final zero frame, which also refreshes the thrust heartbeat. This does not immediately clear a solenoid mask or prove that a motor has stopped.
 
 #### 9. `rov format` - Automated Code Formatting

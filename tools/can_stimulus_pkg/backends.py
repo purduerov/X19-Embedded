@@ -12,7 +12,7 @@ import subprocess
 import time
 from typing import Callable, Iterator, List, Optional, Tuple
 
-from tools.rov_can.protocol import CAN_ID_SIL_OUTPUT_STATUS, pack_sil_can_frame
+from tools.rov_can.protocol import CAN_ID_SIL_OUTPUT_STATUS, pack_sil_can_frame, require_can_fd_length
 from tools.rov_can.sil import (
     SERVER_SHUTDOWN_TIMEOUT_S,
     SERVER_START_TIMEOUT_S,
@@ -492,6 +492,7 @@ class PythonCanBackend(_BaseBackend):
     def send_frame(self, can_id: int, payload: bytes) -> None:
         payload = validate_payload(payload)
         can_id = validate_can_id(can_id)
+        require_can_fd_length(payload)
         if self._bus is None:
             raise ConnectionError(
                 f"the CAN transport is not open on {self.interface}; call connect() first"

@@ -444,6 +444,18 @@ On CAN and UART, checks that require the simulator's `0x7FE` readback
 refuse before writing. **The explicit `--raw-send` action can write to a
 physical transport.** Its result says only whether the write succeeded.
 
+#### Exact CAN FD lengths
+
+`rov can send` on SocketCAN and `can_stimulus.py --mode can --raw-send`
+accept 0 through 8, 12, 16, 20, 24, 32, 48 or 64 bytes. The tools
+reject other lengths before opening a bus. The stimulus tool checks every
+write in the batch first.
+
+The [python-can SocketCAN encoder](https://python-can.readthedocs.io/en/stable/_modules/can/interfaces/socketcan/socketcan.html#build_can_frame)
+can pad data up to the next representable size. A 13 to 15 byte frame
+could become a 16-byte thrust command. Use the TCP simulator for malformed
+frames. Its packet header preserves the supplied byte count.
+
 ### 7.3 What the emergency check observes
 
 In SIL, `--emergency-break` requests 1800 µs on all eight channels and

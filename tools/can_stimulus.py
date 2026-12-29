@@ -21,9 +21,9 @@ from tools.can_stimulus_pkg.cli import (
     target_label,
 )
 from tools.can_stimulus_pkg.models import format_result
-from tools.can_stimulus_pkg.protocol import describe_can_id
+from tools.can_stimulus_pkg.protocol import describe_can_id, validate_can_id
 from tools.can_stimulus_pkg.tester import VehicleStimulusTester
-from tools.rov_can.protocol import CAN_ID_SIL_OUTPUT_STATUS
+from tools.rov_can.protocol import CAN_ID_SIL_OUTPUT_STATUS, require_can_fd_length
 
 
 def main(
@@ -72,6 +72,16 @@ def main(
             "--auto and name the checks you want to run against it."
         )
         return 2
+
+    # Validate the entire batch before the first raw write can reach a bus.
+    if args.mode == "can":
+        try:
+            for can_id, payload in args.raw_send or []:
+                validate_can_id(can_id)
+                require_can_fd_length(payload)
+        except ValueError as exc:
+            print(f"[FAIL] --raw-send {exc}")
+            return 2
 
     target = target_label(args)
     print(

@@ -46,12 +46,18 @@ class CanTransport(ABC):
         self.close()
 
 
-def _check(can_id: int, payload: bytes) -> bytes:
+def checked_payload(can_id: int, payload: bytes, *, physical: bool) -> bytes:
+    if not isinstance(can_id, int) or isinstance(can_id, bool):
+        raise TypeError("CAN id must be an integer")
     if not 0 <= can_id <= 0x7FF:
         raise ValueError(f"CAN id 0x{can_id:X} outside 11-bit range")
+    if not isinstance(payload, (bytes, bytearray, memoryview)):
+        raise TypeError("CAN payload must be bytes")
     payload = bytes(payload)
     if len(payload) > MAX_FD_PAYLOAD:
         raise ValueError(f"payload {len(payload)} B exceeds CAN FD max {MAX_FD_PAYLOAD} B")
+    if physical:
+        protocol.require_can_fd_length(payload)
     return payload
 
 
@@ -80,7 +86,7 @@ class SocketCanTransport(CanTransport):
         self.interface = interface
 
     def send_message(self, can_id: int, payload: bytes) -> None:
-        payload = _check(can_id, payload)
+        payload = checked_payload(can_id, payload, physical=True)
         self._bus.send(
             self._can.Message(
                 arbitration_id=can_id,
@@ -113,7 +119,7 @@ class SilTcpTransport(CanTransport):
             raise RuntimeError(f"no SIL bridge listening on {host}:{port} ({exc})") from exc
 
     def send_message(self, can_id: int, payload: bytes) -> None:
-        payload = _check(can_id, payload)
+        payload = checked_payload(can_id, payload, physical=False)
         self._sock.sendall(protocol.pack_sil_can_frame(can_id, payload))
 
     def receive_message(self, timeout_s: float = 1.0) -> Optional[Frame]:
@@ -140,8 +146,14 @@ class SilTcpTransport(CanTransport):
 
 
 def open_transport(interface: str = "can0", sil: Optional[str] = None) -> CanTransport:
-    """`sil` is 'HOST' or 'HOST:PORT' to use the simulator; otherwise SocketCAN."""
-    if sil:
-        host, _, port = sil.partition(":")
-        return SilTcpTransport(host or "127.0.0.1", int(port) if port else DEFAULT_SIL_PORT)
+    """Only an omitted SIL option selects SocketCAN. Keep :PORT as loopback."""
+    if sil is not None:
+        if not sil or any(c.isspace() or c in "/\\\0" for c in sil):
+            raise ValueError("--sil requires HOST, HOST:PORT or :PORT")
+        host, sep, port = sil.partition(":")
+        if sep and not (port.isascii() and port.isdecimal() and len(port) <= 5 and 1 <= int(port) <= 65535):
+            raise ValueError("--sil port must be an integer from 1 to 65535")
+        return SilTcpTransport(host or "127.0.0.1", int(port) if sep else DEFAULT_SIL_PORT)
+    if not interface or not interface.strip():
+        raise ValueError("--interface requires a SocketCAN interface name")
     return SocketCanTransport(interface)

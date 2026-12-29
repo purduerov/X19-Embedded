@@ -57,6 +57,19 @@ SIL_MAGIC_HEADER_LEGACY = 0x58313943  # "X19C"
 SIL_PACKET_FMT = "<IIB64s"
 SIL_PACKET_SIZE = struct.calcsize(SIL_PACKET_FMT)
 
+# A physical CAN FD sender must never round a short command up to a valid
+# one. SIL has its own explicit length byte and can inject malformed frames.
+CAN_FD_LENGTHS = (*range(9), 12, 16, 20, 24, 32, 48, 64)
+
+
+def require_can_fd_length(payload: bytes) -> None:
+    if len(payload) not in CAN_FD_LENGTHS:
+        raise ValueError(
+            f"CAN FD cannot send exactly {len(payload)} bytes. "
+            "Use 0-8, 12, 16, 20, 24, 32, 48 or 64 bytes."
+        )
+
+
 _STRUCT_TIME_SYNC_MASTER = struct.Struct("<QIB3x")
 _STRUCT_TIME_SYNC_REQ = struct.Struct("<BBHIQ")
 _STRUCT_TIME_SYNC_RESP = struct.Struct("<BBHIQQQ")

@@ -58,17 +58,18 @@ class TestRovCan(unittest.TestCase):
         self.assertEqual(self._wait_frames(1), [(0x001, ESTOP)])
 
     def test_pwm_out_of_range_is_refused_and_sends_nothing(self):
-        r = run_sil_cli(self.port, "pwm", "1500")
+        with patch("tools.rov_can.cli.open_transport", side_effect=AssertionError("transport opened")):
+            r = run_sil_cli(self.port, "pwm", "1500")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertTrue(self.server.disconnected.wait(2.0))
+        self.assertIn("outside", r.stderr)
         self.assertEqual(self.server.received_frames, [])
 
     def test_zero_pwm_rate_is_a_usage_error_and_sends_nothing(self):
-        r = run_sil_cli(self.port, "pwm", "0", "--hz", "0")
+        with patch("tools.rov_can.cli.open_transport", side_effect=AssertionError("transport opened")):
+            r = run_sil_cli(self.port, "pwm", "0", "--hz", "0")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("--hz", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
-        self.assertTrue(self.server.disconnected.wait(2.0))
         self.assertEqual(self.server.received_frames, [])
 
     def test_pwm_ends_on_neutral(self):

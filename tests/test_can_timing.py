@@ -6,7 +6,101 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-from tools.rov_can import cli, pacing
+from tools import can_stimulus
+from tools.can_stimulus_pkg.backends import PythonCanBackend
+from tools.rov_can import cli, pacing, transport
+
+
+class TestTransportSelection(unittest.TestCase):
+    def test_bad_sil_address_never_selects_the_physical_bus(self):
+        parser = cli.build_parser()
+        for address in ("", " ", "host:", "host:x", "host:0", "host:65536", "tcp://localhost:8765", "host:1:2"):
+            with (
+                self.subTest(address=address),
+                patch.object(transport, "SocketCanTransport") as physical,
+                patch.object(transport, "SilTcpTransport") as simulated,
+                redirect_stderr(io.StringIO()) as error,
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(cli.run(parser.parse_args(["--sil", address, "pwm", "100", "-t", "0"])), 2)
+                self.assertIn("--sil", error.getvalue())
+                physical.assert_not_called()
+                simulated.assert_not_called()
+
+    def test_transport_selection_is_unambiguous(self):
+        with patch.object(transport, "SocketCanTransport") as physical, patch.object(transport, "SilTcpTransport") as tcp:
+            transport.open_transport(sil="localhost")
+            tcp.assert_called_once_with("localhost", transport.DEFAULT_SIL_PORT)
+            transport.open_transport(sil=":12345")
+            tcp.assert_called_with("127.0.0.1", 12345)
+            with self.assertRaises(ValueError):
+                transport.open_transport(sil="")
+            with self.assertRaises(ValueError):
+                transport.open_transport(interface="")
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                cli.build_parser().parse_args(["--sil", "localhost", "-i", "can0", "estop"])
+            physical.assert_not_called()
+            transport.open_transport()
+            physical.assert_called_once_with("can0")
+
+    def test_invalid_command_is_refused_before_either_connection(self):
+        parser = cli.build_parser()
+        cases = (
+            ["pwm", "1500"], ["pwm", "5", "6"], ["pwm", "123", "--hz", "0"],
+            ["pwm", "100", "--seconds", "nan"], ["sniff", "-t", "-1"],
+            ["send", "0x800", "00"], ["send", "0x300", "zzz"], ["send", "0x200", "00" * 65],
+        )
+        with patch.object(cli, "open_transport", side_effect=AssertionError("transport opened")), redirect_stderr(io.StringIO()):
+            for args in cases:
+                for prefix in ([], ["--sil", "localhost"]):
+                    with self.subTest(command=prefix + args):
+                        self.assertEqual(cli.run(parser.parse_args(prefix + args)), 2)
+
+    def test_every_physical_payload_length_is_exact_or_refused(self):
+        physical = transport.SocketCanTransport.__new__(transport.SocketCanTransport)
+        stimulus = PythonCanBackend()
+        for backend, send in ((physical, physical.send_message), (stimulus, stimulus.send_frame)):
+            backend._can, backend._bus = Mock(), Mock()
+            for size in range(66):
+                with self.subTest(backend=type(backend).__name__, size=size):
+                    data = bytes(range(size))
+                    backend._can.reset_mock()
+                    backend._bus.reset_mock()
+                    if size <= 8 or size in (12, 16, 20, 24, 32, 48, 64):
+                        send(0x321, data)
+                        self.assertEqual(backend._can.Message.call_args.kwargs["data"], data)
+                        backend._bus.send.assert_called_once()
+                    else:
+                        with self.assertRaises(ValueError):
+                            send(0x321, data)
+                        backend._can.Message.assert_not_called()
+                        backend._bus.send.assert_not_called()
+
+    def test_short_thrust_cannot_be_padded_by_a_real_can_backend(self):
+        parser = cli.build_parser()
+        with (
+            patch.object(cli, "open_transport", side_effect=AssertionError("connection opened")),
+            redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+        ):
+            for size in (13, 14, 15):
+                data = "00" * (size - 1) + "ff"
+                with self.subTest(length=size):
+                    self.assertEqual(cli.run(parser.parse_args(["send", "0x100", data])), 2)
+                    factory = Mock(side_effect=AssertionError("connection opened"))
+                    result = can_stimulus.main(
+                        ["--mode", "can", "--raw-send", "0x300:00", "--raw-send", "0x100:" + data],
+                        backend_factory=factory,
+                    )
+                    self.assertEqual(result, 2)
+                    factory.assert_not_called()
+
+    def test_simulator_can_still_exercise_short_frames(self):
+        with patch.object(transport.socket, "create_connection") as connect, redirect_stdout(io.StringIO()):
+            args = cli.build_parser().parse_args(["--sil", "localhost", "send", "0x100", "ab" * 15])
+            self.assertEqual(cli.run(args), 0)
+            data = connect.return_value.sendall.call_args.args[0]
+            self.assertEqual(data[8], 15)
+            self.assertEqual(data[9:24], b"\xab" * 15)
 
 
 class TestCanTiming(unittest.TestCase):

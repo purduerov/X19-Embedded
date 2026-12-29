@@ -95,7 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         type=_raw_frame,
         metavar="ID:HEX",
-        help="write one raw frame, for example 0x100:D405DC05DC05DC05DC05DC05DC05DC05",
+        help="write an exact ID:HEX frame. Physical CAN requires a representable CAN FD byte count",
     )
     parser.add_argument(
         "--sniff", type=float, metavar="SECONDS", help="decode and print every frame for a while"
