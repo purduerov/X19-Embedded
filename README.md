@@ -220,6 +220,18 @@ any library functions and interrupt overhead. Use `--top 0` to skip stack
 files. Missing ELFs, unavailable binutils or malformed results return a
 nonzero exit code. With `--json` these failures have an `error` field.
 
+For a linked Debug build, `python rov.py stack path/to/image.elf` follows
+direct calls from `main` and compares the largest sum of known frames with
+the stack reservation in the linker script. Use `--entry node2_app_step`
+to start at a different function or `--json` for an automated report.
+The check reads the ELF, debug source locations and the matching GCC `.su`
+files from the same build tree. Rebuild after changing compilers or flags.
+It fails if the known sum exceeds the reservation or the entry frame cannot
+be identified. It lists gaps in the estimate, including indirect calls,
+recursive calls and missing library frames. Interrupt overhead and targets
+reached through function pointers need separate analysis. A passing check
+leaves the worst-case stack requirement open.
+
 `python rov.py test --suite bsp --compact` prints the CTest summary on success
 and a bounded diagnostic on failure. Set `ROV_COMPACT=1` for compact test and
 lint output throughout a session. Unset it and omit `--compact` for full logs.

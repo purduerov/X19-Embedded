@@ -127,8 +127,9 @@ class ContextTests(unittest.TestCase):
         self.assertNotIn("def valid_solenoid_mask", info)
 
     def test_tool_topics_suggest_their_offline_tests(self):
-        for topic in ("size", "context", "build"):
+        for topic in ("size", "stack", "context", "build"):
             with self.subTest(topic=topic):
                 info = self.render(context.REPO_ROOT, topic)
-                self.assertIn(f"-m unittest tests.test_rov_{topic}", info)
+                module = "size" if topic == "stack" else topic
+                self.assertIn(f"-m unittest tests.test_rov_{module}", info)
                 self.assertNotIn("test --suite shared", info)

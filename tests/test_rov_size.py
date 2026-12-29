@@ -120,5 +120,86 @@ class SizeAuditTests(unittest.TestCase):
         child.assert_not_called()
 
 
+class LinkedStackTests(unittest.TestCase):
+    # Two possible callees share a caller. An unused build of app_main must
+    # contribute nothing, even if its frame is much larger than the real one.
+    symbols = """00000400 A _Min_Stack_Size
+08000000 T main\tboard/main.c:31
+08000008 T app_main\tcontrol/app.c:7
+08000010 t sensor\tdepth.c:22
+08000028 T copy_bytes
+08000040 t other\tother.c:10
+"""
+    code = """08000000 <main>:
+  8000000: bl 8000008 <app_main>
+08000008 <app_main>:
+  8000008: bl 8000010 <sensor>
+  800000c: bl 8000040 <other>
+08000010 <sensor>:
+  8000010: bl 8000028 <copy_bytes>
+  8000014: blx r3
+08000028 <copy_bytes>:
+  8000028: bx lr
+08000040 <other>:
+  8000040: bx lr
+"""
+    frames = """board/main.c:31:5:main\t8\tstatic
+control/app.c:7:6:app_main\t352\tstatic
+sandbox/app.c:7:6:app_main\t1000\tstatic
+depth.c:22:13:sensor\t672\tstatic
+other.c:10:6:other\t44\tstatic
+"""
+
+    def check(self, *, symbols=None, code=None, frames=None, entry="main"):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "CMakeCache.txt").touch()
+            (root / "driver.su").write_text(self.frames if frames is None else frames, encoding="utf-8")
+            elf = root / "boards" / "node 2.elf"
+            elf.parent.mkdir()
+            elf.touch()
+            with (
+                patch.object(subprocess, "check_output", side_effect=[symbols or self.symbols, code or self.code]),
+                patch.object(sys, "argv", ["rov", "stack", str(elf), "--entry", entry, "--json"]),
+                redirect_stdout(io.StringIO()) as report,
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as status,
+            ):
+                cli.main()
+            return status.exception.code, json.loads(report.getvalue())
+
+    def test_largest_direct_path_exceeds_the_linker_reservation(self):
+        status, report = self.check()
+        self.assertEqual(status, 1)
+        self.assertEqual(report["direct_bytes"], 1032)
+        self.assertEqual(report["reserved_bytes"], 1024)
+        self.assertEqual(report["unknown_frames"], ["copy_bytes"])
+        self.assertEqual(report["indirect_callers"], ["sensor"])
+        self.assertEqual([item["name"] for item in report["path"]][:3], ["main", "app_main", "sensor"])
+
+    def test_vehicle_reservation_and_alternate_root(self):
+        status, report = self.check(symbols=self.symbols.replace("_Min_Stack_Size", "STACK_SIZE"), entry="app_main")
+        self.assertEqual(status, 0)
+        self.assertEqual(report["direct_bytes"], 1024)
+        self.assertEqual(report["reserved_bytes"], 1024)
+
+    def test_missing_inputs_cannot_pass_or_use_another_translation_unit(self):
+        for args in (dict(entry="missing"), dict(frames=""), dict(code="no disassembly"),
+                     dict(entry="app_main", symbols=self.symbols.replace("control/", "wrong/")),
+                     dict(symbols=self.symbols.replace("_Min_Stack_Size", "other_symbol")),
+                     dict(frames=self.frames.replace("main\t8\tstatic", "main\t8\tdynamic"))):
+            with self.subTest(args=args):
+                status, report = self.check(**args)
+                self.assertNotEqual(status, 0)
+                self.assertIn("error", report)
+
+    def test_recursion_and_ambiguous_frames_are_disclosed(self):
+        status, report = self.check(code=self.code.replace("bx lr", "bl 8000008 <app_main>", 1),
+                                    frames=self.frames + "other.c:10:6:other\t64\tstatic\n")
+        self.assertEqual(status, 1)
+        self.assertIn("app_main", report["recursion"])
+        self.assertIn("other", report["unknown_frames"])
+
+
 if __name__ == "__main__":
     unittest.main()

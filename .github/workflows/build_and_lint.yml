@@ -122,6 +122,11 @@ jobs:
             boards/stm32c5_mx2/build/debug_GCC_STM32C542CCT6/stm32c5_mx2.elf
           python rov.py size --build-dir boards/stm32c5_mx2/build --top 5
           python rov.py size --build-dir build/arm-m4-debug --top 5
+          # The standalone GCC Debug projects use -O0. Their frames can be
+          # substantially larger than those in the root -Og build.
+          python rov.py stack nodes/node2_control_board/build/Debug/node2_control_board.elf
+          python rov.py stack nodes/testing_and_rnd/Projects/build/Debug/bench_node2_control_board.elf
+          python rov.py stack boards/stm32c5_mx2/build/debug_GCC_STM32C542CCT6/stm32c5_mx2.elf
           for spec in 1_pi_shield 2_control_board 3_power_slab; do
             node="${spec%%_*}"
             base="build/arm-m4-debug/boards/g474_nucleo/g474_node$spec"

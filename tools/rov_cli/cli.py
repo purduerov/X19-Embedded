@@ -191,6 +191,11 @@ Examples:
     size_p.add_argument("--top", type=int, default=15, help="Number of stack frames to show, 0 skips .su files")
     size_p.add_argument("--json", action="store_true", help="Write section sizes and stack entries as JSON")
 
+    stack_p = subparsers.add_parser("stack", help="Compare known direct calls in a Debug ARM ELF with its stack reservation")
+    stack_p.add_argument("elf", help="Linked ARM Debug image with GCC .su files in its build tree")
+    stack_p.add_argument("--entry", default="main", help="Start at this function (default: main)")
+    stack_p.add_argument("--json", action="store_true", help="Report the path and analysis gaps as JSON")
+
     ctx = subparsers.add_parser("context", help="Show local changes, relevant source locations and focused checks")
     ctx.add_argument("topic", nargs="?", default="", help="Literal symbol, filename or topic to look up offline")
 
@@ -437,4 +442,8 @@ Examples:
     elif args.command == "size":
         from .size_audit import run_size_audit
         sys.exit(run_size_audit(build_dir=args.build_dir, top=args.top, as_json=args.json))
+
+    elif args.command == "stack":
+        from .stack_audit import run_stack_audit
+        sys.exit(run_stack_audit(args.elf, args.entry, as_json=args.json))
 
