@@ -31,6 +31,33 @@ if(NOT WIN32 OR MINGW)
     target_link_libraries(rov_mocks PUBLIC m)
 endif()
 
+add_executable(sil_bridge_server
+    sil_bridge_server.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/harness/sil_vehicle.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node1_pi_shield/Core/Src/app.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node2_control_board/Core/Src/app.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Src/app.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Src/power_sequence.c
+)
+target_include_directories(sil_bridge_server PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node1_pi_shield/Core/Inc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node2_control_board/Core/Inc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Inc
+)
+target_link_libraries(sil_bridge_server PRIVATE rov_mocks)
+if(WIN32)
+    target_link_libraries(sil_bridge_server PRIVATE ws2_32)
+endif()
+if(NOT WIN32 OR MINGW)
+    target_link_libraries(sil_bridge_server PRIVATE m)
+endif()
+
+# A Windows cross-build can link the standalone simulator but cannot
+# run its test executables on the build host.
+if(CMAKE_CROSSCOMPILING)
+    return()
+endif()
+
 # Add test registry function that creates executables and sets CTest labels
 # add_test() must come BEFORE set_tests_properties/set_property — CMake requires
 # the test to be registered before its properties can be modified.
@@ -450,59 +477,34 @@ add_test(NAME test_suite_manifest
     COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_suite_manifest.py --build-dir ${CMAKE_BINARY_DIR})
 set_tests_properties(test_suite_manifest PROPERTIES LABELS "suite:shared")
 
-# Host-only comparisons and simulator. No board or CAN interface is opened.
-if(NOT CMAKE_CROSSCOMPILING)
-    add_executable(command_reference harness/command_reference.c)
-    target_link_libraries(command_reference PRIVATE rov_mocks)
-    add_test(NAME test_command_codec COMMAND
-        ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_command_codec.py $<TARGET_FILE:command_reference>)
-    set_tests_properties(test_command_codec PROPERTIES LABELS "suite:shared" TIMEOUT 60)
+add_executable(command_reference harness/command_reference.c)
+target_link_libraries(command_reference PRIVATE rov_mocks)
+add_test(NAME test_command_codec COMMAND
+    ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_command_codec.py $<TARGET_FILE:command_reference>)
+set_tests_properties(test_command_codec PROPERTIES LABELS "suite:shared" TIMEOUT 60)
 
-    add_executable(sil_bridge_server
-        sil_bridge_server.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/harness/sil_vehicle.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node1_pi_shield/Core/Src/app.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node2_control_board/Core/Src/app.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Src/app.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Src/power_sequence.c
-    )
-    target_include_directories(sil_bridge_server PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node1_pi_shield/Core/Inc
-        ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node2_control_board/Core/Inc
-        ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Inc
-    )
-    target_link_libraries(sil_bridge_server PRIVATE rov_mocks)
-    if(WIN32)
-        target_link_libraries(sil_bridge_server PRIVATE ws2_32)
-    endif()
-    if(NOT WIN32 OR MINGW)
-        target_link_libraries(sil_bridge_server PRIVATE m)
-    endif()
+# Host SIL Developer Sandbox / Scratchpad Target
+if(NOT DEFINED SANDBOX_FILE OR SANDBOX_FILE STREQUAL "")
+    set(SANDBOX_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../sandbox/sandbox.c")
+endif()
+get_filename_component(SANDBOX_FILE_ABS "${SANDBOX_FILE}" ABSOLUTE)
 
-    # Host SIL Developer Sandbox / Scratchpad Target
-    if(NOT DEFINED SANDBOX_FILE OR SANDBOX_FILE STREQUAL "")
-        set(SANDBOX_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../sandbox/sandbox.c")
-    endif()
-    get_filename_component(SANDBOX_FILE_ABS "${SANDBOX_FILE}" ABSOLUTE)
-
-    add_executable(sil_sandbox
-        sil_sandbox_main.c
-        ${SANDBOX_FILE_ABS}
-    )
-    target_link_libraries(sil_sandbox PRIVATE
-        rov_mocks
-        rov_shared
-        rov_drivers
-    )
-    if(NOT WIN32 OR MINGW)
-        target_link_libraries(sil_sandbox PRIVATE m)
-    endif()
-
-    # Pi Gateway Kinematics & Gateway Host Verification
-    add_test(NAME test_pi_gateway_mix COMMAND pi_gateway --test-mix)
-    set_property(TEST test_pi_gateway_mix APPEND PROPERTY LABELS "suite:gateway" "node:pi_core")
+add_executable(sil_sandbox
+    sil_sandbox_main.c
+    ${SANDBOX_FILE_ABS}
+)
+target_link_libraries(sil_sandbox PRIVATE
+    rov_mocks
+    rov_shared
+    rov_drivers
+)
+if(NOT WIN32 OR MINGW)
+    target_link_libraries(sil_sandbox PRIVATE m)
 endif()
 
+# Pi Gateway Kinematics & Gateway Host Verification
+add_test(NAME test_pi_gateway_mix COMMAND pi_gateway --test-mix)
+set_property(TEST test_pi_gateway_mix APPEND PROPERTY LABELS "suite:gateway" "node:pi_core")
 
 x19_add_node_test(NAME test_spin_bench NODE control_board SUITE safety
     SOURCES test_spin_bench.c

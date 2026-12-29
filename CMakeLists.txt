@@ -71,8 +71,9 @@ add_subdirectory(shared)
 add_subdirectory(drivers)
 add_subdirectory(services)
 
-# Add hardware boards and application nodes (only when cross-compiling for embedded targets)
-if(CMAKE_CROSSCOMPILING)
+# The STM32 toolchains use Generic. A Windows cross-build produces
+# desktop binaries and must never select the board or node images.
+if(CMAKE_CROSSCOMPILING AND NOT WIN32)
     # A toolchain preset selects the architecture of all shared libraries.
     # Never mix M33 archives with the M4 bench executables.
     if(X19_ARM_CPU STREQUAL "cortex-m4")
@@ -89,10 +90,7 @@ if(CMAKE_CROSSCOMPILING)
     if(X19_BUILD_NODE3_ROOT)
         add_subdirectory(nodes/node3_power_slab)
     endif()
-endif()
-
-# Add unit tests and host tools (host-only)
-if(NOT CMAKE_CROSSCOMPILING)
+else()
     add_subdirectory(tests)
     add_subdirectory(tools/pi_gateway)
 endif()
