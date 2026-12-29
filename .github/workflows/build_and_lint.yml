@@ -153,7 +153,10 @@ jobs:
           }
           python -m py_compile tests/sil_dashboard/*.py tests/sil_companion_bridge/*.py tools/can_stimulus.py tools/can_stimulus_pkg/*.py tools/rov_can/*.py
           python rov.py can timing
-          python -m unittest -v tests/test_agent_harness.py tests/test_can_flash.py tests/test_can_sniffer.py tests/test_can_timing.py tests/test_rov_build.py tests/test_rov_context.py
+          python -m unittest -v \
+            tests/test_agent_harness.py tests/test_can_flash.py tests/test_can_sniffer.py \
+            tests/test_can_timing.py tests/test_rov_build.py tests/test_rov_context.py \
+            tests.e2e.tier2_boundaries.test_missing_ioc
           python tests/test_dbc_fidelity.py
           python -m unittest -v \
             tests.e2e.tier1_features.test_r4_can_cli \

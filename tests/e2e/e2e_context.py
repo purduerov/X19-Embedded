@@ -132,58 +132,27 @@ def temp_scratch_file(
                     time.sleep(0.1)
 
 
-def robust_rmtree(path: Path | str, retries: int = 30, delay: float = 0.15) -> bool:
-    """Robustly remove a directory tree, retrying on Windows file locks and permission errors."""
-    target = Path(path)
-    if not target.exists():
-        return True
+def _remove_test_board(path: Path, original: os.stat_result) -> None:
+    """Retry temporary Windows file locks, without disturbing other builds."""
+    def retry_readonly(func, file_path, _error):
+        os.chmod(file_path, stat.S_IWRITE)
+        func(file_path)
 
-    def _remove_readonly(func, file_path, exc_info=None):
+    for attempt in range(30):
         try:
-            os.chmod(file_path, stat.S_IWRITE)
-            func(file_path)
-        except Exception:
-            pass
-
-    for _ in range(retries):
-        if not target.exists():
-            return True
-        try:
-            if target.is_dir():
-                if sys.version_info >= (3, 12):
-                    shutil.rmtree(target, onexc=lambda func, p, exc: _remove_readonly(func, p, exc))
-                else:
-                    shutil.rmtree(target, onerror=_remove_readonly)
+            if not os.path.samestat(path.lstat(), original):
+                raise RuntimeError(f"Test board directory was replaced during the test: {path}")
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=retry_readonly)
             else:
-                target.unlink(missing_ok=True)
-            if not target.exists():
-                return True
+                shutil.rmtree(path, onerror=retry_readonly)
+            return
         except OSError:
-            pass
-        if target.is_dir():
-            try:
-                os.rmdir(target)
-                return True
-            except OSError:
-                pass
-        time.sleep(delay)
-
-    if target.exists():
-        if os.name == "nt":
-            try:
-                subprocess.run(["cmd", "/c", "rmdir", "/s", "/q", str(target.resolve())], capture_output=True, timeout=5)
-            except Exception:
-                pass
-        if target.exists():
-            for _ in range(5):
-                try:
-                    shutil.rmtree(target, ignore_errors=True)
-                    if not target.exists():
-                        break
-                except Exception:
-                    pass
-                time.sleep(delay)
-    return not target.exists()
+            if not path.exists():
+                return
+            if os.name != "nt" or attempt == 29:
+                raise
+            time.sleep(0.15)
 
 
 @contextlib.contextmanager
@@ -193,8 +162,11 @@ def temp_board(
     family: str = "STM32F4",
 ) -> Generator[Path, None, None]:
     """Create a temporary board folder with an .ioc file inside boards/ and clean up on exit."""
+    if not board_name or board_name in (".", "..") or Path(board_name).name != board_name:
+        raise ValueError("A test board needs a single directory name")
     board_dir = REPO_ROOT / "boards" / board_name
-    board_dir.mkdir(parents=True, exist_ok=True)
+    board_dir.mkdir(parents=True, exist_ok=False)
+    original = board_dir.lstat()
     ioc_file = board_dir / f"{board_name}.ioc"
     ioc_content = f"""# MicroXplorer Configuration
 Mcu.CPN={mcu}
@@ -202,31 +174,11 @@ Mcu.Family={family}
 Mcu.Name={mcu}
 Mcu.Package=LQFP64
 """
-    ioc_file.write_text(ioc_content, encoding="utf-8")
     try:
+        ioc_file.write_text(ioc_content, encoding="utf-8")
         yield board_dir
     finally:
-        # Give Windows processes and Ninja a moment to release file handles before teardown
-        time.sleep(0.15)
-        if board_dir.exists():
-            robust_rmtree(board_dir, retries=30, delay=0.15)
-        build_root = REPO_ROOT / "build"
-        if build_root.is_dir():
-            for preset_dir in build_root.iterdir():
-                if preset_dir.is_dir():
-                    cand = preset_dir / "boards" / board_name
-                    if cand.exists():
-                        robust_rmtree(cand, retries=30, delay=0.15)
-                    for lock_name in (".ninja_lock", ".ninja_log.restat"):
-                        lock_file = preset_dir / lock_name
-                        if lock_file.exists():
-                            for _ in range(5):
-                                try:
-                                    lock_file.unlink()
-                                    break
-                                except OSError:
-                                    time.sleep(0.1)
-        time.sleep(0.1)
+        _remove_test_board(board_dir, original)
 
 
 class MockSilTcpServer:
