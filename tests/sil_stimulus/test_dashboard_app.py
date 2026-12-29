@@ -55,6 +55,7 @@ if str(REPO_ROOT) not in sys.path:
 from tests.sil_stimulus.sil_test_support import (
     ServerBackedTestCase,
     SilServerProcess,
+    ThrusterSendSpy,
     require_server_executable,
 )
 from tools.rov_can.protocol import (
@@ -2326,6 +2327,9 @@ class TestDashboardHandlersAgainstServer(ServerBackedTestCase):
 
         self.client = SilDashboardClient(port=self.server.port)
         self.assertTrue(self.client.connect(), "Dashboard client must reach the SIL server")
+        # The 250-entry UI log can evict old commands during the quiet window.
+        self.spy = ThrusterSendSpy(self.client)
+        self.addCleanup(self.spy.restore)
         self.addCleanup(self.client.stop_server_process)
 
     def _wait_for(self, predicate, timeout_s: float, what: str) -> None:
@@ -2349,12 +2353,6 @@ class TestDashboardHandlersAgainstServer(ServerBackedTestCase):
             what="the control board to finish ESC arming",
         )
 
-    def _thruster_frames_sent(self) -> int:
-        return sum(
-            1 for record in self.client.packet_log
-            if record.can_id == CAN_ID_THRUSTER_CMD and record.direction == "Core -> STM32"
-        )
-
     def test_all_stop_button_returns_the_board_to_neutral(self):
         """
         Invariant: the All Stop button leaves the native board at neutral.
@@ -2373,10 +2371,9 @@ class TestDashboardHandlersAgainstServer(ServerBackedTestCase):
             lambda: self.client.actual_pwms == NEUTRAL_PWMS,
             timeout_s=1.0, what="the board outputs to return to neutral",
         )
-        sent_at_stop = self._thruster_frames_sent()
-        time.sleep(QUIET_WINDOW_S)
-        self.assertEqual(
-            self._thruster_frames_sent(), sent_at_stop,
+        self.assertGreater(self.spy.count(), 0)
+        self.assertTrue(
+            self.spy.quiet_for(QUIET_WINDOW_S),
             "The dashboard kept commanding after All Stop; the firmware "
             "watchdog could never lapse",
         )
@@ -2448,9 +2445,7 @@ class TestDashboardHandlersAgainstServer(ServerBackedTestCase):
             lambda: self.client.actual_pwms == NEUTRAL_PWMS,
             timeout_s=1.0, what="the board outputs to be forced neutral",
         )
-        sent_at_trip = self._thruster_frames_sent()
-        time.sleep(QUIET_WINDOW_S)
-        self.assertEqual(self._thruster_frames_sent(), sent_at_trip)
+        self.assertTrue(self.spy.quiet_for(QUIET_WINDOW_S))
         self.assertEqual(
             self.client.actual_solenoid_mask, 0,
             "A latched firmware emergency break must release every solenoid",

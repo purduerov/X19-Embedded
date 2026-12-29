@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -17,6 +18,25 @@ from .discovery import (
 )
 from .flash import flash_binary, select_probe
 from .monitor import open_monitor, open_rtt_monitor
+
+
+def _host_test_directory(name: str) -> str:
+    """Resolve the directory shared by this project's configure, build and test presets."""
+    try:
+        data = json.loads((REPO_ROOT / "CMakePresets.json").read_text(encoding="utf-8"))
+        presets = {p["name"]: p for p in data["configurePresets"]}
+        supported = set(presets)
+        for key in ("buildPresets", "testPresets"):
+            supported &= {p["name"] for p in data[key] if p.get("configurePreset") == p["name"]}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        sys.exit(f"Cannot read host test presets from CMakePresets.json: {exc}")
+
+    if name not in supported:
+        sys.exit(f"Unknown host test preset {name!r}. Choose from: {', '.join(sorted(supported))}")
+    directory = presets[name].get("binaryDir")
+    if not isinstance(directory, str) or not directory:
+        sys.exit(f"Missing binaryDir for host test preset {name!r}")
+    return directory.removeprefix("${sourceDir}/")
 
 
 def main() -> None:
@@ -100,7 +120,7 @@ Examples:
                         help="Literal case-name substring in Unity suites using ROV_RUN_TEST")
     test_p.add_argument("--target", action="store_true",
                         help="Run the target_* readiness contracts instead of the host SIL suite")
-    test_p.add_argument("--preset", default=None, help="Optional CMakePresets build preset")
+    test_p.add_argument("--preset", default=None, help="Host test preset such as sil-debug, sil-release or sil-sanitize")
     test_p.add_argument("--dry-run", action="store_true", help="Print the resolved commands without running them")
     test_p.add_argument("--compact", action="store_true", help="Show the CTest summary and bounded failure details (also ROV_COMPACT=1)")
 
@@ -262,20 +282,7 @@ Examples:
         open_monitor(port, args.baud, getattr(args, "timeout", None))
 
     elif args.command == "test":
-        build_dir = "build-native"
-        if args.preset:
-            import json
-            presets_file = REPO_ROOT / "CMakePresets.json"
-            if presets_file.is_file():
-                try:
-                    presets_data = json.loads(presets_file.read_text(encoding="utf-8"))
-                    for p in presets_data.get("configurePresets", []):
-                        if p.get("name") == args.preset and p.get("binaryDir"):
-                            bdir = p["binaryDir"].replace("${sourceDir}/", "").replace("${sourceDir}", ".")
-                            build_dir = bdir
-                            break
-                except Exception:
-                    pass
+        build_dir = _host_test_directory(args.preset) if args.preset is not None else "build-native"
 
         compact = getattr(args, "compact", False) or os.environ.get("ROV_COMPACT") == "1"
         cmd = ["ctest", "--test-dir", build_dir, "--output-on-failure", "--no-tests=error"]

@@ -228,6 +228,9 @@ python rov.py test -R "pwm|watchdog"
 python rov.py test --node control_board
 python rov.py test --suite safety
 
+# Check the native suites for memory errors and undefined arithmetic with Clang.
+python rov.py test --preset sil-sanitize --compact
+
 # Filter by Unity test case name substring:
 python rov.py test -k "test_heartbeat"
 
@@ -245,6 +248,8 @@ python rov.py test --dry-run
 For CLI integration and cross-builds, follow the [offline end-to-end
 guide](TEST_INFRA.md). The launcher runs all four tiers in a temporary copy
 and replaces hardware access with test doubles.
+The [SIL guide](docs/sil_simulation_guide.md#instrumented-simulation-and-endurance-tests)
+shows how to run longer command, watchdog and reconnect checks.
 
 #### 7. `rov check` - Environment & Toolchain Doctor
 Use the build-only check for offline work. The full check also looks for

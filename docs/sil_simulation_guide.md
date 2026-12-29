@@ -130,11 +130,47 @@ SIL runs the node applications, CAN FD serialization and simulated companion lin
 ## 3. How to Run the Tests
 
 ### Fast CTest Unit & Multi-Node Suite
-```powershell
-cd X19-Embedded
-cmake -B build-native -G Ninja
-cmake --build build-native --target test_multi_node_bus sil_bridge_server
-ctest --test-dir build-native --output-on-failure
+
+From the repository root, run the native checks and report the outstanding
+board I/O contracts separately.
+
+```sh
+python rov.py test --compact
+python rov.py test --target --compact
+```
+
+### Instrumented simulation and endurance tests
+
+The `sil-sanitize` preset uses a separate Clang build with AddressSanitizer
+and UndefinedBehaviorSanitizer. Use a native Clang installation with the
+sanitizer runtimes. CI runs the host tests and Python SIL suite against this
+build. To select the same engine locally on Linux or macOS, run
+
+```sh
+python rov.py test --preset sil-sanitize --compact
+X19_SIL_SERVER="$PWD/build/sil-sanitize/tests/sil_bridge_server" \
+  python -m tests.sil_stimulus.soak --seconds 600 --seed 341
+```
+
+For an ordinary host build, run `python rov.py test --compact`, then
+`python -m tests.sil_stimulus.soak --seconds 600`. The endurance check starts
+a new local process, connects only to its loopback listener and checks every
+10 ms snapshot. It exercises all eight simulated thrusters, valve interlocks,
+heartbeat loss, a short invalid command, recovery and reconnection. It ends
+by challenging the emergency latch after another reconnect. It reports
+missing ticks, stalled telemetry and invalid outputs as failures.
+
+The duration is the minimum exercise time after arming. The final cycle and
+stop check add a few seconds. The seed reproduces the sequence of commands.
+Progress goes to stderr every five minutes. A successful run writes a JSON
+summary to stdout. The bridge's `--quiet` flag suppresses routine command and
+tick logs for these runs. The results describe the software model only.
+
+To repeat CI's complete Python suite after installing the dashboard dependencies, run
+
+```sh
+X19_SIL_SERVER="$PWD/build/sil-sanitize/tests/sil_bridge_server" \
+  python -m unittest discover -s tests/sil_stimulus -p 'test_*.py' -v
 ```
 
 ### Full Multi-Process SIL Test with X19-Core ZMQ

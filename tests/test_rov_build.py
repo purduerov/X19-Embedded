@@ -351,6 +351,34 @@ class TestCTestSelection(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-E") + 1], "^target_bsp_")
         self.assertIn("--no-tests=error", cmd)
 
+    def test_sanitizer_preset_builds_and_runs_in_its_own_tree(self):
+        with patch.object(sys, "argv", ["rov", "test", "--preset", "sil-sanitize"]), patch.object(
+            cli, "run_cmd"
+        ) as run:
+            cli.main()
+        configure, build, test = [entry.args[0] for entry in run.call_args_list]
+        self.assertEqual(configure, ["cmake", "--preset", "sil-sanitize"])
+        self.assertEqual(build, ["cmake", "--build", "--preset", "sil-sanitize"])
+        self.assertEqual(test[:3], ["ctest", "--test-dir", "build/sil-sanitize"])
+
+    def test_test_command_rejects_arm_and_unknown_presets_before_build(self):
+        for name in ("arm-m4-debug", "arm-c542-release", "typo"):
+            with (
+                self.subTest(name=name),
+                patch.object(sys, "argv", ["rov", "test", "--preset", name]),
+                patch.object(cli, "run_cmd") as run,
+            ):
+                with self.assertRaisesRegex(SystemExit, "host test preset"):
+                    cli.main()
+                run.assert_not_called()
+
+    def test_bad_preset_file_cannot_fall_back_to_default_tree(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cli, "REPO_ROOT", Path(tmp)):
+            for content in ("{", "{}", "[]"):
+                (Path(tmp) / "CMakePresets.json").write_text(content)
+                with self.subTest(content=content), self.assertRaisesRegex(SystemExit, "preset"):
+                    self.command("--preset", "sil-release")
+
     def test_case_filter_is_literal_and_only_applies_to_the_test_process(self):
         with patch.dict(os.environ, ROV_TEST_FILTER="prior"), patch.object(
             sys, "argv", ["rov", "test", "-k", "test.a", "--suite", "safety"]

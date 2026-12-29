@@ -15,6 +15,7 @@
  * CLI flags:
  *   --port <N>            Listen on port N instead of default 8765.
  *   --cycles <N>          Exit after N simulation cycles (0 = run indefinitely).
+ *   --quiet               Omit command and periodic tick logs for long runs.
  *   --fast-forward <N>    Run N cycles as fast as possible (no real-time sleep).
  *                         Physics engine is enabled. Useful for CI burn-in.
  *   --realtime            Pace the engine at true 100 Hz wall clock (default).
@@ -203,6 +204,7 @@ static void step_vehicle(void) {
 
 int main(int argc, char **argv) {
     int port = SIL_BRIDGE_DEFAULT_PORT;
+    bool quiet = false;
     int max_cycles = 0;   /* 0 = run indefinitely */
     int fast_forward = 0; /* 0 = disabled; > 0 = run N cycles headless and exit */
     /* Default to REALTIME: every launcher (tests, dashboards, hand-runs) starts
@@ -223,6 +225,8 @@ int main(int argc, char **argv) {
             s_mode = SIL_MODE_LOGICAL;
         } else if (strcmp(argv[i], "--realtime") == 0) {
             s_mode = SIL_MODE_REALTIME;
+        } else if (strcmp(argv[i], "--quiet") == 0) {
+            quiet = true;
         }
     }
 
@@ -366,13 +370,14 @@ int main(int argc, char **argv) {
             if (bytes_read > 0) {
                 rx_stream_len += (size_t)bytes_read;
                 while (rx_stream_len >= sizeof(sil_can_packet_t)) {
-                    sil_can_packet_t *pkt = (sil_can_packet_t *)rx_stream_buf;
-                    if (pkt->magic == SIL_MAGIC_HEADER || pkt->magic == SIL_MAGIC_HEADER_LEGACY) {
+                    sil_can_packet_t pkt;
+                    memcpy(&pkt, rx_stream_buf, sizeof(pkt));
+                    if (pkt.magic == SIL_MAGIC_HEADER || pkt.magic == SIL_MAGIC_HEADER_LEGACY) {
                         /* Security: Validate payload length to prevent buffer over-read */
-                        if (pkt->len > 64) {
+                        if (pkt.len > 64) {
                             printf(
                                 "SIL Bridge: WARNING: Dropped malformed packet with length %u (exceeds maximum 64)\n",
-                                pkt->len);
+                                pkt.len);
                             fflush(stdout);
                             memmove(rx_stream_buf, rx_stream_buf + 1, rx_stream_len - 1);
                             rx_stream_len--;
@@ -380,25 +385,24 @@ int main(int argc, char **argv) {
                         }
 
                         mock_can_set_current_node(ROV_NODE_PI_CORE);
-                        can_send(pkt->id, pkt->data, pkt->len);
+                        can_send(pkt.id, pkt.data, pkt.len);
 
-                        /* Log C-level execution for real-time verification */
-                        if (pkt->id == ROV_CAN_ID_THRUSTER_CMD && pkt->len >= 16) {
+                        /* Log the request. Only the output snapshot confirms its effect. */
+                        if (!quiet && pkt.id == ROV_CAN_ID_THRUSTER_CMD && pkt.len >= 16) {
                             int16_t throttles[ROV_NUM_THRUSTERS];
-                            memcpy(throttles, pkt->data, sizeof(throttles));
-                            printf("[C STM32 CAN-RX] ID=0x%03X (THRUSTER_CMD) -> Throttles: [%d, %d, %d, %d, %d, %d, "
+                            memcpy(throttles, pkt.data, sizeof(throttles));
+                            printf("[SIL CAN-RX] ID=0x%03X (THRUSTER_CMD) -> Throttles: [%d, %d, %d, %d, %d, %d, "
                                    "%d, %d]\n",
-                                   pkt->id, throttles[0], throttles[1], throttles[2], throttles[3], throttles[4],
+                                   pkt.id, throttles[0], throttles[1], throttles[2], throttles[3], throttles[4],
                                    throttles[5], throttles[6], throttles[7]);
                             fflush(stdout);
-                        } else if (pkt->id == ROV_CAN_ID_SOLENOID_CMD && pkt->len >= 2) {
-                            const uint16_t *mask = (const uint16_t *)pkt->data;
-                            printf("[C STM32 CAN-RX] ID=0x%03X (SOLENOID_CMD) -> Mask: 0x%04X\n", pkt->id, *mask);
+                        } else if (!quiet && pkt.id == ROV_CAN_ID_SOLENOID_CMD && pkt.len >= 2) {
+                            /* The payload begins at byte 9, which can be unaligned. */
+                            unsigned mask = pkt.data[0] | ((unsigned)pkt.data[1] << 8);
+                            printf("[SIL CAN-RX] ID=0x%03X (SOLENOID_CMD) -> Mask: 0x%04X\n", pkt.id, mask);
                             fflush(stdout);
-                        } else if (pkt->id == ROV_CAN_ID_EMERGENCY_BREAK) {
-                            printf(
-                                "[C STM32 CAN-RX] ID=0x%03X (EMERGENCY_BREAK) -> TIMx_BDTR Hardware Clamp Tripped!\n",
-                                pkt->id);
+                        } else if (pkt.id == ROV_CAN_ID_EMERGENCY_BREAK) {
+                            printf("[SIL CAN-RX] ID=0x%03X (EMERGENCY_BREAK) request received\n", pkt.id);
                             fflush(stdout);
                         }
 
@@ -501,7 +505,7 @@ int main(int argc, char **argv) {
         }
 
         cycle_count++;
-        if (cycle_count % 200 == 0) {
+        if (!quiet && cycle_count % 200 == 0) {
             printf("[C Engine Tick] SimTime=%u ms | Active TIMx PWMs: [%u, %u, %u, %u, %u, %u, %u, %u] us\n",
                    time_get_ms(), mock_bsp_get_pwm_us(0), mock_bsp_get_pwm_us(1), mock_bsp_get_pwm_us(2),
                    mock_bsp_get_pwm_us(3), mock_bsp_get_pwm_us(4), mock_bsp_get_pwm_us(5), mock_bsp_get_pwm_us(6),

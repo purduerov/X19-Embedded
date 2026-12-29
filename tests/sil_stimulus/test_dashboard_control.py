@@ -19,7 +19,6 @@ Run from the repository root::
 import signal
 import socket
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -34,6 +33,7 @@ if str(REPO_ROOT) not in sys.path:
 from tests.sil_stimulus.sil_test_support import (
     ServerBackedTestCase,
     SilServerProcess,
+    ThrusterSendSpy,
     describe_exit,
     free_tcp_port,
     require_server_executable,
@@ -43,7 +43,6 @@ from tools.rov_can.protocol import (
     SIL_PACKET_SIZE,
     unpack_sil_output_status,
 )
-from tools.rov_can.pacing import command_sleep
 from tools.rov_can.sil import recv_frames
 
 # tests/sil_stimulus/test_dashboard_control.py -> tests/sil_stimulus -> tests
@@ -95,93 +94,6 @@ def _lock_is_held(lock) -> bool:
         lock.release()
         return False
     return True
-
-
-class _ThrusterSendSpy:
-    """
-    Records every thruster frame the client transmits, with its wall-clock time.
-
-    Wrapping ``_send_thruster_frame`` measures the worker's true cadence
-    without adding test-only counters to the production class.  The timestamp
-    is taken when the send is *initiated*, not when it completes, so an injected
-    send cost correctly shows up as gap rather than hiding inside it.
-    """
-
-    def __init__(self, client: SilDashboardClient) -> None:
-        self._client = client
-        # Captured before the attribute is replaced, so restore() can put the
-        # real bound method back.
-        self._original = client._send_thruster_frame
-        self.delegate = self._original
-        self.times: list = []
-        self.injected_delays: list[float] = []
-        self.payloads: list = []
-        self.lock = threading.Lock()
-
-        def spy(pwms):
-            with self.lock:
-                self.times.append(time.monotonic())
-                self.payloads.append(list(pwms))
-            return self.delegate(pwms)
-
-        client._send_thruster_frame = spy
-
-    def restore(self) -> None:
-        """Put the real ``_send_thruster_frame`` back on the client."""
-        self.delegate = self._original
-        self._client._send_thruster_frame = self._original
-
-    def snapshot(self):
-        with self.lock:
-            return list(self.times), list(self.payloads)
-
-    def count(self) -> int:
-        with self.lock:
-            return len(self.times)
-
-    def wait_for_count(self, minimum: int, timeout_s: float) -> bool:
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            if self.count() >= minimum:
-                return True
-            time.sleep(0.005)
-        return self.count() >= minimum
-
-    def quiet_for(self, duration_s: float) -> bool:
-        """True when no further frame is transmitted for ``duration_s``."""
-        before = self.count()
-        time.sleep(duration_s)
-        return self.count() == before
-
-    def inject_send_latency(self, *costs: float):
-        """
-        Alternate short and long writes while the worker sends to the live bridge.
-        Sleep releases the GIL as a blocked socket write would.
-        """
-        spy = self
-        previous = self.delegate
-
-        class _Latency:
-            def __enter__(self_inner):
-                counter = {"n": 0}
-
-                def variable(pwms):
-                    index = counter["n"]
-                    counter["n"] += 1
-                    started = time.monotonic()
-                    command_sleep(costs[index % len(costs)])  # a blocked write
-                    elapsed = time.monotonic() - started
-                    with spy.lock:
-                        spy.injected_delays.append(elapsed)
-                    return previous(pwms)
-
-                spy.delegate = variable
-                return self_inner
-
-            def __exit__(self_inner, exc_type, exc, tb):
-                spy.delegate = previous
-
-        return _Latency()
 
 
 class TestDashboardControlStateMachine(unittest.TestCase):
@@ -464,7 +376,7 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
         self.client = SilDashboardClient(port=self.server.port)
         self.assertTrue(self.client.connect(), "Dashboard client must reach the SIL server")
         self.addCleanup(self.client.stop_server_process)
-        self.spy = _ThrusterSendSpy(self.client)
+        self.spy = ThrusterSendSpy(self.client)
         self.addCleanup(self.spy.restore)
 
     def _wait_for(self, predicate, timeout_s: float, what: str) -> bool:
@@ -1563,6 +1475,8 @@ class TestEngineFailureDiagnostics(unittest.TestCase):
         """
         self.server.start()
         self.assertIn("Bus Server Active", self.server.server_output())
+        capture = self.server._log_path
+        self.assertTrue(capture.is_file())
         self.server.stop()
         self.assertIn(
             "Bus Server Active",
@@ -1570,14 +1484,8 @@ class TestEngineFailureDiagnostics(unittest.TestCase):
             "stop() must retain the captured output; the failure message is built "
             "after teardown has run",
         )
-        self.assertFalse(
-            [
-                path.name
-                for path in Path(tempfile.gettempdir()).iterdir()
-                if path.is_file() and path.name.startswith("sil_bridge_server-")
-            ],
-            "the capture file must not be left behind on disk",
-        )
+        # Parallel runs own other logs in the same temporary directory.
+        self.assertFalse(capture.exists(), "stop() left this server's capture file on disk")
 
     def test_the_report_separates_a_dead_engine_from_a_refused_connect(self):
         """

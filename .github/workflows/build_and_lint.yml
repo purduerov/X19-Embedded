@@ -31,7 +31,7 @@ jobs:
       - name: Install Toolchain Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi ninja-build clang-format
+          sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi ninja-build clang clang-format libclang-rt-dev
 
       - name: Check Code Formatting (clang-format)
         run: |
@@ -131,6 +131,11 @@ jobs:
           # Startup is a required host contract. Electrical gaps are reported below.
           ctest --test-dir build-native -E "^target_bsp_" --no-tests=error --output-on-failure
 
+      - name: Run host tests under AddressSanitizer and UndefinedBehaviorSanitizer
+        run: |
+          python rov.py test --preset sil-sanitize --compact
+          test -x build/sil-sanitize/tests/sil_bridge_server
+
       - name: Check offline test boundaries and run all four end-to-end tiers
         run: |
           python -m unittest -v tests/test_e2e_runner.py
@@ -161,10 +166,9 @@ jobs:
             tests/test_can_timing.py tests/test_rov_build.py tests/test_rov_context.py
           python tests/test_dbc_fidelity.py
 
-          # Runs after the native build so the engine exists. X19_SIL_SERVER is passed
-          # explicitly rather than relying on the build-native/tests default, so a
-          # renamed or relocated build tree cannot turn the whole suite into skips.
-          X19_SIL_SERVER="$PWD/build-native/tests/sil_bridge_server" \
+          # Exercise the TCP parser and vehicle state machines with the same
+          # instrumentation as the native tests, including one endurance cycle.
+          X19_SIL_SERVER="$PWD/build/sil-sanitize/tests/sil_bridge_server" \
             python -m unittest discover -s tests/sil_stimulus -p 'test_*.py' -v 2>&1 | tee "$RUNNER_TEMP/sil-unittest.log"
 
           # unittest exits 0 when every test skipped, so an all-skip run is

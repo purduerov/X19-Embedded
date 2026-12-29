@@ -17,11 +17,13 @@ import signal
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 from typing import Optional
 
+from tools.rov_can.pacing import command_sleep
 from tools.rov_can.protocol import pack_sil_can_frame
 from tools.rov_can.sil import (
     SERVER_SHUTDOWN_TIMEOUT_S,
@@ -77,6 +79,93 @@ def send_raw_frame(sock: socket.socket, can_id: int, payload: bytes) -> None:
     sock.sendall(pack_sil_can_frame(can_id, payload))
 
 
+class ThrusterSendSpy:
+    """
+    Record attempts to send a thruster frame with their monotonic timestamps.
+
+    Wrapping ``_send_thruster_frame`` measures the worker's true cadence
+    without adding test-only counters to the production class.  The timestamp
+    is taken when the send is *initiated*, not when it completes, so an injected
+    send cost correctly shows up as gap rather than hiding inside it.
+    """
+
+    def __init__(self, client) -> None:
+        self._client = client
+        # Captured before the attribute is replaced, so restore() can put the
+        # real bound method back.
+        self._original = client._send_thruster_frame
+        self.delegate = self._original
+        self.times: list = []
+        self.injected_delays: list[float] = []
+        self.payloads: list = []
+        self.lock = threading.Lock()
+
+        def spy(pwms):
+            with self.lock:
+                self.times.append(time.monotonic())
+                self.payloads.append(list(pwms))
+            return self.delegate(pwms)
+
+        client._send_thruster_frame = spy
+
+    def restore(self) -> None:
+        """Put the real ``_send_thruster_frame`` back on the client."""
+        self.delegate = self._original
+        self._client._send_thruster_frame = self._original
+
+    def snapshot(self):
+        with self.lock:
+            return list(self.times), list(self.payloads)
+
+    def count(self) -> int:
+        with self.lock:
+            return len(self.times)
+
+    def wait_for_count(self, minimum: int, timeout_s: float) -> bool:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if self.count() >= minimum:
+                return True
+            time.sleep(0.005)
+        return self.count() >= minimum
+
+    def quiet_for(self, duration_s: float) -> bool:
+        """True when no further frame is transmitted for ``duration_s``."""
+        before = self.count()
+        time.sleep(duration_s)
+        return self.count() == before
+
+    def inject_send_latency(self, *costs: float):
+        """
+        Alternate short and long writes while the worker sends to the live bridge.
+        Sleep releases the GIL as a blocked socket write would.
+        """
+        spy = self
+        previous = self.delegate
+
+        class _Latency:
+            def __enter__(self_inner):
+                counter = {"n": 0}
+
+                def variable(pwms):
+                    index = counter["n"]
+                    counter["n"] += 1
+                    started = time.monotonic()
+                    command_sleep(costs[index % len(costs)])  # a blocked write
+                    elapsed = time.monotonic() - started
+                    with spy.lock:
+                        spy.injected_delays.append(elapsed)
+                    return previous(pwms)
+
+                spy.delegate = variable
+                return self_inner
+
+            def __exit__(self_inner, exc_type, exc, tb):
+                spy.delegate = previous
+
+        return _Latency()
+
+
 class SilServerProcess:
     """
     Context-managed lifecycle for the native ``sil_bridge_server``.
@@ -109,8 +198,9 @@ class SilServerProcess:
     #: bind failure, or a crash always is.
     REPORT_TAIL_LINES = 40
 
-    def __init__(self, executable: Path, port: Optional[int] = None) -> None:
+    def __init__(self, executable: Path, port: Optional[int] = None, *, quiet: bool = False) -> None:
         self.executable = Path(executable)
+        self.quiet = quiet
         self.port = int(port) if port is not None else free_tcp_port()
         self.process: Optional[subprocess.Popen] = None
         self._log_path: Optional[Path] = None
@@ -135,9 +225,12 @@ class SilServerProcess:
         self._log_handle = os.fdopen(handle, "w", encoding="utf-8", errors="replace")
         self._retained_output = ""
 
+        command = [str(self.executable), "--port", str(self.port), "--cycles", "0"]
+        if self.quiet:
+            command.append("--quiet")
         try:
             self.process = subprocess.Popen(
-                [str(self.executable), "--port", str(self.port), "--cycles", "0"],
+                command,
                 stdout=self._log_handle,
                 stderr=subprocess.STDOUT,
             )
@@ -151,8 +244,10 @@ class SilServerProcess:
         deadline = time.monotonic() + SERVER_START_TIMEOUT_S
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
+                reason = describe_exit(self.process.returncode)
+                self.stop()
                 raise RuntimeError(
-                    f"SIL server {describe_exit(self.process.returncode)} before listening "
+                    f"SIL server {reason} before listening "
                     f"on port {self.port}. Its own output was:\n{self.server_output()}"
                 )
             try:

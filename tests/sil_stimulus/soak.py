@@ -1,0 +1,249 @@
+"""Drive a private native SIL process for repeated command and watchdog cycles.
+
+Run with python -m tests.sil_stimulus.soak --seconds 600 from the workspace
+root. No CAN backend, attach mode or external destination is available.
+"""
+
+import argparse
+from contextlib import contextmanager
+import json
+import math
+import random
+import sys
+import time
+from typing import NamedTuple
+import unittest
+
+from tests.sil_stimulus.sil_test_support import SilServerProcess, require_server_executable
+from tools.rov_can import protocol as can
+from tools.rov_params import (
+    ROV_HEARTBEAT_TIMEOUT_MS, ROV_NUM_SOLENOID_CHANNELS, ROV_NUM_THRUSTERS,
+    ROV_PWM_MAX_US, ROV_PWM_MIN_US, ROV_PWM_STOP_US,
+    ROV_THRUSTER_SLEW_UNITS_PER_SEC,
+)
+
+TICK_MS = 10
+ARMING_MS = 3000
+NEUTRAL = [ROV_PWM_STOP_US] * ROV_NUM_THRUSTERS
+UINT32_MASK = 0xFFFFFFFF
+
+
+class SoakFailure(RuntimeError):
+    """A simulated output, clock or telemetry stream violated its contract."""
+
+
+class Snapshot(NamedTuple):
+    pwm: list[int]
+    brake: bool
+    coils: int
+    tick: int
+
+    @property
+    def neutral(self):
+        return self.pwm == NEUTRAL and self.coils == 0
+
+
+class Monitor:
+    """Read and check every snapshot without accumulating a history in memory."""
+
+    def __init__(self):
+        self.last = None
+        self.elapsed_ms = 0
+        self.counts = dict(snapshots=0, nav=0, environment=0, power=0, watchdog_stops=0, reconnections=0)
+        self.last_seen = dict(nav=0, environment=0, power=0)
+
+    def _telemetry(self, frame_id, payload):
+        if frame_id == can.CAN_ID_NAV_TELEMETRY:
+            channel = "nav"
+            nav = can.NavTelemetry.unpack(payload)
+            values = (nav.q_w, nav.q_x, nav.q_y, nav.q_z, nav.gyro_x_rad_s,
+                      nav.gyro_y_rad_s, nav.gyro_z_rad_s, nav.depth_meters)
+            if not all(map(math.isfinite, values)):
+                raise SoakFailure(f"Non-finite navigation data: {nav}")
+        elif frame_id == can.CAN_ID_ENV_TELEMETRY:
+            channel = "environment"
+            env = can.EnvTelemetry.unpack(payload)
+            if not env.measurement_available or env.leak_flags:
+                raise SoakFailure(f"Unexpected enclosure reading: {env}")
+        elif frame_id == can.CAN_ID_POWER_TELEMETRY:
+            channel = "power"
+            can.PowerTelemetry.unpack(payload)
+        else:
+            return
+        self.last_seen[channel] = self.elapsed_ms
+        self.counts[channel] += 1
+
+    def read(self, stream, *, reconnect=False):
+        # A peer that sends only telemetry must not keep a failed run alive.
+        for _ in range(128):
+            frame = stream.read(can.SIL_PACKET_SIZE)
+            if len(frame) != can.SIL_PACKET_SIZE:
+                raise SoakFailure(f"Incomplete SIL frame ({len(frame)} bytes)")
+            frame_id, payload = can.unpack_sil_can_frame(frame)
+            if frame_id == can.CAN_ID_SIL_OUTPUT_STATUS:
+                break
+            self._telemetry(frame_id, payload)
+        else:
+            raise SoakFailure("Missing SIL output snapshots")
+
+        state = Snapshot(*can.unpack_sil_output_status(payload))
+        if self.last is not None:
+            delta = (state.tick - self.last.tick) & UINT32_MASK
+            if delta != TICK_MS and not (reconnect and 0 < delta <= 2000 and delta % TICK_MS == 0):
+                raise SoakFailure(f"Unexpected tick interval {delta} ms after {self.last.tick} ms")
+            self.elapsed_ms += delta
+            if self.last.brake and not state.brake:
+                raise SoakFailure(f"Emergency latch cleared at {state.tick} ms")
+            # The mock PWM view maps two signed throttle units to one us.
+            # A watchdog or latched stop can return all outputs to neutral immediately.
+            limit = math.ceil(ROV_THRUSTER_SLEW_UNITS_PER_SEC * delta / 2000)
+            if not state.neutral and any(abs(a - b) > limit for a, b in zip(self.last.pwm, state.pwm)):
+                raise SoakFailure(f"Excessive throttle step: {self.last} -> {state}")
+        self.last = state
+        self.counts["snapshots"] += 1
+        if (not all(ROV_PWM_MIN_US <= value <= ROV_PWM_MAX_US for value in state.pwm)
+                or not can.valid_solenoid_mask(state.coils)
+                or can.conflicting_solenoid_valve(state.coils) is not None
+                or (state.brake and not state.neutral)):
+            raise SoakFailure(f"Invalid simulated outputs: {state}")
+        for channel, last in self.last_seen.items():
+            if self.elapsed_ms - last > (200 if channel == "nav" else 2200):
+                raise SoakFailure(f"Stale {channel} telemetry at {state.tick} ms")
+        return state
+
+
+def thrusters(pwm):
+    return can.pack_sil_can_frame(can.CAN_ID_THRUSTER_CMD, can.ThrusterCommand(pwm_us=pwm).pack())
+
+
+def coils(mask):
+    return can.pack_sil_can_frame(can.CAN_ID_SOLENOID_CMD, mask.to_bytes(2, "little"))
+
+
+@contextmanager
+def connection(server, monitor):
+    with server.connect_socket() as sock, sock.makefile("rb") as stream:
+        monitor.read(stream, reconnect=True)
+        yield sock.sendall, lambda: monitor.read(stream)
+
+
+def drive(send, read, target, mask):
+    """Keep a 20 Hz command stream until all eight ramps and the valve settle."""
+    command = thrusters(target) + coils(mask)
+    for attempt in range(100):
+        if attempt % 5 == 0:
+            send(command)
+        state = read()
+        if state.brake:
+            raise SoakFailure(f"Unexpected brake during drive: {state}")
+        if state.pwm == target and state.coils == mask:
+            return
+    raise SoakFailure(f"Did not reach {target}, mask {mask:#x}: {state}")
+
+
+def watchdog_cycle(send, read, target, channel):
+    mask = 1 << channel
+    drive(send, read, target, mask)
+    # Both coils of one valve must release all valves without changing thrust.
+    conflict = mask | (1 << (channel ^ 1))
+    send(coils(conflict))
+    for _ in range(10):
+        state = read()
+        if state.coils == 0 and state.pwm == target:
+            break
+    else:
+        raise SoakFailure(f"Coil interlock failed: {state}")
+    drive(send, read, target, mask)
+
+    # One small step is visible on the very tick the final heartbeat was
+    # accepted. Measure from that readback, independent of host scheduling.
+    marker = target.copy()
+    marker[0] += 1
+    send(thrusters(marker))
+    for _ in range(10):
+        state = read()
+        if state.pwm == marker and state.coils == mask:
+            break
+    else:
+        raise SoakFailure(f"Missing heartbeat marker: {state}")
+    for step in range(1, ROV_HEARTBEAT_TIMEOUT_MS // TICK_MS + 2):
+        if step == ROV_HEARTBEAT_TIMEOUT_MS // (2 * TICK_MS):
+            send(can.pack_sil_can_frame(can.CAN_ID_THRUSTER_CMD, b"\x00"))
+        state = read()
+        expired = step * TICK_MS > ROV_HEARTBEAT_TIMEOUT_MS
+        if state.brake or (expired and not state.neutral) or (
+            not expired and (state.pwm != marker or state.coils != mask)
+        ):
+            raise SoakFailure(f"Watchdog mismatch after {step * TICK_MS} ms: {state}")
+
+
+def run(seconds: float, *, seed: int = 341) -> dict:
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("seconds must be positive and finite")
+    rng = random.Random(seed)
+    monitor = Monitor()
+    server = SilServerProcess(require_server_executable(), quiet=True)
+    start = time.monotonic()
+    report_at = start + 300
+    try:
+        with server:
+            if f"Listening for Dashboard / Pi Companion on 127.0.0.1:{server.port}" not in server.server_output():
+                raise SoakFailure("Cannot confirm ownership of the loopback listener")
+            with connection(server, monitor) as (send, read):
+                if monitor.last.tick >= ARMING_MS:
+                    raise SoakFailure("First snapshot arrived after the arming window")
+                while monitor.last.tick < ARMING_MS:
+                    if not monitor.last.neutral or monitor.last.brake:
+                        raise SoakFailure(f"Unexpected output during arming: {monitor.last}")
+                    read()
+
+            until = time.monotonic() + seconds
+            while True:
+                with connection(server, monitor) as (send, read):
+                    monitor.counts["reconnections"] += 1
+                    if not monitor.last.neutral or monitor.last.brake:
+                        raise SoakFailure(f"Expected a neutral reconnect: {monitor.last}")
+                    for _ in range(50):
+                        target = [ROV_PWM_STOP_US + rng.choice((-1, 1)) * rng.randint(18, 120)
+                                  for _ in range(ROV_NUM_THRUSTERS)]
+                        watchdog_cycle(send, read, target, rng.randrange(ROV_NUM_SOLENOID_CHANNELS))
+                        monitor.counts["watchdog_stops"] += 1
+                        now = time.monotonic()
+                        if now >= report_at:
+                            print(f"{now-start:.0f}s  {monitor.counts}", file=sys.stderr, flush=True)
+                            report_at = now + 300
+                        if now >= until:
+                            break
+                    if now >= until:
+                        drive(send, read, target, 1)
+                        send(can.pack_sil_can_frame(can.CAN_ID_EMERGENCY_BREAK, can.EMERGENCY_FRAME))
+                        if not any(read().brake for _ in range(10)):
+                            raise SoakFailure("Emergency stop did not latch")
+                        break
+            with connection(server, monitor) as (send, read):
+                monitor.counts["reconnections"] += 1
+                send(thrusters(target) + coils(1))
+                for _ in range(30):
+                    read()  # The monitor enforces neutral outputs and a persistent latch.
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise SoakFailure(f"{exc}\nseed={seed} counts={monitor.counts}\n{server.server_output()[-1200:]}") from exc
+    return dict(monitor.counts, seed=seed, simulated_ms=monitor.elapsed_ms,
+                elapsed_seconds=round(time.monotonic() - start, 3), brake_latched=monitor.last.brake)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seconds", type=float, default=30, help="Minimum drive time, excluding arming and final stop")
+    parser.add_argument("--seed", type=int, default=341)
+    args = parser.parse_args()
+    try:
+        result = run(args.seconds, seed=args.seed)
+    except (SoakFailure, ValueError, unittest.SkipTest) as exc:
+        print(f"Simulation failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

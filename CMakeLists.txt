@@ -17,6 +17,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 enable_testing()
 
+option(X19_SANITIZERS "Run host tests with address and undefined behavior sanitizers" OFF)
+if(X19_SANITIZERS)
+    if(CMAKE_CROSSCOMPILING OR NOT CMAKE_C_COMPILER_ID MATCHES "^(AppleClang|Clang|GNU)$")
+        message(FATAL_ERROR "X19_SANITIZERS requires a native GCC or Clang toolchain")
+    endif()
+    set(X19_SANITIZER_FLAGS -fsanitize=address,undefined,float-cast-overflow)
+    add_compile_options(${X19_SANITIZER_FLAGS} -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    add_link_options(${X19_SANITIZER_FLAGS})
+endif()
+
 # Ensure cached SANDBOX_FILE points to an existing file; fallback to sandbox/sandbox.c if deleted
 if(DEFINED SANDBOX_FILE AND NOT EXISTS "${SANDBOX_FILE}")
     set(SANDBOX_FILE "${CMAKE_CURRENT_SOURCE_DIR}/sandbox/sandbox.c" CACHE FILEPATH "Sandbox source file" FORCE)
