@@ -461,6 +461,7 @@ first. For an ordinary desktop build omit `--preset sil-sanitize`.
 python rov.py test --python-sil --preset sil-sanitize --compact
 python rov.py test --python-sil dashboard -k reconnect --compact
 python rov.py test --python-sil protocol --compact
+python rov.py test --python-sil gateway --compact
 ```
 
 The runner selects the executable from that build, ignores stale shell

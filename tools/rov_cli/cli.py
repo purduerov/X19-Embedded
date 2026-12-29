@@ -313,6 +313,8 @@ Examples:
 
         if args.python_sil:
             build_cmds[-1] += ["--target", "sil_bridge_server"]
+            if args.python_sil in ("all", "gateway"):
+                build_cmds[-1].append("pi_gateway")
         for command in build_cmds:
             if args.dry_run:
                 print(" ".join(command))

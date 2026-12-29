@@ -1,5 +1,6 @@
 add_executable(pi_gateway
     main.cpp
+    transport.cpp
 )
 
 target_include_directories(pi_gateway PRIVATE
@@ -21,6 +22,11 @@ if(APPLE AND NOT CMAKE_CROSSCOMPILING AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleC
                 OUTPUT_VARIABLE sdk OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
         endif()
         if(EXISTS "${sdk}/usr/include/c++/v1/algorithm")
+            # Keep C and C++ headers on the same SDK when another Clang
+            # installation reads this target's compile_commands.json.
+            if(NOT CMAKE_OSX_SYSROOT)
+                target_compile_options(pi_gateway PRIVATE -isysroot "${sdk}")
+            endif()
             target_include_directories(pi_gateway SYSTEM PRIVATE "${sdk}/usr/include/c++/v1")
         endif()
     endif()

@@ -86,7 +86,7 @@ def _lookup(query: str) -> list[str]:
         (source_query, 3, ("*/src/*.c", "boards/*/platform/*.c", "nodes/*/Core/Src/app.c",
                            "nodes/*/Core/Src/bsp.c", "tools/rov_cli/*.py", "tools/rov_can/*.py",
                            "tools/can_stimulus_pkg/*.py", "tools/*.py", "bootloader/tools/*.py",
-                           "tools/pi_gateway/main.cpp", "tests/sil_dashboard/*.py",
+                           "tools/pi_gateway/*.cpp", "tools/pi_gateway/*.hpp", "tests/sil_dashboard/*.py",
                            "tests/sil_bridge_server.c", "tests/sil_stimulus/soak.py",
                            "tests/sil_stimulus/sil_test_support.py", "tests/sil_companion_bridge/pi_core_sil_bridge.py")),
         (query, 2, ("tests/**/test_*.c", "tests/**/test_*.py")),
@@ -112,8 +112,8 @@ def _selection(query: str, hits: list[str]) -> str:
         return f" --node {query}"
     if query in TEST_SUITES:
         return f" --suite {query}"
-    if query == "pi_gateway":
-        return " --suite gateway"
+    if hits and hits[0].startswith("tools/pi_gateway/"):
+        return " --python-sil gateway"
     groups = {
         "sil": "all", "sil_bridge_server": "all", "sil_test_support": "all",
         "dashboard": "dashboard", "sil_dashboard": "dashboard", "soak": "soak",
@@ -163,6 +163,13 @@ def show_context(topic: str) -> None:
         print(f"{python} -m unittest tests.test_rov_size")
     elif query in ("context", "build", "lint"):
         print(f"{python} -m unittest tests.test_rov_{query}")
+    elif query in ("pi_gateway", "gateway"):
+        print(f"{launcher} test --suite gateway --compact")
+        print(f"{launcher} test --python-sil gateway --compact")
+    elif query in ("siltcptransport", "socketcantransport"):
+        # The C++ gateway and Python CLI use the same names for separate implementations.
+        print(f"{python} -m unittest tests.test_can_timing.TestTransportSelection")
+        print(f"{launcher} test --python-sil gateway --compact")
     else:
         print(f"{launcher} test{_selection(query, hits)} --compact")
     print(f"{launcher} lint --format-check --compact")

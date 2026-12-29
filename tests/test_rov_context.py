@@ -161,10 +161,18 @@ class ContextTests(unittest.TestCase):
                 self.assertNotIn(" --interface ", info)
                 self.assertLessEqual(len(info.splitlines()), 22)
 
-    def test_gateway_has_its_own_source_and_native_mixer_check(self):
+    def test_gateway_has_both_the_offline_mixer_and_private_transport_checks(self):
         info = self.render(context.REPO_ROOT, "pi_gateway")
         self.assertIn("tools/pi_gateway/main.cpp", info)
         self.assertIn("test --suite gateway --compact", info)
+        self.assertIn("test --python-sil gateway --compact", info)
+        for topic in ("SilTcpTransport", "SocketCanTransport"):
+            with self.subTest(topic=topic):
+                info = self.render(context.REPO_ROOT, topic)
+                self.assertIn("tools/pi_gateway/transport.cpp", info)
+                self.assertIn("tools/rov_can/transport.py", info)
+                self.assertIn("test --python-sil gateway --compact", info)
+                self.assertIn("tests.test_can_timing.TestTransportSelection", info)
 
     def test_an_exact_python_definition_beats_earlier_imports_and_calls(self):
         with tempfile.TemporaryDirectory() as tmp:

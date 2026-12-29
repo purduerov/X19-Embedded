@@ -11,6 +11,7 @@ from pathlib import Path
 PATTERNS = {
     "all": "test_*.py",
     "dashboard": "test_dashboard_*.py",
+    "gateway": "test_gateway.py",
     "protocol": "test_protocol_roundtrip.py",
     "stimulus": "test_stimulus_*.py",
     "soak": "test_soak.py",

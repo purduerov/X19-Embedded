@@ -186,8 +186,36 @@ even if `X19_SIL_SERVER` points at a different executable.
 ```sh
 python rov.py test --python-sil dashboard -k reconnect --compact
 python rov.py test --python-sil protocol --compact
+python rov.py test --python-sil gateway --compact
 python rov.py test --python-sil stimulus -k EngineOwnership --compact
 ```
+
+### Pi gateway checks
+
+Use `python rov.py test --suite gateway --compact` for the offline
+kinematics self-test. The `--python-sil gateway` group also builds
+`pi_gateway` and `sil_bridge_server` from the same configuration. It
+captures traffic on private loopback listeners and reads the simulated
+brake state from a new client after an emergency stop request.
+
+For manual tests, the gateway now requires an explicit endpoint. Use
+`--sil 127.0.0.1:8765` only with a simulator you own. Connecting
+displaces its previous client. Linux `--can` selects a real SocketCAN
+interface and is never used by these tests.
+
+The gateway listens by default. `--thrust` supplies a single six-axis
+sample in the range −1 to +1. A moving sample expires after 250 ms.
+Expiry, a recognized stop or a normal exit releases held thrust with
+one neutral frame. Sending neutral continuously would refresh Node 2's
+watchdog and could keep solenoid commands active. `--rate` accepts
+1 through 1000 Hz and does not extend the sample lifetime.
+
+`--estop` opens the selected transport, submits one eight-byte
+`0x001` request and exits. Exit 0 for that command means the local
+write succeeded. Only a separate observation can confirm the result.
+Transport errors return 1. Invalid or conflicting arguments return 2
+before a connection opens. Never infer physical power cutoff from these
+checks.
 
 ### Full Multi-Process SIL Test with X19-Core ZMQ
 ```powershell
@@ -409,7 +437,7 @@ for standalone executables without Unity cases.
 | 34 | `test_sil_bridge_logical` | Logical-clock engine step determinism |
 | 35 | `test_registry_consistency` | CMake test registry matches rov.toml (drift guard) |
 | 36 | `test_suite_manifest` | Guide suite list matches CTest registrations (drift guard) |
-| 37 | `test_pi_gateway_mix` | Pi Gateway 6-DOF thruster kinematics mixing and CAN FD gateway self-test |
+| 37 | `test_pi_gateway_mix` | Pi gateway 6-DOF thruster mixing without a transport |
 | 38 | `test_c542_outputs` | C542 GPIO routing, depth transfers, DShot bursts and injected failures with a fake HAL2 |
 | 39 | `test_g474_outputs` | Legacy G474 PWM startup, partial failures, brake latch, UART and unmapped solenoids with a fake HAL |
 | 40 | `test_imu_hardware_gate` | Firmware without SPI acquisition rejects initialization and reads without linking the SIL provider |
@@ -536,7 +564,7 @@ python rov.py test --python-sil --compact
 ```
 
 Use `--python-sil` alone for all checks or choose `dashboard`, `protocol`,
-`stimulus`, `soak` or `hil`. The `hil` group uses a fake clock and a mock
+`gateway`, `stimulus`, `soak` or `hil`. The `hil` group uses a fake clock and a mock
 bus. The `soak` group runs short regression cases. For a timed run, use
 the [endurance command](#instrumented-simulation-and-endurance-tests).
 Use `-k` with a literal, case-sensitive substring of the Python test ID.

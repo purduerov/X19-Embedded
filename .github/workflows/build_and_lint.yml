@@ -243,6 +243,7 @@ jobs:
         run: |
           $env:X19_SIL_SERVER = (Resolve-Path 'build/sil-debug/tests/sil_bridge_server.exe').Path
           python -m unittest -v `
+            tests.sil_stimulus.test_gateway `
             tests.sil_stimulus.test_protocol_roundtrip.TestSilServerProcess `
             tests.sil_stimulus.test_stimulus_flows.TestEngineOwnership `
             tests.sil_stimulus.test_dashboard_control.TestDashboardEngineRestart `

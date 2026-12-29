@@ -42,6 +42,18 @@ class TestDashboardDiscovery(unittest.TestCase):
 
 
 class TestSilSelection(unittest.TestCase):
+    def test_full_and_gateway_groups_build_the_matching_gateway(self):
+        for group in ("gateway", "all", "protocol"):
+            out = io.StringIO()
+            with (
+                self.subTest(group=group),
+                patch.object(sys, "argv", ["rov", "test", "--python-sil", group, "--dry-run"]),
+                redirect_stdout(out),
+            ):
+                cli.main()
+                self.assertIn("--target sil_bridge_server", out.getvalue())
+                self.assertEqual(" pi_gateway" in out.getvalue(), group != "protocol")
+
     def test_dashboard_uses_the_selected_build_and_ignores_old_shell_settings(self):
         with (
             patch.dict(os.environ, {"ROV_TEST_FILTER": "old", "X19_SIL_SERVER": "other"}),
