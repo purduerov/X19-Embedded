@@ -451,15 +451,28 @@ python tests/sil_companion_bridge/test_full_system_sil.py
 
 When the embedded repository is opened from a separate worktree, the bridge test locates the sibling repositories automatically. Set `X19_WORKSPACE_ROOT` to the multi-repository workspace root, or set `X19_CORE_DIR` and `X19_SURFACE_DIR` explicitly if the repositories use another layout.
 
-### Python SIL Verification in CI
+### Python SIL checks
 
-The `build_and_lint.yml` workflow runs the Python SIL surface as a **blocking** step. After the native build it points `X19_SIL_SERVER` at the freshly built `sil_bridge_server` and runs the dashboard, stimulus-CLI, protocol round-trip, and per-node integration suites under `tests/sil_stimulus/`, preceded by a syntax gate over the dashboard, companion-bridge, and stimulus sources. `streamlit` is the only third-party package those suites need. The companion-bridge test needs `pyzmq`, `protobuf`, and the sibling `X19-Core`/`X19-Surface` checkouts, so it is executed from the multi-repository workspace instead.
+The same command builds the simulator and runs the Python checks locally
+and in Linux CI. Install the [test dependencies](docs/sil_simulation_guide.md#76-running-the-python-sil-suites)
+first. For an ordinary desktop build omit `--preset sil-sanitize`.
 
-Every server-backed test skips cleanly when the native engine is missing, and `python -m unittest` still exits 0 on a skip, so the CI step does not trust the exit code alone: it counts the results and fails when fewer than 250 tests reported `ok` or when anything skipped at all.
+```sh
+python rov.py test --python-sil --preset sil-sanitize --compact
+python rov.py test --python-sil dashboard -k reconnect --compact
+python rov.py test --python-sil protocol --compact
+```
 
-[`docs/sil_simulation_guide.md`](docs/sil_simulation_guide.md) documents the working commands, the deadman and arming semantics, the exit-status contract, and how to tell a real pass from a silent skip.
+The runner selects the executable from that build, ignores stale shell
+filters and reports the Python test results directly. The full suite
+requires at least 250 tests. Every group fails on skipped tests, empty
+selections or errors. Use `-k` for a literal substring of the test ID.
+See the [simulation guide](docs/sil_simulation_guide.md) for the available
+groups and separate X19-Core and X19-Surface bridge checks.
 
-Target-only startup, pin, FDCAN, and hardware sensor integration blockers are tracked in [`docs/target-integration-blockers.md`](docs/target-integration-blockers.md).
+The Windows job builds the simulator and gateway, runs the mixer self-test
+and checks occupied ports, restarts and reconnects on loopback. These
+software checks leave the [hardware blockers](docs/target-integration-blockers.md) open.
 
 ### Simulation Architecture (`tests/mocks/`)
 

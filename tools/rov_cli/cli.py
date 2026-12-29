@@ -10,6 +10,7 @@ import sys
 
 from tools import check_prereqs
 
+from . import sil_tests
 from .build import build_target, generate_cubemx
 from .config import REPO_ROOT, TEST_NODES, TEST_SUITES, load_config, resolve_target, run_cmd
 from .discovery import (
@@ -113,19 +114,20 @@ Examples:
     subparsers.add_parser("devices", help="List connected ST-Link probes and serial COM ports")
 
     # 6. Test
-    test_p = subparsers.add_parser("test", help="Execute Host SIL CTest test suites")
+    test_p = subparsers.add_parser("test", help="Run host CTest suites or Python SIL checks")
     test_p.add_argument("-R", "--regex", help="Filter test suite by name regex")
     test_p.add_argument("--node", choices=[*TEST_NODES, "all"],
                         help="Only run tests labelled node:<node>")
     test_p.add_argument("--suite", choices=TEST_SUITES,
                         help="Only run tests labelled suite:<suite>")
-    test_p.add_argument("-k", "--filter", default=os.environ.get("ROV_TEST_FILTER", ""),
-                        help="Literal case-name substring in Unity suites using ROV_RUN_TEST")
+    test_p.add_argument("-k", "--filter", help="Literal substring of a Unity case name or Python SIL test ID")
+    test_p.add_argument("--python-sil", choices=sil_tests.PATTERNS, nargs="?", const="all",
+                        help="Build the local simulator and run Python checks. Any skipped test fails the run.")
     test_p.add_argument("--target", action="store_true",
                         help="Run the target_* readiness contracts instead of the host SIL suite")
     test_p.add_argument("--preset", default=None, help="Host test preset such as sil-debug, sil-release or sil-sanitize")
     test_p.add_argument("--dry-run", action="store_true", help="Print the resolved commands without running them")
-    test_p.add_argument("--compact", action="store_true", help="Show the CTest summary and bounded failure details (also ROV_COMPACT=1)")
+    test_p.add_argument("--compact", action="store_true", help="Show a summary and bounded failure details (also ROV_COMPACT=1)")
 
     # 7. Generate (STM32CubeMX CLI)
     gen_p = subparsers.add_parser("generate", help="Regenerate peripheral drivers from .ioc files via STM32CubeMX CLI")
@@ -291,9 +293,39 @@ Examples:
         open_monitor(port, args.baud, getattr(args, "timeout", None))
 
     elif args.command == "test":
+        ctest_filter = args.target or any(item is not None for item in (args.regex, args.node, args.suite))
+        if args.python_sil and ctest_filter:
+            test_p.error("--python-sil cannot be combined with --target, --node, --suite or -R. Use -k to filter.")
+        if args.filter is None:
+            args.filter = "" if args.python_sil else os.environ.get("ROV_TEST_FILTER", "")
         build_dir = _host_test_directory(args.preset) if args.preset is not None else "build-native"
 
         compact = getattr(args, "compact", False) or os.environ.get("ROV_COMPACT") == "1"
+        if args.preset:
+            build_cmds = [["cmake", "--preset", args.preset], ["cmake", "--build", "--preset", args.preset]]
+        else:
+            # A configured tree retains its generator. Forcing Ninja on an
+            # existing Makefiles tree fails before a single test can run.
+            configure = ["cmake", "-B", build_dir]
+            if not (REPO_ROOT / build_dir / "CMakeCache.txt").is_file():
+                configure += ["-G", "Ninja"]
+            build_cmds = [configure, ["cmake", "--build", build_dir]]
+
+        if args.python_sil:
+            build_cmds[-1] += ["--target", "sil_bridge_server"]
+        for command in build_cmds:
+            if args.dry_run:
+                print(" ".join(command))
+            else:
+                run_cmd(command, cwd=REPO_ROOT, compact=compact)
+
+        if args.python_sil:
+            if args.dry_run:
+                print(f"Python SIL {args.python_sil} in {build_dir}, test ID contains {args.filter!r}")
+            elif not sil_tests.run(REPO_ROOT, build_dir, args.python_sil, args.filter, compact):
+                sys.exit(1)
+            return
+
         cmd = ["ctest", "--test-dir", build_dir, "--output-on-failure", "--no-tests=error"]
         if args.regex:
             cmd += ["-R", args.regex]
@@ -311,28 +343,12 @@ Examples:
             # when no case runs and standalone executables ignore this filter.
             cmd += ["-L", "^case:.*" + re.escape(args.filter)]
 
-        if args.preset:
-            build_cmds = [["cmake", "--preset", args.preset], ["cmake", "--build", "--preset", args.preset]]
-        else:
-            # A configured tree retains its generator. Forcing Ninja on an
-            # existing Makefiles tree fails before a single test can run.
-            configure = ["cmake", "-B", build_dir]
-            if not (REPO_ROOT / build_dir / "CMakeCache.txt").is_file():
-                configure += ["-G", "Ninja"]
-            build_cmds = [configure, ["cmake", "--build", build_dir]]
-
         if args.dry_run:
-            for c in build_cmds:
-                print(" ".join(c))
             print(" ".join(cmd))
             if args.filter:
                 print(f"(env ROV_TEST_FILTER={args.filter})")
             return
 
-        if not args.dry_run and not compact:
-            print("\033[1;32m=== Building & Executing Host SIL CTest Test Suites ===\033[0m")
-        for c in build_cmds:
-            run_cmd(c, cwd=REPO_ROOT, compact=compact)
         run_cmd(cmd, cwd=REPO_ROOT, compact=compact, env_overrides={"ROV_TEST_FILTER": args.filter})
 
     elif args.command == "devices":

@@ -141,3 +141,39 @@ class ContextTests(unittest.TestCase):
                 module = "size" if topic == "stack" else topic
                 self.assertIn(f"-m unittest tests.test_rov_{module}", info)
                 self.assertNotIn("test --suite shared", info)
+
+    def test_simulator_topics_find_the_owner_and_focused_python_suite(self):
+        cases = (
+            ("dashboard", "tests/sil_dashboard/dashboard_app.py", "dashboard"),
+            ("SilDashboardClient", "tests/sil_dashboard/sil_dashboard_client.py:", "dashboard"),
+            ("ThrusterCommand", "tools/rov_can/protocol.py:", "protocol"),
+            ("valid_solenoid_mask", "tools/rov_can/protocol.py:", "protocol"),
+            ("can_stimulus", "tools/can_stimulus.py", "stimulus"),
+            ("soak", "tests/sil_stimulus/soak.py", "soak"),
+            ("hil_tester", "tools/hil_tester.py", "hil"),
+            ("sil_bridge_server", "tests/sil_bridge_server.c", "all"),
+        )
+        for topic, owner, group in cases:
+            with self.subTest(topic=topic):
+                info = self.render(context.REPO_ROOT, topic)
+                self.assertIn(owner, info)
+                self.assertIn(f"test --python-sil {group} --compact", info)
+                self.assertNotIn(" --interface ", info)
+                self.assertLessEqual(len(info.splitlines()), 22)
+
+    def test_gateway_has_its_own_source_and_native_mixer_check(self):
+        info = self.render(context.REPO_ROOT, "pi_gateway")
+        self.assertIn("tools/pi_gateway/main.cpp", info)
+        self.assertIn("test --suite gateway --compact", info)
+
+    def test_an_exact_python_definition_beats_earlier_imports_and_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("a", "b", "c", "d"):
+                path = root / "tools" / f"{name}.py"
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_text("from elsewhere import choose_valve\n", encoding="utf-8")
+            owner = root / "tools/rov_can/protocol.py"
+            owner.parent.mkdir(parents=True)
+            owner.write_text("# choose_valve\ndef choose_valve(mask):\n    pass\n", encoding="utf-8")
+            self.assertIn("tools/rov_can/protocol.py:2", self.render(root, "choose_valve"))

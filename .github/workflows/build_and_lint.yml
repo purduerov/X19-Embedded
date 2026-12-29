@@ -211,34 +211,11 @@ jobs:
           python rov.py can timing
           python -m unittest -v \
             tests/test_agent_harness.py tests/test_can_flash.py tests/test_firmware_image.py tests/test_can_sniffer.py \
-            tests/test_can_timing.py tests/test_rov_build.py tests/test_rov_context.py tests/test_rov_lint.py tests/test_rov_size.py
+            tests/test_can_timing.py tests/test_rov_build.py tests/test_rov_context.py tests/test_rov_lint.py tests/test_rov_size.py tests/test_rov_sil.py
           python tests/test_dbc_fidelity.py
 
-          # Exercise the TCP parser and vehicle state machines with the same
-          # instrumentation as the native tests, including one endurance cycle.
-          X19_SIL_SERVER="$PWD/build/sil-sanitize/tests/sil_bridge_server" \
-            python -m unittest discover -s tests/sil_stimulus -p 'test_*.py' -v 2>&1 | tee "$RUNNER_TEMP/sil-unittest.log"
-
-          # unittest exits 0 when every test skipped, so an all-skip run is
-          # indistinguishable from green by exit code alone. Count the results, and
-          # accept either shape of the "ok" token: an application that logs to stdout
-          # can push it onto a line of its own, which would under-count the run.
-          ok=$(grep -cE '^ok$|\.\.\. ok$' "$RUNNER_TEMP/sil-unittest.log" || true)
-          skipped=$(grep -c '\.\.\. skipped' "$RUNNER_TEMP/sil-unittest.log" || true)
-          echo "python SIL checks: ok=$ok skipped=$skipped"
-          tail -n 3 "$RUNNER_TEMP/sil-unittest.log"
-
-          # Detect missing modules as well as individual skipped tests.
-          if [ "$ok" -lt 250 ]; then
-            echo "::error title=Python SIL executed too few tests::only $ok test(s) reported ok and the floor is 250. A module that skipped whole, or a build tree the suites could not find, looks exactly like this."
-            exit 1
-          fi
-
-          if [ "$skipped" -ne 0 ]; then
-            echo "::error title=Python SIL tests skipped::a verified CI run must not skip anything, but $skipped entry did. Skipped lines:"
-            grep '\.\.\. skipped' "$RUNNER_TEMP/sil-unittest.log"
-            exit 1
-          fi
+          # The local runner also checks discovery, skipped modules and empty selections.
+          python rov.py test --python-sil --preset sil-sanitize
 
       - name: Check Target Hardware Readiness (Acceptance Contracts)
         continue-on-error: true

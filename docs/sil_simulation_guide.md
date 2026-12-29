@@ -173,11 +173,20 @@ Progress goes to stderr every five minutes. A successful run writes a JSON
 summary to stdout. The bridge's `--quiet` flag suppresses routine command and
 tick logs for these runs. The results describe the software model only.
 
-To repeat CI's complete Python suite after installing the dashboard dependencies, run
+To repeat the Linux CI checks after installing the [Python dependencies](#76-running-the-python-sil-suites), run
 
 ```sh
-X19_SIL_SERVER="$PWD/build/sil-sanitize/tests/sil_bridge_server" \
-  python -m unittest discover -s tests/sil_stimulus -p 'test_*.py' -v
+python rov.py test --python-sil --preset sil-sanitize --compact
+```
+
+For a quicker check, choose a group and optionally filter the test ID.
+The default build uses `build-native`. A preset selects its own simulator
+even if `X19_SIL_SERVER` points at a different executable.
+
+```sh
+python rov.py test --python-sil dashboard -k reconnect --compact
+python rov.py test --python-sil protocol --compact
+python rov.py test --python-sil stimulus -k EngineOwnership --compact
 ```
 
 ### Full Multi-Process SIL Test with X19-Core ZMQ
@@ -491,58 +500,49 @@ Restart the engine (or let this tool launch one) and run the arming check first.
 
 Run it first, against a fresh engine. That is why `--auto` puts it first, why the tool refuses to run against an engine it did not start (3), and why every per-node integration test starts an engine of its own. `NNNN` is whatever the engine's virtual clock had already reached; a real capture on a developer machine read `4090`.
 
-### 7.4a A check can fail for a reason that is not the vehicle
+### 7.4a Simulation time and wall time
 
-Every check measures on the **engine's virtual clock**, not on wall time. On `rov.py test` and CI the engine runs in the default **`--logical`** mode, advancing simulated time by `dt` per CPU step with no real-time sleep, so the simulation never runs slower than the host. In **`--realtime`** mode the engine advances simulated time by 10 ms per 10 ms of real sleep instead, and on a loaded or virtualised host the simulation *can* run several times slower than real time — so the guidance below applies to `--realtime` runs and to any tool that budgets checks against wall time rather than the frames' `sim_time_ms`: a check that needs N telemetry frames therefore has to wait N frame-periods of *simulated* time, and the tools compute that budget from the clock the frames actually carry rather than from how long the wall has been.
+The TCP bridge defaults to `--realtime`. Its clock advances by 10 ms per
+step and it aims for 100 steps per wall-clock second. A busy host can
+fall behind. In `--logical` mode the bridge omits the pacing delay, so
+the arming window may close before a client can observe it. Use the
+default mode for dashboard, arming and watchdog checks.
 
-This matters when a check **fails**: a frame-count shortfall on a host running at a fraction of real time says the host was too slow, not that the Power Slab or the Pi Shield is unhealthy. Read the failure text — it names which clock the window was measured on. Before blaming a node for a telemetry-count failure, re-run the same command on an idle machine and compare.
+Check the `sim_time_ms` field in the output snapshots when investigating
+low frame counts. A wall-clock timeout may end a check before the expected
+number of simulated periods has elapsed. Without snapshots the tool reports
+the simulated rate as `UNMEASURED`. The CTest logical-clock case runs
+separately from the real-time TCP checks.
 
-The converse is the property the tooling exists to guarantee: no check can pass by inferring a rate from a constant. Where a rate is reported, it is derived from the `sim_time_ms` deltas in the engine's own output-status snapshots, and a transport that produces no snapshots reports `UNMEASURED` rather than a guess.
+### 7.5 Selecting a built simulator
 
-### 7.5 Pointing the tools at a build tree: `X19_SIL_SERVER`
-
-Both the stimulus tools and the SIL test suites look for the native engine in `build-native/tests/`, then `build/`, `build-test/`, and `build-host/`. Set `X19_SIL_SERVER` to select a binary explicitly whenever it lives anywhere else:
+The [stimulus launcher](#per-node-and-whole-vehicle-stimulus-checks), dashboard
+and direct Python tests honor `X19_SIL_SERVER`. For example, in PowerShell
 
 ```powershell
 $env:X19_SIL_SERVER = (Resolve-Path "build-native/tests/sil_bridge_server.exe").Path
-# ... run the checks ...
+python -m tests.sil_stimulus.soak --seconds 60
 Remove-Item Env:X19_SIL_SERVER
 ```
-
-The tools read the same variable when they launch an engine of their own, so one setting covers both the checks and the suites.
 
 ### 7.6 Running the Python SIL suites
 
-```powershell
-# The native engine first: the server-backed tests drive it
-cmake -B build-native -G Ninja
-cmake --build build-native
+Install the dashboard and CAN test dependencies in the active Python
+environment. The same commands work in PowerShell and a POSIX shell.
 
-# Dashboard control, stimulus CLI, protocol round-trip, and per-node integration
-$env:X19_SIL_SERVER = (Resolve-Path "build-native/tests/sil_bridge_server.exe").Path
-python -m unittest discover -s tests/sil_stimulus -p "test_*.py" -v
-
-# The X19-Core ZeroMQ/Protobuf companion bridge, from the multi-repository workspace
-python tests/sil_companion_bridge/test_full_system_sil.py
-
-# Syntax gate for everything the suites import or shell out to. PowerShell does
-# not expand a glob for a native command, so expand it explicitly.
-python -m py_compile (Get-ChildItem tests/sil_dashboard/*.py, tests/sil_companion_bridge/*.py, tools/can_stimulus_pkg/*.py, tools/rov_can/*.py).FullName tools/can_stimulus.py
-
-Remove-Item Env:X19_SIL_SERVER
+```sh
+python -m pip install "streamlit>=1.40,<2" python-can cantools
+python rov.py test --python-sil --compact
 ```
 
-The same gate under bash, which is what CI runs, can use the glob directly:
-
-```bash
-python -m py_compile tests/sil_dashboard/*.py tests/sil_companion_bridge/*.py tools/can_stimulus.py tools/can_stimulus_pkg/*.py tools/rov_can/*.py
-```
-
-Install the packages used by the Python CI checks before discovery.
-
-```bash
-python -m pip install --upgrade "streamlit>=1.40,<2" python-can cantools
-```
+Use `--python-sil` alone for all checks or choose `dashboard`, `protocol`,
+`stimulus`, `soak` or `hil`. The `hil` group uses a fake clock and a mock
+bus. The `soak` group runs short regression cases. For a timed run, use
+the [endurance command](#instrumented-simulation-and-endurance-tests).
+Use `-k` with a literal, case-sensitive substring of the Python test ID.
+CTest filters such as `-R`, `--suite`, `--node` and `--target` apply to
+separate runs. Preview the selection and build commands with `--dry-run`.
+Omit `--compact` for full test names and tracebacks.
 
 CI uses Python 3.14. The companion suite also needs `pyzmq`, `protobuf`,
 and the sibling X19-Core and X19-Surface checkouts. The single-repository
@@ -556,11 +556,11 @@ even when Core defines extra messages or joystick options.
 
 ### 7.7 Detecting skipped tests
 
-Run discovery with `-v` and set `X19_SIL_SERVER` to the built executable.
-A missing server skips the integration tests. A missing Streamlit installation
-can skip a whole module with a single skip entry. Python can exit successfully
-in either case. Read the final summary and check that the expected modules
-ran. CI fails on any skip or fewer than 250 passing SIL tests.
+`python rov.py test --python-sil` reads the Python test results directly.
+A missing simulator, an empty selection, a failed test or any skip fails
+the command. The unfiltered suite also requires at least 250 tests.
+Direct `unittest` discovery can return success when a missing dependency
+skips an entire module. Both local and CI runs use the stricter command.
 
 ### 7.8 Startup and hardware readiness
 
