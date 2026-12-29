@@ -123,7 +123,7 @@ def show_context(topic: str) -> None:
         print(f"{python} -m unittest tests.test_can_flash tests.test_firmware_image")
     elif query in ("size", "stack"):
         print(f"{python} -m unittest tests.test_rov_size")
-    elif query in ("context", "build"):
+    elif query in ("context", "build", "lint"):
         print(f"{python} -m unittest tests.test_rov_{query}")
     else:
         print(f"{launcher} test{_selection(query, hits)} --compact")

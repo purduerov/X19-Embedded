@@ -346,6 +346,22 @@ python rov.py format sandbox/multinode_can.c
 python rov.py format --check
 ```
 
+Use `lint` to check firmware rules and formatting together. Directory arguments
+expand to individual files. Missing paths and empty selections fail the check.
+
+```bash
+./rov lint --format-check --compact
+./rov lint --json --format-check --files drivers/src
+./rov lint --json --tidy --files drivers/src/ms5837.c
+```
+
+`--json` writes one report with `passed`, `errorCount`, `warningCount` and
+`violations`. Each violation includes a file, line, rule, severity and message.
+`--strict` also fails on warnings. `--compact` only limits human-readable
+output. For `--tidy`, install clang-tidy and configure the matching CMake
+build first. For example, `./rov test --compact` prepares the native database
+for host-tested drivers. Missing tools or compile commands fail the request.
+
 #### 10. `rov generate` - STM32CubeMX Code Generation & Board Discovery
 Regenerates peripheral HAL drivers from STM32CubeMX `.ioc` files and auto-scaffolds build configurations for custom development boards:
 

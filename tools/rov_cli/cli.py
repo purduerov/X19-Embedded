@@ -156,9 +156,9 @@ Examples:
 
     # 11. Lint (firmware invariants + layer boundaries + optional clang-format)
     lint_p = subparsers.add_parser("lint", help="Enforce firmware safety invariants, layer boundaries, and repo hygiene")
-    lint_p.add_argument("--files", nargs="*", default=None, help="Specific file paths to check")
+    lint_p.add_argument("--files", nargs="*", default=None, help="Files or directories to check, relative to the checkout")
     lint_p.add_argument("--format-check", action="store_true", help="Also verify clang-format compliance")
-    lint_p.add_argument("--tidy", action="store_true", help="Run clang-tidy using compile_commands.json (if available)")
+    lint_p.add_argument("--tidy", action="store_true", help="Analyze --files C/C++ sources with a matching compile_commands.json")
     lint_p.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
     lint_p.add_argument("--compact", action="store_true", help="Cap output to 20 violation lines (also enabled by ROV_COMPACT=1)")
     lint_p.add_argument("--strict", action="store_true", help="Treat warnings (e.g., instruction bloat) as errors")
@@ -378,48 +378,8 @@ Examples:
         sys.exit(run_format(check_only=args.check, paths=args.paths))
 
     elif args.command == "lint":
-        sys.path.insert(0, str(REPO_ROOT))
-        from tools.check_invariants import main as run_invariants
-        inv_argv: list[str] = []
-        if args.files:
-            inv_argv += ["--files", *args.files]
-        if args.json:
-            inv_argv.append("--json")
-        if getattr(args, "compact", False) or os.environ.get("ROV_COMPACT") == "1":
-            inv_argv.append("--compact")
-        if args.strict:
-            inv_argv.append("--strict")
-        rc = run_invariants(inv_argv)
-        if args.format_check:
-            from .format import run_format
-            fmt_rc = run_format(check_only=True, paths=args.files)
-            if fmt_rc != 0:
-                rc = fmt_rc
-        if getattr(args, "tidy", False):
-            import shutil
-            import subprocess
-            tidy_bin = shutil.which("clang-tidy")
-            cc_dir = next(
-                (
-                    d
-                    for d in (REPO_ROOT / "build-native", REPO_ROOT / "build" / "arm-c542-debug")
-                    if (d / "compile_commands.json").is_file()
-                ),
-                None,
-            )
-            if not tidy_bin:
-                print("clang-tidy not found on PATH; skipping --tidy.")
-            elif not cc_dir:
-                print("compile_commands.json not found in build-native/ or build/arm-c542-debug/; configure CMake first.")
-            elif not args.files:
-                print("Pass --files <path...> with --tidy to analyze specific C files.")
-            else:
-                tidy_targets = [str((REPO_ROOT / f) if not os.path.isabs(f) else f) for f in args.files if f.endswith(".c")]
-                if tidy_targets:
-                    tidy_res = subprocess.run([tidy_bin, "-p", str(cc_dir), *tidy_targets], cwd=REPO_ROOT)
-                    if tidy_res.returncode != 0:
-                        rc = tidy_res.returncode
-        sys.exit(rc)
+        from .lint import run_lint
+        sys.exit(run_lint(args, REPO_ROOT))
 
     elif args.command == "context":
         from .context import show_context
