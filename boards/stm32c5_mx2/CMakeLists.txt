@@ -24,7 +24,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_bsp_i2c.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_can_protocol.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_i2c_recovery.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_pwm_ramp.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_throttle_ramp.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_safety.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_timesync.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/src/bmi270.c

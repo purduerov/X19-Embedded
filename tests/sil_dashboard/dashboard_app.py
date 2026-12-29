@@ -968,43 +968,29 @@ UPLINK (mock sensors to dashboard views):
     # TAB 7: LIVE C FIRMWARE CONSOLE & CODE VERIFICATION
     # =========================================================================
     with tab7:
-        st.subheader("Live C Firmware Console & Native Execution Verification")
+        st.subheader("Firmware console")
         st.markdown(
-            "Verify that your **actual C firmware code** is compiling, linking, and executing inside `sil_bridge_server.exe`."
+            "The host bridge runs the three node applications with simulated board I/O, CAN and sensors. "
+            "Messages here come from the local `sil_bridge_server` process."
         )
-
-        st.markdown("#### 1. Live C Standard Output (stdout stream from `sil_bridge_server.exe`)")
         c_lines = list(client.c_stdout_log)
         if c_lines:
-            st.text_area("C Engine Terminal Output", value="\n".join(c_lines[-40:]), height=300, disabled=True)
+            st.text_area("C engine output", value="\n".join(c_lines[-40:]), height=300, disabled=True)
         else:
-            st.info("No C stdout output yet. Make sure the SIL Engine is running in the sidebar.")
+            st.info("No C output yet. Check the engine status in the sidebar.")
 
         st.divider()
-        st.markdown("#### 2. How to Verify Your C Code is Actually Running")
+        st.markdown("#### Check a firmware change")
         st.markdown(
             """
-            This host SIL runs **native machine code compiled from the listed C application sources**, with mocked BSP, CAN, and sensors:
-            - `nodes/node2_control_board/Core/Src/app.c`
-            - `nodes/node1_pi_shield/Core/Src/app.c`
-            - `nodes/node3_power_slab/Core/Src/app.c`
-            - `shared/src/rov_pwm_ramp.c`, `shared/src/rov_safety.c`, `shared/src/can_interface.c`
-            - `drivers/src/lsm6dsoxtr.c`, `drivers/src/ms5837.c`, `drivers/src/bme280.c`
+            Node 2 processes signed throttle commands in `nodes/node2_control_board/Core/Src/app.c`.
+            The ramp uses `shared/src/rov_throttle_ramp.c`. The CAN transport runs through
+            `tests/mocks/mock_can.c`.
 
-            **To rebuild the native C SIL after changing application code:**
-            1. Open `nodes/node2_control_board/Core/Src/app.c` in your editor.
-            2. Add any custom debug statement, for example:
-               ```c
-               printf(">>> MY CUSTOM C CODE: Target T0=%u us, Current Depth=%.2f m\n",
-                      g_target_pwms.pwm_us[0], g_depth_dev.depth_m);
-               fflush(stdout);
-               ```
-            3. In a terminal, recompile the C target:
-               ```powershell
-               cmake --build build-native --target sil_bridge_server
-               ```
-            4. In the dashboard sidebar, click **Restart Engine**.
-            5. Watch your custom `printf` statements appear live right in the box above!
+            1. Run `python rov.py test -R 'throttle_ramp|node2_control_board' --compact` from the repository root.
+            2. If the dashboard uses a different build directory, rebuild the `sil_bridge_server` target there.
+            3. **Restart Engine** starts a new simulation and clears the simulated E-stop latch.
+               Check the console for the server startup message and inspect the simulated output.
             """
         )
 

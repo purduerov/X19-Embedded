@@ -16,8 +16,8 @@
 #include "ms5837.h"
 #include "rov_can_protocol.h"
 #include "rov_parameters.h"
-#include "rov_pwm_ramp.h"
 #include "rov_safety.h"
+#include "rov_throttle_ramp.h"
 #include "rov_timesync.h"
 #include "safety_service.h"
 #include <math.h>

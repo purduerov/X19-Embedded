@@ -294,7 +294,7 @@ CTest registers the following host suites. Section 7.8 covers the additional sta
 | 3 | `test_sil_vehicle` | Central node registry count and naming |
 | 4 | `test_sil_clock` | Unified SIL virtual clock semantics |
 | 5 | `test_can_protocol` | CAN FD frame serialization, unpacking, and validation |
-| 6 | `test_pwm_ramp` | 1 kHz slew-rate limiter and curve shaping |
+| 6 | `test_pwm_ramp` | PWM pulse-width limits, slew rate in microseconds and curve shaping |
 | 7 | `test_safety` | Watchdog timeouts and emergency break triggers |
 | 8 | `test_i2c_recovery` | 9-clock bit-bang I2C bus clear routine |
 | 9 | `test_rov_i2c` | Injected I2C bus contract and `mem_*` helper semantics |
@@ -332,6 +332,7 @@ CTest registers the following host suites. Section 7.8 covers the additional sta
 | 41 | `test_spin_bench` | G474 operator guard, tick rollover and timed BDShot reply validation |
 | 42 | `test_spin_dma` | G474 timer shutdown and fault latch under injected DMA errors |
 | 43 | `test_g474_passive` | Unavailable leak and power inputs, failed DShot initialization and idle timers after PWM and DShot requests |
+| 44 | `test_throttle_ramp` | Signed throttle reversals, zero and negative budgets, saturation and integer limits |
 
 `tests/test_suite_manifest.py` and `tests/test_registry_consistency.py` are the two drift guards wired to CTest; the live CTest registry is the source of truth the guide enumerates above via `ctest --test-dir build-native -N`.
 

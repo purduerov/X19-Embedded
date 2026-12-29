@@ -90,6 +90,11 @@ if(NOT WIN32 OR MINGW)
     target_link_libraries(test_pwm_ramp PRIVATE m)
 endif()
 
+x19_add_node_test(NAME test_throttle_ramp SUITE shared
+    SOURCES test_throttle_ramp.c
+    LIBS rov_shared
+)
+
 x19_add_node_test(NAME test_safety SUITE safety
     SOURCES test_safety.c
     LIBS rov_shared

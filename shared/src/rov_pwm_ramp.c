@@ -1,12 +1,11 @@
 /**
  * @file rov_pwm_ramp.c
- * @brief 1 kHz Slew-Rate Ramping & Parametric Cubic Exponential Mapping.
+ * @brief PWM pulse-width ramping and normalized stick response.
  * @organization Purdue ROV
  */
 
 #include "rov_pwm_ramp.h"
 #include "rov_parameters.h"
-#include "rov_types.h"
 #include <math.h>
 #include <stdint.h>
 
@@ -53,36 +52,4 @@ uint16_t rov_pwm_step_ramp(uint16_t current_us, uint16_t target_us, uint16_t max
         return current_us - max_step_us;
     }
     return current_us;
-}
-
-int16_t rov_throttle_step_ramp(int16_t current, int16_t target, int16_t max_step) {
-    if (target > ROV_THROTTLE_MAX) {
-        target = ROV_THROTTLE_MAX;
-    } else if (target < ROV_THROTTLE_MIN) {
-        target = ROV_THROTTLE_MIN;
-    }
-
-    if (current > ROV_THROTTLE_MAX) {
-        current = ROV_THROTTLE_MAX;
-    } else if (current < ROV_THROTTLE_MIN) {
-        current = ROV_THROTTLE_MIN;
-    }
-
-    if (max_step <= 0) {
-        return current;
-    }
-
-    int32_t diff = (int32_t)target - (int32_t)current;
-    if (diff > 0) {
-        if (diff <= (int32_t)max_step) {
-            return target;
-        }
-        return (int16_t)((int32_t)current + (int32_t)max_step);
-    } else if (diff < 0) {
-        if ((-diff) <= (int32_t)max_step) {
-            return target;
-        }
-        return (int16_t)((int32_t)current - (int32_t)max_step);
-    }
-    return current;
 }
