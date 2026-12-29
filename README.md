@@ -443,13 +443,19 @@ The host SIL now rejects solenoid commands that energize both coils of a double-
 - Fake-HAL target checks verify that firmware requests expected startup and I/O operations. They do not emulate STM32 registers, Cube HAL state, interrupts, or pin electrical behavior; bench tests remain necessary.
 - Add command sequence/property tests for heartbeat expiry while pneumatics are active, CAN RX FIFO saturation, sensor disconnect/stale samples, timer wraparound, and recovery after brownout. Record expected safety behavior for each scenario before treating it as a pass criterion.
 
-The Python Pi Core bridge test is separate from CTest. Run it after building the host bridge server and installing the Core Python dependencies:
+Test the Pi Core bridge with the local simulator. The second command also
+exercises the real X19-Core and X19-Surface messaging modules and needs
+both sibling checkouts plus `pyzmq` and `protobuf`.
 
 ```powershell
-python tests/sil_companion_bridge/test_full_system_sil.py
+python rov.py test --python-sil bridge --compact
+python rov.py test --python-sil companion --compact
 ```
 
-When the embedded repository is opened from a separate worktree, the bridge test locates the sibling repositories automatically. Set `X19_WORKSPACE_ROOT` to the multi-repository workspace root, or set `X19_CORE_DIR` and `X19_SURFACE_DIR` explicitly if the repositories use another layout.
+The companion test searches the worktree and its main checkout for siblings.
+Use `X19_WORKSPACE_ROOT` to select a workspace or set `X19_CORE_DIR` and
+`X19_SURFACE_DIR` for individual repositories. An invalid explicit path
+fails the check so you can tell which sources were tested.
 
 ### Python SIL checks
 
@@ -495,7 +501,7 @@ software checks leave the [hardware blockers](docs/target-integration-blockers.m
 
 The [SIL guide](docs/sil_simulation_guide.md#6-ctest-suite) lists the registered
 host suites. A CTest manifest check keeps that table in sync. Run
-`python tests/sil_companion_bridge/test_full_system_sil.py` from the
+`python rov.py test --python-sil companion --compact` from the
 multi-repository workspace to exercise the X19-Core and X19-Surface
 ZeroMQ/Protobuf path.
 

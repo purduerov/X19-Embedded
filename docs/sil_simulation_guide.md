@@ -114,16 +114,16 @@ SIL runs the node applications, CAN FD serialization and simulated companion lin
      - `src.python.messaging.Publisher`
      - `src.python.messaging.Subscriber`
      - `src.protocols.python.telemetry_pb2`
-   - Handles the bridge between topside ZeroMQ messages and CAN FD packets.
+   - Translates topside ZeroMQ messages to signed CAN commands and publishes simulated telemetry.
 
 3. **`test_full_system_sil.py`**:
    - Automated end-to-end regression test:
      - Boots `sil_bridge_server`.
      - Connects `PiCoreSilBridge`.
      - Publishes pilot joystick movements.
-     - Verifies thruster PWM ramping on the STM32 Control Board.
-     - Receives navigation telemetry from the STM32 depth sensor and IMU.
-     - Tests emergency break thruster cutoffs.
+     - Verifies the simulated control board's PWM ramp and watchdog release during a stream of neutral pilot samples.
+     - Receives simulated navigation telemetry.
+     - Checks the simulated brake latch and solenoid outputs after a stop request.
 
 ---
 
@@ -217,10 +217,29 @@ Transport errors return 1. Invalid or conflicting arguments return 2
 before a connection opens. Never infer physical power cutoff from these
 checks.
 
-### Full Multi-Process SIL Test with X19-Core ZMQ
-```powershell
-cd X19-Embedded
-python tests/sil_companion_bridge/test_full_system_sil.py
+### Python companion checks
+
+The local bridge checks use private sockets, a native simulator and
+stand-in message objects. They run in single-repository CI.
+
+```sh
+python rov.py test --python-sil bridge --compact
+```
+
+The companion bridge consumes pending stops before joystick input. Motion
+requires a fresh `0x7FE` snapshot from this connection. Duplicate simulation
+ticks do not renew the 250 ms feedback window. A partial packet suspends
+commands until the bridge can identify it. A failed write retires the socket.
+An emergency request blocks motion even if the write fails. Reconnecting
+the same bridge never clears the stop. A new bridge still has to check the
+simulator's brake readback.
+
+To exercise the real ZeroMQ publishers, subscribers and Protobuf schemas
+in a [multi-repository workspace](#76-running-the-python-sil-suites), run
+
+```sh
+python -m pip install pyzmq protobuf
+python rov.py test --python-sil companion --compact
 ```
 
 ### Interactive Testing Dashboard (Streamlit GUI)
@@ -563,7 +582,7 @@ python -m pip install "streamlit>=1.40,<2" python-can cantools
 python rov.py test --python-sil --compact
 ```
 
-Use `--python-sil` alone for all checks or choose `dashboard`, `protocol`,
+Use `--python-sil` alone for this repository or choose `bridge`, `dashboard`, `protocol`,
 `gateway`, `stimulus`, `soak` or `hil`. The `hil` group uses a fake clock and a mock
 bus. The `soak` group runs short regression cases. For a timed run, use
 the [endurance command](#instrumented-simulation-and-endurance-tests).
@@ -572,11 +591,13 @@ CTest filters such as `-R`, `--suite`, `--node` and `--target` apply to
 separate runs. Preview the selection and build commands with `--dry-run`.
 Omit `--compact` for full test names and tracebacks.
 
-CI uses Python 3.14. The companion suite also needs `pyzmq`, `protobuf`,
-and the sibling X19-Core and X19-Surface checkouts. The single-repository
-CI job syntax-checks the companion scripts. Run the full bridge test in a
-multi-repository workspace. Set `X19_CORE_DIR` and `X19_SURFACE_DIR` to
-their checkout roots if they are elsewhere. Both define `telemetry.proto`.
+CI uses Python 3.14. Select `--python-sil companion` separately for the
+multi-repository tests. Install `pyzmq` and `protobuf` and make X19-Core
+and X19-Surface available. Set `X19_WORKSPACE_ROOT` for a shared parent
+or `X19_CORE_DIR` and `X19_SURFACE_DIR` for the individual checkout roots.
+An explicit repository path overrides the workspace. The runner checks
+for both messaging code and generated `telemetry_pb2.py` and rejects a
+missing configured path. Both repositories define `telemetry.proto`.
 The integration test loads Surface in a separate descriptor pool, then
 serializes commands and telemetry with the sender's schema and decodes them
 with the receiver's schema. This checks compatibility of the shared fields

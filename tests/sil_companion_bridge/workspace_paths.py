@@ -15,7 +15,7 @@ def _candidate_roots() -> list[Path]:
     roots: list[Path] = []
     configured_root = os.environ.get("X19_WORKSPACE_ROOT")
     if configured_root:
-        roots.append(Path(configured_root))
+        return [Path(configured_root).expanduser().resolve()]
 
     current = Path.cwd().resolve()
     roots.extend([current, *current.parents])
@@ -28,7 +28,7 @@ def _candidate_roots() -> list[Path]:
         try:
             content = git_file.read_text(encoding="utf-8").strip()
             if content.startswith("gitdir:"):
-                worktree_gitdir = Path(content.split(":", 1)[1].strip()).resolve()
+                worktree_gitdir = (git_file.parent / content.split(":", 1)[1].strip()).resolve()
                 roots.extend([worktree_gitdir, *worktree_gitdir.parents])
         except OSError:
             pass
@@ -48,32 +48,28 @@ def _candidate_roots() -> list[Path]:
 
 def find_x19_repo_dir(repo_name: str) -> Path:
     """Return a validated path to an X19-Core or X19-Surface checkout."""
-    env_name = "X19_CORE_DIR" if repo_name == "X19-Core" else "X19_SURFACE_DIR"
+    if repo_name == "X19-Core":
+        env_name, package, schema = "X19_CORE_DIR", "src/python/messaging", "src/protocols/python/telemetry_pb2.py"
+    elif repo_name == "X19-Surface":
+        env_name = "X19_SURFACE_DIR"
+        package, schema = "src/zmq/python/messaging", "src/zmq/protocols/python/telemetry_pb2.py"
+    else:
+        raise ValueError(f"Unknown companion repository: {repo_name}")
     configured = os.environ.get(env_name)
     candidates: list[Path] = []
     if configured:
         candidates.append(Path(configured).expanduser())
+    else:
+        for root in _candidate_roots():
+            candidates.extend([root / "System_Software" / repo_name, root / repo_name])
 
-    for root in _candidate_roots():
-        candidates.extend(
-            [
-                root / "System_Software" / repo_name,
-                root / repo_name,
-            ]
-        )
-
-    required_parts = (
-        ("src", "python", "messaging")
-        if repo_name == "X19-Core"
-        else ("src", "zmq", "python", "messaging")
-    )
     for candidate in candidates:
-        if candidate.joinpath(*required_parts).is_dir():
+        if (candidate / package).is_dir() and (candidate / schema).is_file():
             return candidate.resolve()
 
     searched = "\n".join(f"  - {candidate}" for candidate in candidates)
     raise FileNotFoundError(
-        f"Could not locate {repo_name}. Set {env_name} to its checkout path, "
+        f"Could not locate {repo_name} with {package} and {schema}. Set {env_name} to its checkout path, "
         f"or set X19_WORKSPACE_ROOT to the multi-repository workspace root.\n"
         f"Searched:\n{searched}"
     )

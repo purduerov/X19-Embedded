@@ -10,6 +10,8 @@ from pathlib import Path
 
 PATTERNS = {
     "all": "test_*.py",
+    "bridge": "test_companion_link.py",
+    "companion": "test_full_system_sil.py",  # Optional multi-repository workspace.
     "dashboard": "test_dashboard_*.py",
     "gateway": "test_gateway.py",
     "protocol": "test_protocol_roundtrip.py",
@@ -40,7 +42,13 @@ def run(root: Path, build_dir: str, group: str, contains: str, compact: bool) ->
             sink = stack.enter_context(open(os.devnull, "w"))
             stack.enter_context(redirect_stdout(sink))
             stack.enter_context(redirect_stderr(sink))
-        suite = loader.discover(str(root / "tests/sil_stimulus"), pattern=PATTERNS[group], top_level_dir=str(root))
+        if group == "companion":
+            # This directory is intentionally outside single-repo discovery.
+            start = top = root / "tests/sil_companion_bridge"
+        else:
+            start = root / "tests/sil_stimulus"
+            top = root
+        suite = loader.discover(str(start), pattern=PATTERNS[group], top_level_dir=str(top))
         result = unittest.TextTestRunner(verbosity=2).run(suite)
 
     ran = result.testsRun
@@ -51,6 +59,9 @@ def run(root: Path, build_dir: str, group: str, contains: str, compact: bool) ->
 
     print(f"Python SIL {group} ran {ran} tests, {len(result.skipped)} skipped, "
           f"{len(result.failures)} failures, {len(result.errors)} errors.", file=sys.stderr)
+    if group == "companion" and result.errors:
+        print("The companion suite needs X19-Core, X19-Surface, pyzmq and protobuf. "
+              "See docs/sil_simulation_guide.md section 7.6.", file=sys.stderr)
     if result.expectedFailures:
         print(f"Expected failures cannot be counted as passing checks ({len(result.expectedFailures)}).", file=sys.stderr)
     if not ran and not result.errors and not result.skipped:

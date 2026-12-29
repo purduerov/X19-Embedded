@@ -10,7 +10,53 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.sil_companion_bridge import workspace_paths
 from tools.rov_cli import cli, sil_tests
+
+
+class TestCompanionWorkspace(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.core = self.root / "System_Software/X19-Core"
+        self.surface = self.root / "X19-Surface"
+        for checkout, package, schema in (
+            (self.core, "src/python/messaging", "src/protocols/python/telemetry_pb2.py"),
+            (self.surface, "src/zmq/python/messaging", "src/zmq/protocols/python/telemetry_pb2.py"),
+        ):
+            (checkout / package).mkdir(parents=True)
+            (checkout / schema).parent.mkdir(parents=True)
+            (checkout / schema).touch()
+        self.enterContext(patch.dict(os.environ, {
+            "X19_WORKSPACE_ROOT": str(self.root), "X19_CORE_DIR": "", "X19_SURFACE_DIR": "",
+        }))
+
+    def test_one_root_can_contain_both_workspace_layouts(self):
+        self.assertEqual(workspace_paths.find_x19_repo_dir("X19-Core"), self.core)
+        self.assertEqual(workspace_paths.find_x19_repo_dir("X19-Surface"), self.surface)
+
+    def test_explicit_paths_cannot_silently_fall_back_to_another_checkout(self):
+        for repo, key in (("X19-Core", "X19_CORE_DIR"), ("X19-Surface", "X19_SURFACE_DIR")):
+            with self.subTest(repo=repo), patch.dict(os.environ, {key: str(self.root / "absent")}):
+                with self.assertRaisesRegex(FileNotFoundError, key):
+                    workspace_paths.find_x19_repo_dir(repo)
+
+    def test_explicit_workspace_excludes_working_directory_and_home_fallbacks(self):
+        self.assertEqual(workspace_paths._candidate_roots(), [self.root])
+
+    def test_messaging_tree_alone_cannot_supply_the_required_proto(self):
+        (self.core / "src/protocols/python/telemetry_pb2.py").unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "telemetry_pb2.py"):
+            workspace_paths.find_x19_repo_dir("X19-Core")
+
+    def test_worktree_gitdir_can_be_relative_to_the_git_file(self):
+        checkout = self.root / "linked/tree"
+        script = checkout / "tests/sil_companion_bridge/workspace_paths.py"
+        script.parent.mkdir(parents=True)
+        (checkout / ".git").write_text("gitdir: ../../main/.git/worktrees/test\n", encoding="utf-8")
+        with patch.dict(os.environ, {"X19_WORKSPACE_ROOT": ""}), patch.object(workspace_paths, "__file__", str(script)):
+            self.assertIn(self.root / "main", workspace_paths._candidate_roots())
 
 
 class TestDashboardDiscovery(unittest.TestCase):
@@ -134,6 +180,17 @@ class TestSilResult(unittest.TestCase):
         self.assertFalse(success)
         self.assertIn("sil_bridge_server", text)
         discover.assert_not_called()
+
+    def test_sibling_integration_is_explicit_and_separate_from_the_single_repo_suite(self):
+        for group, folder, pattern in (
+            ("all", "sil_stimulus", "test_*.py"),
+            ("bridge", "sil_stimulus", "test_companion_link.py"),
+            ("companion", "sil_companion_bridge", "test_full_system_sil.py"),
+        ):
+            with self.subTest(group=group):
+                _, _, discovery = self.report(unittest.TestSuite(), group)
+                self.assertEqual(Path(discovery.call_args.args[0]), self.root / "tests" / folder)
+                self.assertEqual(discovery.call_args.kwargs["pattern"], pattern)
 
     def test_compact_success_uses_real_results_even_if_application_logs_look_like_tests(self):
         def check():

@@ -166,6 +166,10 @@ def show_context(topic: str) -> None:
     elif query in ("pi_gateway", "gateway"):
         print(f"{launcher} test --suite gateway --compact")
         print(f"{launcher} test --python-sil gateway --compact")
+    elif query in ("bridge", "companion", "picoresilbridge", "pi_core_sil_bridge", "test_full_system_sil"):
+        print(f"{launcher} test --python-sil bridge --compact")
+        print("The companion suite also needs X19-Core and X19-Surface.")
+        print(f"{launcher} test --python-sil companion --compact")
     elif query in ("siltcptransport", "socketcantransport"):
         # The C++ gateway and Python CLI use the same names for separate implementations.
         print(f"{python} -m unittest tests.test_can_timing.TestTransportSelection")

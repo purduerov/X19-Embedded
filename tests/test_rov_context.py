@@ -174,6 +174,14 @@ class ContextTests(unittest.TestCase):
                 self.assertIn("test --python-sil gateway --compact", info)
                 self.assertIn("tests.test_can_timing.TestTransportSelection", info)
 
+    def test_bridge_lists_local_and_multi_repo_checks_separately(self):
+        info = self.render(context.REPO_ROOT, "PiCoreSilBridge")
+        self.assertIn("tests/sil_companion_bridge/pi_core_sil_bridge.py:", info)
+        self.assertIn("test --python-sil bridge --compact", info)
+        self.assertIn("test --python-sil companion --compact", info)
+        self.assertIn("X19-Core", info)
+        self.assertLessEqual(len(info.splitlines()), 22)
+
     def test_an_exact_python_definition_beats_earlier_imports_and_calls(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

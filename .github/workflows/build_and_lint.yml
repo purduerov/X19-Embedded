@@ -190,11 +190,9 @@ jobs:
         shell: bash
         run: |
           # A missing dashboard dependency skips a whole module.
-          # pyzmq and protobuf are deliberately NOT installed. Only
-          # tests/sil_companion_bridge/ needs them, and it also needs the sibling
-          # X19-Core / X19-Surface checkouts that are not part of this repository, so
-          # it is syntax-checked here and executed from the multi-repository
-          # workspace instead.
+          # The local bridge checks use private sockets and stand-in messages.
+          # The separate companion group also needs pyzmq, protobuf and sibling
+          # X19-Core and X19-Surface checkouts.
           #
           # Single source of truth for the bound, so the documented version in
           # docs/sil_simulation_guide.md cannot drift away from the installed one.
@@ -244,6 +242,7 @@ jobs:
           $env:X19_SIL_SERVER = (Resolve-Path 'build/sil-debug/tests/sil_bridge_server.exe').Path
           python -m unittest -v `
             tests.sil_stimulus.test_gateway `
+            tests.sil_stimulus.test_companion_link `
             tests.sil_stimulus.test_protocol_roundtrip.TestSilServerProcess `
             tests.sil_stimulus.test_stimulus_flows.TestEngineOwnership `
             tests.sil_stimulus.test_dashboard_control.TestDashboardEngineRestart `
