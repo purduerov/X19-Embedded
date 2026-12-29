@@ -10,30 +10,40 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/stm32cubemx/CMakeLists.txt")
     add_subdirectory(cmake/stm32cubemx)
 endif()
 
-# Locate Startup and Linker Script
-file(GLOB STARTUP_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} startup_*.s Core/Src/startup_*.s)
-file(GLOB LINKER_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} *_FLASH.ld *.ld)
-
-set(STARTUP_FILE_PATH "")
-if(STARTUP_FILES)
-    list(GET STARTUP_FILES 0 STARTUP_FILE)
-    set(STARTUP_FILE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/${STARTUP_FILE}")
-else()
-    file(GLOB FALLBACK_STARTUP "${CMAKE_CURRENT_SOURCE_DIR}/../g474_nucleo/startup_*.s")
-    if(FALLBACK_STARTUP)
-        list(GET FALLBACK_STARTUP 0 STARTUP_FILE_PATH)
-    endif()
+# A generated local project owns all three files. An .ioc-only bench
+# project may use an exact device match from the baseline registrations.
+include(../bench/device.cmake)
+file(GLOB BOARD_PROJECTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.ioc")
+list(LENGTH BOARD_PROJECTS project_count)
+set(BENCH_PLATFORM "")
+if(project_count EQUAL 1)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${BOARD_PROJECTS}")
+    x19_bench_for_ioc(BENCH_PLATFORM "${BOARD_PROJECTS}")
 endif()
-
-set(LINKER_SCRIPT_PATH "")
-if(LINKER_FILES)
-    list(GET LINKER_FILES 0 LINKER_SCRIPT)
-    set(LINKER_SCRIPT_PATH "${CMAKE_CURRENT_SOURCE_DIR}/${LINKER_SCRIPT}")
-else()
-    file(GLOB FALLBACK_LINKER "${CMAKE_CURRENT_SOURCE_DIR}/../g474_nucleo/*_FLASH.ld")
-    if(FALLBACK_LINKER)
-        list(GET FALLBACK_LINKER 0 LINKER_SCRIPT_PATH)
+set(BOARD_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+file(GLOB STARTUP_FILES CONFIGURE_DEPENDS startup_*.s Core/Src/startup_*.s)
+file(GLOB LINKER_FILES CONFIGURE_DEPENDS *.ld)
+file(GLOB LOCAL_CORE_SRCS CONFIGURE_DEPENDS
+    Core/Src/main.c Core/Src/syscalls.c Core/Src/sysmem.c
+    Core/Src/*_it.c Core/Src/*_hal_msp.c)
+if(STARTUP_FILES OR LINKER_FILES OR LOCAL_CORE_SRCS)
+    list(LENGTH STARTUP_FILES startup_count)
+    list(LENGTH LINKER_FILES linker_count)
+    if(NOT startup_count EQUAL 1 OR NOT linker_count EQUAL 1
+       OR NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/main.c")
+        message(STATUS "Skipping zz_can: need one local startup, linker script and main.c")
+        return()
     endif()
+    set(BOARD_SRCS ${STARTUP_FILES} ${LOCAL_CORE_SRCS})
+    set(LINKER_SCRIPT_PATH "${LINKER_FILES}")
+elseif(BENCH_PLATFORM AND TARGET "${BENCH_PLATFORM}")
+    get_target_property(BOARD_SOURCE_DIR "${BENCH_PLATFORM}" SOURCE_DIR)
+    get_target_property(FALLBACK_CORE_SRCS "${BENCH_PLATFORM}" X19_CORE_SOURCES)
+    get_target_property(LINKER_SCRIPT_PATH "${BENCH_PLATFORM}" X19_LINKER_SCRIPT)
+    set(BOARD_SRCS ${FALLBACK_CORE_SRCS})
+else()
+    message(STATUS "Skipping zz_can: no matching bench platform or complete local project")
+    return()
 endif()
 
 # Developer Sandbox / Single-File Direct Execution Target
@@ -42,43 +52,15 @@ if(NOT DEFINED SANDBOX_FILE OR SANDBOX_FILE STREQUAL "" OR NOT EXISTS "${SANDBOX
 endif()
 get_filename_component(SANDBOX_FILE_ABS "${SANDBOX_FILE}" ABSOLUTE)
 
-# Collect Board Core Sources
-set(BOARD_SRCS "")
-if(STARTUP_FILE_PATH AND EXISTS "${STARTUP_FILE_PATH}")
-    list(APPEND BOARD_SRCS "${STARTUP_FILE_PATH}")
-endif()
-
-file(GLOB LOCAL_CORE_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
-    Core/Src/main.c
-    Core/Src/syscalls.c
-    Core/Src/sysmem.c
-    Core/Src/*_it.c
-    Core/Src/*_hal_msp.c
-)
-if(LOCAL_CORE_SRCS)
-    foreach(SRC ${LOCAL_CORE_SRCS})
-        list(APPEND BOARD_SRCS "${CMAKE_CURRENT_SOURCE_DIR}/${SRC}")
-    endforeach()
-else()
-    file(GLOB FALLBACK_CORE_SRCS
-        "${CMAKE_CURRENT_SOURCE_DIR}/../g474_nucleo/Core/Src/main.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../g474_nucleo/Core/Src/syscalls.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../g474_nucleo/Core/Src/sysmem.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../g474_nucleo/Core/Src/*_it.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../g474_nucleo/Core/Src/*_hal_msp.c"
-    )
-    list(APPEND BOARD_SRCS ${FALLBACK_CORE_SRCS})
-endif()
-
 # Helper function to configure board executables
 function(add_board_target_executable TARGET_NAME)
     add_executable(${TARGET_NAME}
         ${BOARD_SRCS}
         ${ARGN}
     )
-    target_include_directories(${TARGET_NAME} PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/Core/Inc
-        ${CMAKE_CURRENT_SOURCE_DIR}/../g474_nucleo/Core/Inc
+    # Resolve the board's main.h before the node's application include path.
+    target_include_directories(${TARGET_NAME} BEFORE PRIVATE
+        "${BOARD_SOURCE_DIR}/Core/Inc"
         ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/include
         ${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/include
         ${CMAKE_CURRENT_SOURCE_DIR}/../../services/include
@@ -93,8 +75,8 @@ function(add_board_target_executable TARGET_NAME)
         target_link_libraries(${TARGET_NAME} PRIVATE stm32cubemx_zz_can)
     elseif(TARGET stm32cubemx)
         target_link_libraries(${TARGET_NAME} PRIVATE stm32cubemx)
-    elseif(TARGET g474_platform)
-        target_link_libraries(${TARGET_NAME} PRIVATE g474_platform)
+    elseif(BENCH_PLATFORM AND TARGET "${BENCH_PLATFORM}")
+        target_link_libraries(${TARGET_NAME} PRIVATE "${BENCH_PLATFORM}")
     endif()
     target_link_libraries(${TARGET_NAME} PRIVATE
         rov_services
@@ -108,9 +90,8 @@ function(add_board_target_executable TARGET_NAME)
         -Wl,-Map=${TARGET_NAME}.map
         -Wl,--gc-sections
     )
-    if(LINKER_SCRIPT_PATH AND EXISTS "${LINKER_SCRIPT_PATH}")
-        list(APPEND LINK_FLAGS -T "${LINKER_SCRIPT_PATH}")
-    endif()
+    list(APPEND LINK_FLAGS -T "${LINKER_SCRIPT_PATH}")
+    set_property(TARGET ${TARGET_NAME} APPEND PROPERTY LINK_DEPENDS "${LINKER_SCRIPT_PATH}")
     target_link_options(${TARGET_NAME} PRIVATE
         ${LINK_FLAGS}
     )
@@ -121,7 +102,7 @@ add_board_target_executable(zz_can_sandbox.elf
     "${SANDBOX_FILE_ABS}"
 )
 include(../bench/sandbox.cmake)
-x19_configure_sandbox(zz_can_sandbox.elf "${SANDBOX_FILE_ABS}")
+x19_configure_sandbox(zz_can_sandbox.elf "${SANDBOX_FILE_ABS}" X19_I2C_SCANNER)
 
 # 2. Node Executables (if node sources exist)
 foreach(NODE node1_pi_shield node2_control_board node3_power_slab)

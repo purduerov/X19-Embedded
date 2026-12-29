@@ -64,6 +64,7 @@ def parse_ioc_info(ioc_file: Path | str) -> dict[str, str]:
 
     # Keep the historical parser fallback for callers inspecting incomplete projects.
     # A real CPN, including STM32G474RET6, takes priority over a generic Mcu.Name.
+    declared_mcu = mcu.upper()
     mcu = mcu or "STM32G474RET6"
     # Infer family from MCU model if missing
     mcu_upper = mcu.upper()
@@ -89,60 +90,33 @@ def parse_ioc_info(ioc_file: Path | str) -> dict[str, str]:
         else:
             family = "STM32G4"
 
-    # Architecture, CPU flags, and fallback baseline board
+    # The bench CMake helper resolves device support from the current .ioc.
+    # Use these flags for compilation only.
     if "STM32C5" in family:
         arch = "arm-cortex-m33"
         cpu_flags = "-mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=hard -mthumb"
-        fallback_board = "stm32c5_mx2"
-        fallback_lib = "stm32c5_mx2_platform"
     elif "STM32H7" in family:
         arch = "arm-cortex-m7"
         cpu_flags = "-mcpu=cortex-m7 -mfpu=fpv5-d16 -mfloat-abi=hard -mthumb"
-        fallback_board = "g474_nucleo"
-        fallback_lib = "g474_platform"
     elif "STM32F7" in family:
         arch = "arm-cortex-m7"
         cpu_flags = "-mcpu=cortex-m7 -mfpu=fpv5-sp-d16 -mfloat-abi=hard -mthumb"
-        fallback_board = "f411_nucleo"
-        fallback_lib = "f411_platform"
-    elif "STM32F4" in family:
-        arch = "arm-cortex-m4"
-        cpu_flags = "-mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb"
-        fallback_board = "f411_nucleo"
-        fallback_lib = "f411_platform"
-    elif "STM32G4" in family:
-        arch = "arm-cortex-m4"
-        cpu_flags = "-mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb"
-        fallback_board = "g474_nucleo"
-        fallback_lib = "g474_platform"
-    elif "STM32L4" in family:
-        arch = "arm-cortex-m4"
-        cpu_flags = "-mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb"
-        fallback_board = "g474_nucleo"
-        fallback_lib = "g474_platform"
     elif "STM32F0" in family or "STM32G0" in family:
         arch = "arm-cortex-m0plus"
         cpu_flags = "-mcpu=cortex-m0plus -mthumb"
-        fallback_board = "f411_nucleo"
-        fallback_lib = "f411_platform"
     elif "STM32F1" in family:
         arch = "arm-cortex-m3"
         cpu_flags = "-mcpu=cortex-m3 -mthumb"
-        fallback_board = "f411_nucleo"
-        fallback_lib = "f411_platform"
     else:
         arch = "arm-cortex-m4"
         cpu_flags = "-mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb"
-        fallback_board = "f411_nucleo"
-        fallback_lib = "f411_platform"
 
     return {
         "mcu": mcu,
         "family": family,
         "arch": arch,
         "cpu_flags": cpu_flags,
-        "fallback_board": fallback_board,
-        "fallback_lib": fallback_lib,
+        "declared_mcu": declared_mcu,
     }
 
 
@@ -176,6 +150,12 @@ def _auto_discover_boards(config: dict) -> dict:
         short_name = folder_name.split("_")[0] if "_" in folder_name else folder_name
 
         info = parse_ioc_info(ioc_file)
+        if not info["declared_mcu"]:
+            continue
+        # f411_nucleo is the historical shared directory. Its CubeMX project
+        # describes the F446, while the public folder alias builds the F411.
+        if folder_name == "f411_nucleo" and "f411" in boards_map:
+            boards_map[folder_name] = boards_map["f411"].copy()
         mcu = info["mcu"]
         arch = info["arch"]
         family = info["family"]
@@ -362,7 +342,10 @@ def sync_rov_toml() -> None:
         if folder_name in existing_boards or base_name in existing_boards:
             continue
 
-        mcu, arch = _parse_ioc_mcu(ioc_file)
+        info = parse_ioc_info(ioc_file)
+        if not info["declared_mcu"]:
+            continue
+        mcu, arch = info["mcu"], info["arch"]
 
         board_key = folder_name
         sync_preset = "arm-c542-debug" if arch == "arm-cortex-m33" else "arm-m4-debug"

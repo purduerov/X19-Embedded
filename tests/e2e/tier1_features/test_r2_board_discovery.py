@@ -7,6 +7,7 @@ requiring manual edits to rov.toml.
 
 from __future__ import annotations
 
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -86,10 +87,35 @@ class TestR2BoardDiscovery(unittest.TestCase):
         lookup, unique_paths = discover_ioc_targets()
         self.assertGreater(len(unique_paths), 0, "Must discover at least baseline .ioc targets")
 
-        # Baseline boards must be present in lookup
-        for baseline in ("f411", "g474"):
+        # The shared F4 directory only contains an F446 CubeMX project.
+        self.assertNotIn("f411", lookup)
+        for baseline in ("f446", "g474"):
             self.assertIn(baseline, lookup, f"Lookup must contain baseline '{baseline}'")
             self.assertTrue(lookup[baseline].is_file(), f"Target for '{baseline}' must be a file")
+
+    def test_reconfigure_after_part_change_replaces_the_linked_device(self):
+        """Use the same build tree throughout, including two rejected builds."""
+        name = "r2device"
+        with temp_board(name) as folder:
+            scaffold_offline(name)
+            image = REPO_ROOT / "build/arm-m4-debug/boards" / name / f"{name}_node2_control_board.elf"
+            for part, profile in (
+                ("STM32F411RET6", "f411"), ("STM32F446RET6", "f446"), ("STM32G474RET6", "g4"),
+                ("STM32F411RCT6", None), ("", None), ("STM32F411RETx", "f411"),
+            ):
+                with self.subTest(part=part):
+                    (folder / f"{name}.ioc").write_text(f"Mcu.CPN={part}\n", encoding="utf-8")
+                    result = run_rov_cli(["build", "control_board", "-b", name])
+                    if profile is None:
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        continue
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    check = subprocess.run(
+                        ["cmake", f"-DPROFILE={profile}", "-DNODE=2", f"-DIMAGE={image}",
+                         "-P", str(REPO_ROOT / "cmake/check_firmware_symbols.cmake")],
+                        capture_output=True, text=True, timeout=15,
+                    )
+                    self.assertEqual(check.returncode, 0, check.stderr)
 
     def test_r2_generate_scaffolds_cmakelists_on_minimal_ioc(self):
         """Verify: 'rov generate <board>' scaffolds CMakeLists.txt on minimal .ioc without CubeMX output.

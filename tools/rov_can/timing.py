@@ -155,9 +155,10 @@ def _c542():
 def _f446(directory, project, sources):
     cfg = _ioc(directory / project)
     source = _source(directory / sources / "can.c")
-    # Both projects also have a separate runtime clock branch for the CAN-less F411.
     main = _source(directory / sources / "main.c")
-    f446 = _one(main, r"(?s)if\s*\(HAL_GetDEVID\(\)\s*==\s*0x431\).*?}\s*else\s*{(.*?)\n}")
+    # The root builds both F4 parts. Only its F446 branch drives CAN1.
+    # The standalone research project is always an F446.
+    f446 = _one(main, r"(?s)#if defined\(STM32F411xE\).*?#else(.*?)#endif") if sources == "Core/Src" else main
     clock = _pclk1(cfg, f446, directory / sources / "../Inc/stm32f4xx_hal_conf.h", "PLLP")
     _expect(int(cfg["CAN1.CalculateBaudRate"]), NOMINAL, "CubeMX nominal rate")
     values = []

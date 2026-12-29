@@ -1,6 +1,6 @@
 /**
  * @file bsp_f411.c
- * @brief Board Support Package initialization entry point for NUCLEO-F411RE.
+ * @brief Board Support Package initialization entry point for NUCLEO-F411RE and F446RE.
  */
 
 #include "bsp.h"
@@ -33,7 +33,7 @@ void bsp_watchdog_init(uint32_t timeout_ms) {
 #if defined(__HAL_DBGMCU_FREEZE_TIM1)
     __HAL_DBGMCU_FREEZE_TIM1();
 #endif
-#if defined(__HAL_DBGMCU_FREEZE_TIM8)
+#if defined(TIM8) && defined(__HAL_DBGMCU_FREEZE_TIM8)
     __HAL_DBGMCU_FREEZE_TIM8();
 #endif
 #if defined(IWDG)

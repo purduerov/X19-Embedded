@@ -4,12 +4,22 @@
  */
 
 #include "bsp.h"
+#if defined(STM32F446xx)
 #include "can.h"
+#endif
 #include "rov_i2c_recovery.h"
 #include "stm32f4xx_hal.h"
 #include <string.h>
 
 static bool i2c_ready;
+
+static bool can_owns_pins(void) {
+#if defined(STM32F446xx)
+    return hcan1.Instance == CAN1;
+#else
+    return false;
+#endif
+}
 
 static inline void i2c_delay(void) {
     /* ~5 us delay per half-clock @ 180 MHz / 100 MHz for standard ~100 kHz I2C */
@@ -45,7 +55,7 @@ static void recovery_delay_us(uint32_t us) {
 void bsp_i2c_init(void) {
     /* CAN1 on the F446 owns both pins from MX_CAN1_Init onwards. */
     i2c_ready = false;
-    if (hcan1.Instance == CAN1) {
+    if (can_owns_pins()) {
         return;
     }
     __HAL_RCC_GPIOB_CLK_ENABLE();
@@ -65,7 +75,7 @@ void bsp_i2c_init(void) {
 }
 
 bool bsp_i2c_probe(uint8_t addr) {
-    if (!i2c_ready || hcan1.Instance == CAN1) {
+    if (!i2c_ready || can_owns_pins()) {
         return false;
     }
     /* Bus idle verification: both lines MUST be HIGH before generating START.
@@ -107,7 +117,7 @@ bool bsp_i2c_probe(uint8_t addr) {
 }
 
 static bool i2c_write(uint8_t addr, const uint8_t *data, uint16_t len, bool stop) {
-    if (!i2c_ready || hcan1.Instance == CAN1) {
+    if (!i2c_ready || can_owns_pins()) {
         return false;
     }
     if (!data && len > 0)
@@ -171,7 +181,7 @@ bool bsp_i2c_write(uint8_t addr, const uint8_t *data, uint16_t len) {
 }
 
 bool bsp_i2c_read(uint8_t addr, uint8_t *data, uint16_t len) {
-    if (!i2c_ready || hcan1.Instance == CAN1) {
+    if (!i2c_ready || can_owns_pins()) {
         return false;
     }
     if (!data && len > 0)

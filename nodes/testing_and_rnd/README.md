@@ -1,5 +1,8 @@
 # F446 development bench
 
+This standalone project targets F446RE only. For F411RE, use the
+[separate root build and offline chip checks](../../docs/f4-bench.md).
+
 The [default project](Inc/bench_config.h) selects the I²C scanner. It uses
 PB8 and PB9 for software I²C, so [startup](Src/main.c) skips CAN1. The
 scanner does not exchange ping or telemetry frames with a Raspberry Pi.

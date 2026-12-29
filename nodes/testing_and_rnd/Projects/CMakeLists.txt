@@ -46,6 +46,7 @@ add_subdirectory(../../../services ${CMAKE_BINARY_DIR}/services)
 # Keep this Cube project's startup files and use the root F4 board support.
 include(../../../boards/bench/platform.cmake)
 add_library(rnd_platform OBJECT ${F4_PLATFORM_SOURCES})
+target_include_directories(rnd_platform PUBLIC "${F4_PLATFORM_DIR}")
 target_link_libraries(rnd_platform PUBLIC stm32cubemx rov_shared)
 
 function(configure_bench target)

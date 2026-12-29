@@ -17,6 +17,8 @@ Use this index to locate authoritative documentation on demand instead of loadin
 
 ## Simulation & Developer Workflows
 
+- [F4 bench images](f4-bench.md) covers F411 and F446 selection, offline device checks and CubeMX ownership.
+
 - [Offline end-to-end tests](../TEST_INFRA.md) covers isolated builds, loopback tests and strict JSON reports.
 - [G474 application images and host protocol](../bootloader/README.md) covers the development layout, preflight checks and proposed CAN transfer.
 

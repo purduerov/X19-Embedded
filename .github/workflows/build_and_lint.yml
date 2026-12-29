@@ -131,8 +131,9 @@ jobs:
           for spec in 1_pi_shield 2_control_board 3_power_slab; do
             node="${spec%%_*}"
             root=build/arm-m4-debug/boards
-            check_image f4 "$node" "$root/f411_nucleo/f411_node$spec.elf"
-            check_image f4 "$node" "nodes/testing_and_rnd/Projects/build/Debug/bench_node$spec.elf"
+            check_image f411 "$node" "$root/f411_nucleo/f411_node$spec.elf"
+            check_image f446 "$node" "$root/f411_nucleo/f446_node$spec.elf"
+            check_image f446 "$node" "nodes/testing_and_rnd/Projects/build/Debug/bench_node$spec.elf"
             check_image g4 "$node" "$root/g474_nucleo/g474_node$spec.elf"
             check_image g4 "$node" "$root/g474_nucleo/g474_node${spec}_app.elf"
             check_image g4 "$node" "$root/zz_can/zz_can_node$spec.elf"
@@ -198,7 +199,10 @@ jobs:
           # Single source of truth for the bound, so the documented version in
           # docs/sil_simulation_guide.md cannot drift away from the installed one.
           STREAMLIT_SPEC="streamlit>=1.40,<2"
-          python -m pip install --disable-pip-version-check --upgrade "$STREAMLIT_SPEC" python-can cantools
+          python -m pip install --disable-pip-version-check --upgrade "$STREAMLIT_SPEC" python-can cantools unicorn==2.1.4
+          f4=build/arm-m4-debug/boards/f411_nucleo
+          python tests/hardware/check_f4_device.py f411 "$f4"/f411_*.elf
+          python tests/hardware/check_f4_device.py f446 "$f4"/f446_*.elf nodes/testing_and_rnd/Projects/build/Debug/*.elf
           grep -qF "$STREAMLIT_SPEC" docs/sil_simulation_guide.md || {
             echo "::error title=Streamlit bound drift::docs/sil_simulation_guide.md no longer states the bound this step installs ($STREAMLIT_SPEC). Update the guide and this step together."
             exit 1

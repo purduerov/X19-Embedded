@@ -14,21 +14,16 @@ add_library(g474_platform OBJECT
 
 target_include_directories(g474_platform PUBLIC Core/Inc)
 target_link_libraries(g474_platform PUBLIC stm32cubemx_g474 rov_shared)
+x19_bench_image_files(g474_platform startup_stm32g474xx.s stm32g4xx STM32G474xx_FLASH.ld)
 
 target_compile_features(g474_platform PUBLIC c_std_11)
 target_compile_options(g474_platform PUBLIC -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb)
 
 # Helper function to generate an executable combining G474 platform + node app sources
 function(add_g474_node_executable TARGET_NAME)
-    add_executable(${TARGET_NAME}
-        ${CMAKE_CURRENT_SOURCE_DIR}/startup_stm32g474xx.s
-        ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/main.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/stm32g4xx_it.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/stm32g4xx_hal_msp.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/syscalls.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/sysmem.c
-        ${ARGN}
-    )
+    get_target_property(core_sources g474_platform X19_CORE_SOURCES)
+    get_target_property(linker_script g474_platform X19_LINKER_SCRIPT)
+    add_executable(${TARGET_NAME} ${core_sources} ${ARGN})
     target_include_directories(${TARGET_NAME} BEFORE PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/Core/Inc
     )
@@ -46,11 +41,11 @@ function(add_g474_node_executable TARGET_NAME)
     )
     target_link_options(${TARGET_NAME} PRIVATE
         -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb
-        -T "${CMAKE_CURRENT_SOURCE_DIR}/STM32G474xx_FLASH.ld"
+        -T "${linker_script}"
         -Wl,-Map=${TARGET_NAME}.map
         -Wl,--gc-sections
     )
-    set_property(TARGET ${TARGET_NAME} APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/STM32G474xx_FLASH.ld")
+    set_property(TARGET ${TARGET_NAME} APPEND PROPERTY LINK_DEPENDS "${linker_script}")
 endfunction()
 
 # The normal SWD images keep the full flash range. Build CAN applications

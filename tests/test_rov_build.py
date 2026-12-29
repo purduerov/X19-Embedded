@@ -16,6 +16,52 @@ from tools.rov_cli import format as formatting
 
 
 class DeveloperEntryPointTests(unittest.TestCase):
+    def test_scaffold_only_borrows_an_explicit_matching_bench_device(self):
+        cases = [
+            ("STM32F411RETx", "STM32F4", "f411_platform"),
+            ("STM32F446RET6", "STM32F4", "f446_platform"),
+            ("STM32G474RET6", "STM32G4", "g474_platform"),
+            ("STM32G474CET6", "STM32G4", ""),
+            ("STM32F411RCT6", "STM32F4", ""),
+            ("STM32F401RET6", "STM32F4", ""),
+            ("STM32G474RET6", "STM32F4", ""),
+            ("STM32H743ZIT6", "STM32H7", ""),
+            ("", "", ""),
+        ]
+        for part, family, expected in cases:
+            with self.subTest(part=part, family=family), tempfile.TemporaryDirectory() as root:
+                board = Path(root) / "example"
+                board.mkdir()
+                (board / "example.ioc").write_text(f"Mcu.CPN={part}\nMcu.Family={family}\n", encoding="utf-8")
+                content = build.scaffold_board_cmakelists(board).read_text(encoding="utf-8")
+                self.assertIn("x19_bench_for_ioc(BENCH_PLATFORM", content)
+                self.assertNotIn("GLOB FALLBACK_STARTUP", content)
+                self.assertIn("X19_CORE_SOURCES", content)
+                self.assertIn("X19_LINKER_SCRIPT", content)
+                script = board / "inspect.cmake"
+                cmake_file = config.REPO_ROOT / "boards/bench/device.cmake"
+                script.write_text(
+                    f'include("{cmake_file.as_posix()}")\n'
+                    'x19_bench_for_ioc(platform "example.ioc")\n'
+                    'message("selection=[${platform}]")\n', encoding="utf-8"
+                )
+                output = subprocess.check_output(
+                    ["cmake", "-P", script.name], cwd=board, text=True, stderr=subprocess.STDOUT
+                )
+                self.assertIn(f"selection=[{expected}]", output)
+
+    def test_f411_alias_and_f446_cube_project_are_distinct(self):
+        boards = config.load_config()["boards"]
+        self.assertEqual(boards["f411_nucleo"]["mcu"], boards["f411"]["mcu"])
+        lookup, _ = build.discover_ioc_targets()
+        self.assertNotIn("f411", lookup)
+        self.assertEqual(lookup["f446"].name, "f411_nucleo.ioc")
+        self.assertTrue(config.parse_ioc_info(lookup["f446"])["mcu"].startswith("STM32F446"))
+        with patch.object(build, "find_cubemx", return_value=None), patch.object(
+            subprocess, "run", side_effect=AssertionError("generator called")
+        ), self.assertRaisesRegex(SystemExit, "F411"):
+            build.generate_cubemx("f411")
+
     def test_new_board_uses_the_shared_sandbox_options_only_on_its_sandbox(self):
         with tempfile.TemporaryDirectory() as root:
             board = Path(root) / "fixture_dev"

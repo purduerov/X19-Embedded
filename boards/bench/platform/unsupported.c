@@ -1,14 +1,14 @@
 /**
  * @file unsupported.c
- * @brief Unwired capabilities on the F446 and G474 development boards.
+ * @brief Unwired capabilities on the F411, F446 and G474 development boards.
  */
 
 #include "bsp_actuator.h"
 #include "bsp_power.h"
 #include <math.h>
 
-#if !defined(STM32F446xx) && !defined(STM32G474xx)
-#error "Development board implementations require an F446 or G474 target"
+#if !defined(STM32F411xE) && !defined(STM32F446xx) && !defined(STM32G474xx)
+#error "Development board implementations require an F411, F446 or G474 target"
 #endif
 
 /* The node applications have no DShot transmitter on these boards. */

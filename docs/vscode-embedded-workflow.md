@@ -113,8 +113,9 @@ ctest --preset sil-debug
 
 Only Node 2 has a buildable C542 project here. Nodes 1 and 3 still need
 generated startup files and verified pin assignments. The corresponding
-editor tasks ask for an externally built image. The F411 also needs an
-explicit choice of firmware appropriate to the attached board.
+editor tasks ask for an externally built image. For the F411, select a
+fresh [F411 executable](f4-bench.md) from the root project. Older F4
+images shared F446 device files.
 
 The SWD and USB DFU tasks call `tools/flash_firmware.py`. Their presence
 does not establish that a board can boot or accept USB DFU. See the
