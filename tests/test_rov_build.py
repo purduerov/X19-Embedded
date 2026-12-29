@@ -209,6 +209,22 @@ class FirmwareSelectionTests(unittest.TestCase):
 
 
 class TestCTestSelection(unittest.TestCase):
+    def test_native_build_respects_an_existing_cmake_generator(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cli, "REPO_ROOT", Path(tmp)), patch.object(
+            sys, "argv", ["rov", "test", "--compact"]
+        ), patch.object(cli, "run_cmd") as run:
+            cli.main()
+            self.assertEqual(run.call_args_list[0].args[0], ["cmake", "-B", "build-native", "-G", "Ninja"])
+            cache = Path(tmp) / "build-native/CMakeCache.txt"
+            cache.parent.mkdir()
+            content = "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n"
+            cache.write_text(content, encoding="utf-8")
+            run.reset_mock()
+            cli.main()
+            self.assertEqual(run.call_args_list[0].args[0], ["cmake", "-B", "build-native"])
+            self.assertEqual(run.call_args_list[1].args[0], ["cmake", "--build", "build-native"])
+            self.assertEqual(cache.read_text(encoding="utf-8"), content)
+
     def command(self, *args):
         with patch.object(sys, "argv", ["rov", "test", *args]), patch.object(cli, "run_cmd") as run:
             cli.main()
@@ -263,6 +279,14 @@ class TestCTestSelection(unittest.TestCase):
 
 
 class FormatCheckTests(unittest.TestCase):
+    def test_homebrew_llvm_is_detected_when_its_bin_directory_is_off_path(self):
+        for prefix in ["/opt/homebrew", "/usr/local"]:
+            tool = Path(prefix) / "opt/llvm/bin/clang-format"
+            with self.subTest(prefix=prefix), patch.object(formatting.shutil, "which", return_value=None), patch.object(
+                Path, "is_file", lambda p: p == tool
+            ):
+                self.assertEqual(formatting.find_clang_format(), tool)
+
     def run_check(self, files, results):
         with patch.object(formatting, "find_clang_format", return_value=Path("clang-format")), patch.object(
             formatting, "collect_format_files", return_value=files

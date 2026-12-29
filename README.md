@@ -196,7 +196,8 @@ Example output:
 ```
 
 #### 6. `rov test` - Native Host SIL Verification
-For a quick start, run `python rov.py context` with an optional topic such as
+For a quick start, run `./rov context` on macOS and Linux or `.\rov.bat context`
+on Windows. Add an optional topic such as
 `G474`, `CAN` or `bsp_dshot_init`. It reads local Git status, lists matching
 source and test locations, and suggests a host check. It works offline and
 doesn't read hardware or change files. A suggested suite is a starting point.
@@ -348,6 +349,11 @@ Debug builds from the root CLI use these paths. The board name selects the firmw
 Developers can compile and execute the shared application logic, protocol code, and host-testable drivers natively on Linux, Windows, or macOS. SIL substitutes mock CAN, BSP, and sensor interfaces for the target peripherals. It does not build or validate STM32 startup code, vendor HAL integration, peripheral timing, or electrical behavior; use the cross-compile and hardware bench checks for those layers.
 
 ### Running the Test Suite Locally
+
+Run `python rov.py test --compact` to configure, build, and test the host
+project. It uses Ninja for a new `build-native` directory and keeps the CMake
+generator of an existing build. If you run the steps below manually, omit
+`-G Ninja` when the directory already uses another generator.
 
 ```powershell
 # Configure host build tree

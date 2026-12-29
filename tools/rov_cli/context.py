@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 
@@ -105,5 +106,6 @@ def show_context(topic: str) -> None:
     else:
         selection = ""
         print("Use context <symbol or topic> for source locations. See docs/INDEX.md for guides.")
-    print(f"python rov.py test{selection} --compact")
-    print("python rov.py lint --format-check --compact")
+    launcher = r".\rov.bat" if os.name == "nt" else "./rov"
+    print(f"{launcher} test{selection} --compact")
+    print(f"{launcher} lint --format-check --compact")

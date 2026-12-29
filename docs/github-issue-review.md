@@ -6,7 +6,7 @@
 
 The first 41 commits are [already on master](https://github.com/purduerov/X19-Embedded/compare/0278e62...23c2c44). GitHub accepted the direct push and reported a bypass of its PR and required-check rules. The [first run](https://github.com/purduerov/X19-Embedded/actions/runs/52256207029) failed on a stale generated API map. Commit `8722b79` regenerated it and the [next run passed](https://github.com/purduerov/X19-Embedded/actions/runs/52257010885). Commit `a5213ed` removes the duplicate Python APIs. This PR also contains this handoff. It is left open for transfer, with no automatic merge.
 
-On the next PC, run `gh pr checkout 341` from a clean checkout of `purduerov/X19-Embedded`. Use `git log --oneline 0278e62..HEAD` to see all the work and `gh pr checks 341` to check the latest workflow. The branch is `fix/issue-review-remaining`. Run `python rov.py context <topic>` for a short list of relevant files and a suggested host check. Use a fresh build tree. Local logs, absolute paths, CubeMX installation, generated build products and sibling checkouts do not travel with Git. Do not replay the first 41 commits.
+On the next PC, run `gh pr checkout 341` from a clean checkout of `purduerov/X19-Embedded`. Use `git log --oneline 0278e62..HEAD` to see all the work and `gh pr checks 341` to check the latest workflow. The branch is `fix/issue-review-remaining`. Run `./rov context <topic>` (Windows `.\rov.bat context <topic>`) for a short list of relevant files and a suggested host check. Use a fresh build tree. Local logs, absolute paths, CubeMX installation, generated build products and sibling checkouts do not travel with Git. Do not replay the first 41 commits.
 
 **60 reports received software fixes** across the original review and follow-up investigation. This counts individual reports, including overlapping reports. No issue was closed or automatically marked verified. All 142 issue numbers were still open at the handoff snapshot. The PR number is separate.
 
@@ -46,13 +46,15 @@ The [documentation check on ceb5dd8](https://github.com/purduerov/X19-Embedded/a
 - `112e764`, `38a2ee9` and `f2e8f0f` add offline task context, batch format checks and preserve failed assertions in compact test runs. Use `python rov.py test -k heartbeat --compact` for the Unity case or `-R '^test_safety$'` for the full executable. An empty case selection fails. The unused `x19_mocks` CMake alias was removed. Use `rov_mocks`.
 - `6fb34fc` limits temporary board cleanup to the directory the test created. An existing board or Ninja lock belongs to the original build.
 
+[GitHub CI on cb75eb2](https://github.com/purduerov/X19-Embedded/actions/runs/52577604815) passed the required checks and reported all three hardware gaps separately. A follow-up verified both this Mac's existing Makefiles tree and a fresh Ninja tree. The host test command preserves the configured generator. The formatter also searches Homebrew's LLVM directories.
+
 ### Local verification
 
 | Check on macOS | Result |
 | --- | --- |
 | Native Debug and Release | 49/49 required CTests in each build. The same three separate electrical checks failed in both builds. |
 | SIL and dashboard | 315 passed with zero skips. An injected eFuse alert during simulated thrust and valve operation cleared the board outputs and stopped the dashboard worker. |
-| Host and integration | 65 tooling and board-boundary tests, 28 end-to-end transport and protocol tests, 11 companion tests and DBC fidelity passed. |
+| Host and integration | 67 tooling and board-boundary tests, 28 end-to-end transport and protocol tests, 11 companion tests and DBC fidelity passed. |
 | Repository | Formatting, layer checks, invariants and the API map passed. |
 
 The Mac's compiler could not find `<algorithm>` when building the Pi gateway. The [gateway target](../tools/pi_gateway/CMakeLists.txt) now checks for the header on native Apple Clang builds and uses the selected SDK's libc++ include directory if needed. The gateway mixing test passed without setting `CPLUS_INCLUDE_PATH`.

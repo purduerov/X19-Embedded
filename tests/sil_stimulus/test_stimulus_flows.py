@@ -13,8 +13,9 @@ never ran be reported as a pass".  Every test below is chosen to pin that:
 * the solenoid check explains the firmware interlock instead of mistaking the
   all-zero mask the firmware leaves behind for a successful actuation.
 
-These tests need no native binary.  The single server-backed case at the bottom
-skips cleanly through ``require_server_executable()``.
+The protocol tests run without a native binary. The integration tests start
+the host SIL bridge over loopback and skip if its executable is missing.
+Build ``sil_bridge_server`` first to exercise all three simulated nodes.
 
 Run from the repository root::
 
@@ -3658,20 +3659,12 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
 
     # -- node 2: control board --------------------------------------------
     def test_node2_arming_gate_is_neutral_before_3000ms_and_open_after(self):
-        """
-        The mandatory ESC arming gate, in both directions, on the real board.
+        """Check both sides of the ESC arming window in a fresh SIL engine.
 
-        A fresh engine per test is mandatory, not a nicety: the gate opens on the
-        engine's virtual clock and cannot be observed retroactively, so
-        ``test_node2_arming`` legitimately fails against a board whose sim clock
-        has already passed ``ESC_ARMING_TIME_MS``.
-
-        Asserts on the engine's own 0x7FE readback, independently of the check:
-        that at least ``MIN_ARMING_SAMPLES`` snapshots landed strictly inside the
-        window, that every one of them held all eight channels at 1500 us while a
-        1700 us command was being resent, and that the first snapshot to leave
-        neutral is at or after the boundary. That third assertion is what
-        separates a real arming gate from "the outputs happened to be neutral".
+        The engine's virtual clock starts at zero. Its 0x7FE readbacks must
+        show all eight channels at 1500 us during the arming window, even
+        while the tool resends a 1700 us command. The first non-neutral
+        readback must occur at or after the boundary.
         """
         with _engine(self.server_exe, self) as run:
             backend = run.backend
@@ -3715,27 +3708,12 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
         _assert_engine_reaped(self, run)
 
     def test_node2_pwm_resends_at_20hz_and_holds_on_the_firmware_readback(self):
-        """
-        One thruster channel, driven and held, on the real board.
+        """Hold one simulated thruster channel and verify the heartbeat timeout.
 
-        Two independent claims:
-
-        1. the tool resends the 0x100 frame at 20 Hz, measured from the recorded
-           sends, and no gap between two commands reaches the firmware's 250 ms
-           heartbeat window (shared/include/rov_parameters.h:71);
-        2. the ENGINE-produced 0x7FE readback shows the commanded value on the
-           driven channel and 1500 us on the other seven, for several snapshots -
-           not merely that the write did not raise.
-
-        The gate is established first with ``test_node2_arming`` rather than
-        assumed: node2 app.c:127-129 refuses thruster commands until the ESC
-        state is ACTIVE, so a cold engine cannot hold a PWM at all.
-
-        The tail of the test then demonstrates *why* 20 Hz matters, on real
-        firmware: the command is resent, thrust is observed, the resend stops,
-        and node2 app.c:183-189 must force every channel back to neutral
-        immediately (``node2_force_neutral`` writes 1500 us with no slew, so the
-        drop is not gradual).
+        After arming, check the 20 Hz command cadence and the engine's
+        0x7FE readback separately. Only the selected channel may leave
+        neutral. Once repeated sends stop, the firmware must return all
+        eight simulated channels to neutral when the heartbeat expires.
         """
         channel = 3
         pulse_us = 1750
@@ -3898,8 +3876,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
         _assert_engine_reaped(self, run)
 
     def test_node2_solenoid_mask_changes_the_firmware_readback(self):
-        """
-        A single-coil valve mask, on the real board.
+        """Verify a single-coil valve command in the SIL output readback.
 
         Valve 0 coil A (0x0001) passes the interlock. Require an observed
         transition to that mask and then back to zero.
@@ -3938,16 +3915,11 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
         _assert_engine_reaped(self, run)
 
     def test_node2_emergency_break_latches_the_brake_at_neutral(self):
-        """
-        The emergency break, on the real board, with the signature check intact.
+        """Verify the emergency stop signature and brake latch in SIL.
 
-        Asserts that both frames the check sends really went out - the authorized
-        ``AA 55`` and the unauthorized ``AA 56`` that must be ignored
-        (nodes/node2_control_board/Core/Src/app.c:112) - and that the engine's own
-        0x7FE readback shows the brake latched with all eight channels at 1500 us
-        (app.c:115-118) and that nothing moved afterwards. ``test_emergency_break``
-        arranges its own precondition, so this cannot pass against a board that
-        was never ACTIVE.
+        Start with an active simulated command. The firmware must ignore
+        AA 56, accept AA 55, and keep the brake latched with all eight
+        simulated channels at 1500 us in subsequent 0x7FE readbacks.
         """
         with _engine(self.server_exe, self) as run:
             backend = run.backend

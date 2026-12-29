@@ -297,7 +297,12 @@ Examples:
         if args.preset:
             build_cmds = [["cmake", "--preset", args.preset], ["cmake", "--build", "--preset", args.preset]]
         else:
-            build_cmds = [["cmake", "-B", build_dir, "-G", "Ninja"], ["cmake", "--build", build_dir]]
+            # A configured tree retains its generator. Forcing Ninja on an
+            # existing Makefiles tree fails before a single test can run.
+            configure = ["cmake", "-B", build_dir]
+            if not (REPO_ROOT / build_dir / "CMakeCache.txt").is_file():
+                configure += ["-G", "Ninja"]
+            build_cmds = [configure, ["cmake", "--build", build_dir]]
 
         if args.dry_run:
             for c in build_cmds:

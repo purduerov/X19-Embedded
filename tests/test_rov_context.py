@@ -1,6 +1,7 @@
 """Offline task context works in a checkout or an exported source tree."""
 
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -72,6 +73,9 @@ class ContextTests(unittest.TestCase):
                 self.assertIn("12 V", result)
                 self.assertIn("G474", result)
                 self.assertIn("lint --format-check --compact", result)
+                launcher = r".\rov.bat" if os.name == "nt" else "./rov"
+                self.assertIn(f"{launcher} test ", result)
+                self.assertIn(f"{launcher} lint ", result)
                 self.assertLessEqual(len(result.splitlines()), 22)
                 self.assertLess(len(result), 2200)
                 if topic == "bsp_dshot_init":

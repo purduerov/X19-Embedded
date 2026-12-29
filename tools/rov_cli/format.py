@@ -16,6 +16,8 @@ CLANG_FORMAT_PATHS = [
     Path("/usr/bin/clang-format"),
     Path("/usr/local/bin/clang-format"),
     Path("/opt/homebrew/bin/clang-format"),
+    Path("/opt/homebrew/opt/llvm/bin/clang-format"),
+    Path("/usr/local/opt/llvm/bin/clang-format"),
 ]
 
 PROJECT_SOURCE_DIRS = [
