@@ -187,8 +187,9 @@ Examples:
 
     # 14. Size (ELF section sizes & -fstack-usage audit)
     size_p = subparsers.add_parser("size", help="Report ELF Flash/RAM section sizes and top -fstack-usage functions")
-    size_p.add_argument("--build-dir", default=None, help="Build directory to scan (default: build)")
-    size_p.add_argument("--top", type=int, default=15, help="Number of top stack-heavy functions to display")
+    size_p.add_argument("--build-dir", help="Scan only this build directory (default: root and standalone builds)")
+    size_p.add_argument("--top", type=int, default=15, help="Number of stack frames to show, 0 skips .su files")
+    size_p.add_argument("--json", action="store_true", help="Write section sizes and stack entries as JSON")
 
     ctx = subparsers.add_parser("context", help="Show local changes, relevant source locations and focused checks")
     ctx.add_argument("topic", nargs="?", default="", help="Literal symbol, filename or topic to look up offline")
@@ -435,5 +436,5 @@ Examples:
 
     elif args.command == "size":
         from .size_audit import run_size_audit
-        sys.exit(run_size_audit(build_dir=args.build_dir, top=args.top))
+        sys.exit(run_size_audit(build_dir=args.build_dir, top=args.top, as_json=args.json))
 

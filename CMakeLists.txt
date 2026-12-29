@@ -54,6 +54,12 @@ add_compile_options(
     $<$<CONFIG:Debug>:-Og>
 )
 
+# The standalone GCC projects already emit .su files. Keep the root Arm
+# presets inspectable with the same offline size command.
+if(CMAKE_CROSSCOMPILING AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    add_compile_options($<$<COMPILE_LANGUAGE:C>:-fstack-usage>)
+endif()
+
 # Common include directories available across all targets
 include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/shared/include

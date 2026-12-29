@@ -200,10 +200,25 @@ Example output:
 #### 6. `rov test` - Native Host SIL Verification
 For a quick start, run `./rov context` on macOS and Linux or `.\rov.bat context`
 on Windows. Add an optional topic such as
-`G474`, `CAN` or `bsp_dshot_init`. It reads local Git status, lists matching
+`G474`, `CAN`, `C542`, `bootloader` or `bsp_dshot_init`. It reads local Git status, lists matching
 source and test locations, and suggests a host check. It works offline and
 doesn't read hardware or change files. A suggested suite is a starting point.
 Run the full host suite before handing off a firmware change.
+
+To check a linked image, see [offline firmware checks](bootloader/README.md).
+Use `python rov.py size` to list section totals across root and standalone
+firmware builds. To focus on the vehicle build, run
+`python rov.py size --build-dir boards/stm32c5_mx2/build --top 5 --json`.
+The root `arm-c542-debug` preset builds libraries. Run
+`python rov.py build control_board -b stm32c5_mx2` for the vehicle ELF.
+
+The flash and RAM columns report GNU size section sums (`text + data` and
+`data + bss`) in bytes. Alignment gaps can change the binary length. GCC
+`.su` entries describe individual function frames in compiled objects,
+including code the linker may discard. A call path also needs its callers,
+any library functions and interrupt overhead. Use `--top 0` to skip stack
+files. Missing ELFs, unavailable binutils or malformed results return a
+nonzero exit code. With `--json` these failures have an `error` field.
 
 `python rov.py test --suite bsp --compact` prints the CTest summary on success
 and a bounded diagnostic on failure. Set `ROV_COMPACT=1` for compact test and

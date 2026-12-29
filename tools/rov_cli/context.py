@@ -63,15 +63,19 @@ def _matches(query: str, patterns: tuple[str, ...], limit: int) -> list[str]:
     return [match[-1] for match in sorted(matches)[:limit]]
 
 
-def _lookup(query: str) -> str:
+def _lookup(query: str) -> list[str]:
+    # CubeMX2 uses the project name in source paths and the MCU in the tests.
+    source_query = "stm32c5_mx2" if query == "c542" else query
     groups = [
-        (2, ("*/include/*.h",)),
-        (3, ("*/src/*.c", "boards/*/platform/*.c", "nodes/*/Core/Src/app.c", "nodes/*/Core/Src/bsp.c",
-             "tools/rov_cli/*.py")),
-        (2, ("tests/**/test_*.c", "tests/**/test_*.py")),
-        (2, ("docs/*.md", ".agents/skills/*/SKILL.md")),
+        (query, 2, ("*/include/*.h", "boards/*/platform/*.h")),
+        (source_query, 3, ("*/src/*.c", "boards/*/platform/*.c", "nodes/*/Core/Src/app.c",
+                           "nodes/*/Core/Src/bsp.c", "tools/rov_cli/*.py", "tools/rov_can/*.py",
+                           "tools/can_stimulus_pkg/*.py", "tools/*.py", "bootloader/tools/*.py",
+                           "tests/sil_bridge_server.c", "tests/sil_stimulus/soak.py")),
+        (query, 2, ("tests/**/test_*.c", "tests/**/test_*.py")),
+        (query, 2, ("docs/*.md", "bootloader/README.md", ".agents/skills/*/SKILL.md")),
     ]
-    hits = [name for limit, patterns in groups for name in _matches(query, patterns, limit)]
+    hits = [name for term, limit, patterns in groups for name in _matches(term, patterns, limit)]
     for name in hits:
         print(f"  {name[:110]}")
     lessons = [row for row in _parse_lessons(REPO_ROOT / "docs/lessons.md")
@@ -81,7 +85,12 @@ def _lookup(query: str) -> str:
         print(f"  {latest['id']}  {latest['fix'][:128]}")
     elif not hits:
         print("No matches in the source and guide index.")
+    return hits
 
+
+def _selection(query: str, hits: list[str]) -> str:
+    if query == "c542":
+        return ' -R "c542_outputs|target_startup_node2"'
     if query in TEST_NODES:
         return f" --node {query}"
     if query in TEST_SUITES:
@@ -101,11 +110,19 @@ def show_context(topic: str) -> None:
     print("G474 is development-only. Treat all four 12 V outputs as potentially live at power-up.")
     print("Read docs/target-integration-blockers.md before hardware work.")
     query = topic.strip().casefold()
+    if query in ("stm32c542", "stm32c542cct6", "stm32c5_mx2"):
+        query = "c542"
     if query:
-        selection = _lookup(query)
+        hits = _lookup(query)
     else:
-        selection = ""
+        hits = []
         print("Use context <symbol or topic> for source locations. See docs/INDEX.md for guides.")
     launcher = r".\rov.bat" if os.name == "nt" else "./rov"
-    print(f"{launcher} test{selection} --compact")
+    python = "python" if os.name == "nt" else "python3"
+    if query in ("bootloader", "can_flash", "firmware_image", "prepare_image"):
+        print(f"{python} -m unittest tests.test_can_flash tests.test_firmware_image")
+    elif query in ("size", "context", "build"):
+        print(f"{python} -m unittest tests.test_rov_{query}")
+    else:
+        print(f"{launcher} test{_selection(query, hits)} --compact")
     print(f"{launcher} lint --format-check --compact")

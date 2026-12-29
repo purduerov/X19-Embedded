@@ -160,6 +160,13 @@ heartbeat loss, a short invalid command, recovery and reconnection. It ends
 by challenging the emergency latch after another reconnect. It reports
 missing ticks, stalled telemetry and invalid outputs as failures.
 
+The bridge can queue snapshots while the client waits. The test sends a
+one-microsecond change on a settled simulated channel immediately after a
+conflicting valve command. It requires all coils to be off on the first
+snapshot showing that change. A separate change marks the last valid
+heartbeat. The test checks the outputs at each 10 ms tick through the
+250 ms limit and expects a neutral state at 260 ms.
+
 The duration is the minimum exercise time after arming. The final cycle and
 stop check add a few seconds. The seed reproduces the sequence of commands.
 Progress goes to stderr every five minutes. A successful run writes a JSON

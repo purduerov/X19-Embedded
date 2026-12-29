@@ -94,3 +94,41 @@ class ContextTests(unittest.TestCase):
                                 ("control_board", "--node control_board")]:
             with self.subTest(topic=topic):
                 self.assertIn(f"test {selector} --compact", self.render(context.REPO_ROOT, topic))
+
+    def test_c542_aliases_find_the_standalone_platform_and_both_host_checks(self):
+        for topic in ("C542", "STM32C542CCT6", "stm32c5_mx2"):
+            with self.subTest(topic=topic):
+                info = self.render(context.REPO_ROOT, topic)
+                self.assertIn("boards/stm32c5_mx2/platform/platform_bsp.c", info)
+                self.assertIn("tests/hardware/test_c542_outputs.c", info)
+                self.assertIn("tests/hardware/test_c542_startup.c", info)
+                self.assertIn("docs/c542-recovery.md", info)
+                self.assertIn('test -R "c542_outputs|target_startup_node2" --compact', info)
+                self.assertNotIn("test --suite shared", info)
+                self.assertLessEqual(len(info.splitlines()), 22)
+
+    def test_image_checks_are_offline_and_find_the_owning_sources(self):
+        for topic in ("bootloader", "can_flash", "prepare_image", "firmware_image"):
+            with self.subTest(topic=topic):
+                info = self.render(context.REPO_ROOT, topic)
+                self.assertIn("bootloader/tools/", info)
+                self.assertIn("-m unittest tests.test_can_flash tests.test_firmware_image", info)
+                self.assertNotIn("--interface", info)
+                self.assertNotIn("test --suite shared", info)
+                if topic == "bootloader":
+                    self.assertIn("bootloader/README.md", info)
+                    self.assertIn("bootloader/tools/firmware_image.py", info)
+                    self.assertIn("bootloader/tools/can_flash.py", info)
+
+    def test_python_codec_lookup_includes_source_and_test_without_copied_code(self):
+        info = self.render(context.REPO_ROOT, "valid_solenoid_mask")
+        self.assertIn("tools/rov_can/protocol.py:", info)
+        self.assertIn("tests/sil_stimulus/", info)
+        self.assertNotIn("def valid_solenoid_mask", info)
+
+    def test_tool_topics_suggest_their_offline_tests(self):
+        for topic in ("size", "context", "build"):
+            with self.subTest(topic=topic):
+                info = self.render(context.REPO_ROOT, topic)
+                self.assertIn(f"-m unittest tests.test_rov_{topic}", info)
+                self.assertNotIn("test --suite shared", info)
