@@ -247,7 +247,9 @@ jobs:
 
   windows-sil:
     name: Windows simulator startup and reconnects
-    runs-on: windows-2025
+    # This image pairs its LLVM 20 driver with compatible VS 2022 headers.
+    # The VS 2026 image currently ships headers that require Clang 22.
+    runs-on: windows-2022
     timeout-minutes: 10
     steps:
       - name: Checkout Repository
