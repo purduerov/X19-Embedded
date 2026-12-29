@@ -49,7 +49,6 @@ function(add_g474_node_executable TARGET_NAME)
         -T "${CMAKE_CURRENT_SOURCE_DIR}/STM32G474xx_FLASH.ld"
         -Wl,-Map=${TARGET_NAME}.map
         -Wl,--gc-sections
-        -u _printf_float
     )
     set_property(TARGET ${TARGET_NAME} APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/STM32G474xx_FLASH.ld")
 endfunction()
@@ -94,10 +93,8 @@ get_filename_component(SANDBOX_FILE_ABS "${SANDBOX_FILE}" ABSOLUTE)
 add_g474_node_executable(g474_sandbox.elf
     "${SANDBOX_FILE_ABS}"
 )
-get_filename_component(SANDBOX_DIR "${SANDBOX_FILE_ABS}" DIRECTORY)
-target_include_directories(g474_sandbox.elf PRIVATE
-    "${SANDBOX_DIR}"
-)
+include(../bench/sandbox.cmake)
+x19_configure_sandbox(g474_sandbox.elf "${SANDBOX_FILE_ABS}")
 
 # 5. Diagnostic I2C Scanner
 add_g474_node_executable(g474_i2c_scanner.elf

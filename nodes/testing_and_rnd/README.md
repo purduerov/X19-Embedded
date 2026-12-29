@@ -27,6 +27,21 @@ cmake --build nodes/testing_and_rnd/Projects/build/Debug
 The default image is `nodes/testing_and_rnd/Projects/build/Debug/testing_and_rnd.elf`.
 For the scanner in the root project, run `python rov.py build rnd -b f446`.
 
+The root and standalone sandboxes reserve PB8/PB9 for the three I²C examples
+`i2c_scanner.c`, `test_bme280.c` and `test_ms5837.c`. Both sensor examples
+link the newlib-nano floating-point formatter for their decimal readings.
+Use a separate build directory for an example to preserve the default build.
+
+```sh
+cmake -S nodes/testing_and_rnd/Projects --preset Debug -B build/f446-ms5837 \
+  -DSANDBOX_FILE="$PWD/sandbox/test_ms5837.c"
+cmake --build build/f446-ms5837 --target bench_sandbox.elf
+```
+
+CI checks the selected sensor routine, formatter and absence of CAN1
+initialization in each sensor ELF. The board wiring and readings still
+need physical verification.
+
 ## Separate G474 CAN FD development bench
 
 The [CAN FD diagnostic](../../sandbox/multinode_can.c) requires the G474.

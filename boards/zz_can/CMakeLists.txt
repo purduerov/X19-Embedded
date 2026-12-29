@@ -41,7 +41,6 @@ if(NOT DEFINED SANDBOX_FILE OR SANDBOX_FILE STREQUAL "" OR NOT EXISTS "${SANDBOX
     set(SANDBOX_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../../sandbox/sandbox.c")
 endif()
 get_filename_component(SANDBOX_FILE_ABS "${SANDBOX_FILE}" ABSOLUTE)
-get_filename_component(SANDBOX_DIR "${SANDBOX_FILE_ABS}" DIRECTORY)
 
 # Collect Board Core Sources
 set(BOARD_SRCS "")
@@ -108,7 +107,6 @@ function(add_board_target_executable TARGET_NAME)
         -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb
         -Wl,-Map=${TARGET_NAME}.map
         -Wl,--gc-sections
-        -u _printf_float
     )
     if(LINKER_SCRIPT_PATH AND EXISTS "${LINKER_SCRIPT_PATH}")
         list(APPEND LINK_FLAGS -T "${LINKER_SCRIPT_PATH}")
@@ -122,9 +120,8 @@ endfunction()
 add_board_target_executable(zz_can_sandbox.elf
     "${SANDBOX_FILE_ABS}"
 )
-target_include_directories(zz_can_sandbox.elf PRIVATE
-    "${SANDBOX_DIR}"
-)
+include(../bench/sandbox.cmake)
+x19_configure_sandbox(zz_can_sandbox.elf "${SANDBOX_FILE_ABS}")
 
 # 2. Node Executables (if node sources exist)
 foreach(NODE node1_pi_shield node2_control_board node3_power_slab)

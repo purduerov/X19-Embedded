@@ -377,7 +377,7 @@ Debug builds from the root CLI use these paths. The board name selects the firmw
 | `sandbox -b g474` | `build/arm-m4-debug/boards/g474_nucleo/g474_sandbox.elf` |
 | `sandbox -b host` | `build/sil-debug/tests/sil_sandbox` (with `.exe` on Windows) |
 
-- The F446 CAN1 and software I2C buses share PB8 and PB9. Use `rnd` to scan with CAN disabled. The F411 lacks CAN.
+- The F446 CAN1 and software I²C buses share PB8 and PB9. Use `rnd` to scan with CAN disabled. The [F446 sensor examples](nodes/testing_and_rnd/README.md#build-without-programming-a-board) also leave these pins to I²C. The F411 lacks CAN.
 - Only the control board has a C542 CubeMX2 build. F401 and G431 probes are recognizable but have no matching firmware in this checkout.
 - Use `-p release` on M4 and host builds to select the release tree. Use `-f path/to/file.c` for a custom sandbox source. A missing output stops the command before programming.
 - The separate `nodes/testing_and_rnd/Projects` project and the root F4 targets use `boards/f411_nucleo/platform/`. Both G474 builds use `boards/g474_nucleo/platform/`. See [target limitations](docs/target-integration-blockers.md) before connecting hardware.

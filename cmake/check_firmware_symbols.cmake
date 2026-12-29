@@ -13,6 +13,9 @@ execute_process(COMMAND "${NM}" --defined-only --extern-only "${IMAGE}"
 if(PROFILE STREQUAL "g4" AND symbols MATCHES " [TW] HAL_TIM_PWM_Start(_DMA|_IT)?(\r?\n|$)")
     message(FATAL_ERROR "${IMAGE} links PWM startup on a development board")
 endif()
+if(PROFILE MATCHES "^(f4|g4)$" AND symbols MATCHES " [TW] _printf_float(\r?\n|$)")
+    message(FATAL_ERROR "${IMAGE} links the diagnostic float formatter in a node application")
+endif()
 
 set(required app_main node${NODE}_app_init node${NODE}_app_step
     bsp_dshot_set_frame bsp_init bsp_watchdog_init bsp_watchdog_kick SysTick_Handler time_get_ms

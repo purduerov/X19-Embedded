@@ -1,5 +1,5 @@
 /** @brief MS5837 diagnostic using the same PROM validation and compensation as Node 2.
- * Build with python rov.py run sandbox/test_ms5837.c -b g474
+ * Build offline with python rov.py build sandbox/test_ms5837.c -b g474
  */
 #include "bsp.h"
 #include "ms5837.h"

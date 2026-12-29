@@ -52,7 +52,6 @@ function(add_f411_node_executable TARGET_NAME)
         -T "${CMAKE_CURRENT_SOURCE_DIR}/STM32F446xx_FLASH.ld"
         -Wl,-Map=${TARGET_NAME}.map
         -Wl,--gc-sections
-        -u _printf_float
     )
 endfunction()
 
@@ -96,17 +95,8 @@ get_filename_component(SANDBOX_FILE_ABS "${SANDBOX_FILE}" ABSOLUTE)
 add_f411_node_executable(f411_sandbox.elf
     "${SANDBOX_FILE_ABS}"
 )
-get_filename_component(SANDBOX_DIR "${SANDBOX_FILE_ABS}" DIRECTORY)
-target_include_directories(f411_sandbox.elf PRIVATE
-    "${SANDBOX_DIR}"
-)
-
-# The F446 CAN peripheral owns PB8/PB9 unless this is an I2C diagnostic.
-set(F4_I2C_DIAGNOSTICS i2c_scanner.c test_bme280.c test_ms5837.c)
-get_filename_component(SANDBOX_NAME "${SANDBOX_FILE_ABS}" NAME)
-if(SANDBOX_NAME IN_LIST F4_I2C_DIAGNOSTICS)
-    target_compile_definitions(f411_sandbox.elf PRIVATE X19_I2C_SCANNER)
-endif()
+include(../bench/sandbox.cmake)
+x19_configure_sandbox(f411_sandbox.elf "${SANDBOX_FILE_ABS}" X19_I2C_SCANNER)
 
 # Backwards-compatible aliases
 add_custom_target(testing_and_rnd.elf DEPENDS f411_i2c_scanner.elf)

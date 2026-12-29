@@ -16,6 +16,17 @@ from tools.rov_cli import format as formatting
 
 
 class DeveloperEntryPointTests(unittest.TestCase):
+    def test_new_board_uses_the_shared_sandbox_options_only_on_its_sandbox(self):
+        with tempfile.TemporaryDirectory() as root:
+            board = Path(root) / "fixture_dev"
+            board.mkdir()
+            (board / "board.ioc").write_text("Mcu.Name=STM32G474RET6\nMcu.Family=STM32G4\n", encoding="utf-8")
+            config_file = build.scaffold_board_cmakelists(board).read_text(encoding="utf-8")
+            self.assertIn("include(../bench/sandbox.cmake)", config_file)
+            self.assertIn("x19_configure_sandbox(fixture_dev_sandbox.elf", config_file)
+            self.assertEqual(config_file.count("x19_configure_sandbox("), 1)
+            self.assertNotIn("_printf_float", config_file)
+
     def test_launchers_resolve_the_checkout_outside_the_repository(self):
         with tempfile.TemporaryDirectory() as other:
             for script in ("rov.py", "tools/rov.py"):

@@ -65,7 +65,7 @@ jobs:
         run: |
           cmake --build --preset Debug
 
-      - name: Check G474 sandbox and diagnostic images
+      - name: Check passive G474 examples and sensor diagnostics
         run: |
           root=build/arm-m4-debug/boards
           standalone=nodes/node2_control_board/build/Debug
@@ -73,13 +73,14 @@ jobs:
                        "$standalone/sandbox.elf" "$root/g474_nucleo/g474_i2c_scanner.elf" \
                        "$standalone/node2_i2c_scanner.elf"; do
             arm-none-eabi-nm --defined-only "$image" > "$RUNNER_TEMP/g474-symbols"
-            if grep -E ' [TtW] (HAL_TIM_PWM_Start(_DMA|_IT)?|dshot_dma_write|spin_operator_input)$' "$RUNNER_TEMP/g474-symbols"; then
-              echo "Unexpected motor startup in $image"
+            if grep -E ' [TtW] (HAL_TIM_PWM_Start(_DMA|_IT)?|dshot_dma_write|spin_operator_input|_printf_float)$' "$RUNNER_TEMP/g474-symbols"; then
+              echo "Unexpected motor startup or float formatter in $image"
               exit 1
             fi
           done
+          # Reuse the two HAL builds when switching sample source files.
+          build="$RUNNER_TEMP/g474-samples"
           for example in spin_only spin_hwtimer; do
-            build="$RUNNER_TEMP/$example"
             cmake -S nodes/node2_control_board --preset Debug -B "$build" \
               -DSANDBOX_FILE="$PWD/sandbox/$example.c"
             cmake --build "$build" --target sandbox
@@ -88,6 +89,36 @@ jobs:
               echo "Unexpected vehicle PWM startup or operator adapter in $example"
               exit 1
             fi
+          done
+          for example in test_bme280 test_ms5837 i2c_scanner; do
+            for board in g474 f446; do
+              if [ "$board" = g474 ]; then
+                src=nodes/node2_control_board
+                target=sandbox
+                image=sandbox.elf
+              else
+                src=nodes/testing_and_rnd/Projects
+                target=bench_sandbox.elf
+                image=bench_sandbox.elf
+              fi
+              build="$RUNNER_TEMP/$board-samples"
+              cmake -S "$src" --preset Debug -B "$build" -DSANDBOX_FILE="$PWD/sandbox/$example.c"
+              cmake --build "$build" --target "$target"
+              arm-none-eabi-nm --defined-only "$build/$image" > "$build/symbols"
+              if grep -E ' [TtW] (MX_CAN1_Init|HAL_TIM_PWM_Start(_DMA|_IT)?)$' "$build/symbols"; then
+                echo "Unexpected CAN1 or PWM startup in $board $example"
+                exit 1
+              fi
+              case "$example" in
+                test_bme280) grep -q ' bme280_read_all$' "$build/symbols" ;;
+                test_ms5837) grep -q ' ms5837_read_sync$' "$build/symbols" ;;
+                i2c_scanner)
+                  grep -q ' bsp_i2c_scan$' "$build/symbols"
+                  if grep -q ' _printf_float$' "$build/symbols"; then exit 1; fi
+                  continue ;;
+              esac
+              grep -q ' _printf_float$' "$build/symbols"
+            done
           done
 
       - name: Build F4 bench firmware and check selected board drivers
