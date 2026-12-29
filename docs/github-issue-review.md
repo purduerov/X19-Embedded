@@ -1,12 +1,12 @@
 # X19 firmware issue review and handoff
 
-**28 December 2026 · [PR #341](https://github.com/purduerov/X19-Embedded/pull/341) · Software review only. No hardware was flashed, powered or actuated during this review.**
+**Updated 29 December 2026 · [PR #341](https://github.com/purduerov/X19-Embedded/pull/341) · Software review only. No hardware was flashed, powered or actuated during this review.**
 
 ## Where to resume
 
 The first 41 commits are [already on master](https://github.com/purduerov/X19-Embedded/compare/0278e62...23c2c44). GitHub accepted the direct push and reported a bypass of its PR and required-check rules. The [first run](https://github.com/purduerov/X19-Embedded/actions/runs/52256207029) failed on a stale generated API map. Commit `8722b79` regenerated it and the [next run passed](https://github.com/purduerov/X19-Embedded/actions/runs/52257010885). Commit `a5213ed` removes the duplicate Python APIs. This PR also contains this handoff. It is left open for transfer, with no automatic merge.
 
-On the next PC, run `gh pr checkout 341` from a clean checkout of `purduerov/X19-Embedded`. Use `git log --oneline 0278e62..HEAD` to see all the work and `gh pr checks 341` to check the latest workflow. The branch is `fix/issue-review-remaining`. Use a fresh build tree. Local logs, absolute paths, CubeMX installation, generated build products and sibling checkouts do not travel with Git. Do not replay the first 41 commits.
+On the next PC, run `gh pr checkout 341` from a clean checkout of `purduerov/X19-Embedded`. Use `git log --oneline 0278e62..HEAD` to see all the work and `gh pr checks 341` to check the latest workflow. The branch is `fix/issue-review-remaining`. Run `python rov.py context <topic>` for a short list of relevant files and a suggested host check. Use a fresh build tree. Local logs, absolute paths, CubeMX installation, generated build products and sibling checkouts do not travel with Git. Do not replay the first 41 commits.
 
 **60 reports received software fixes** across the original review and follow-up investigation. This counts individual reports, including overlapping reports. No issue was closed or automatically marked verified. All 142 issue numbers were still open at the handoff snapshot. The PR number is separate.
 
@@ -20,7 +20,7 @@ On the next PC, run `gh pr checkout 341` from a clean checkout of `purduerov/X19
 
 ## Follow-up after the transfer
 
-The [documentation check on ceb5dd8](https://github.com/purduerov/X19-Embedded/actions/runs/52258589869) passed. The issue counts, issue tables and original verification below describe that snapshot. [Commit 6f4101a](https://github.com/purduerov/X19-Embedded/commit/6f4101af800dea1ef85b5d255de3f1bce3db59db) contains the changes below. Use a fresh build tree and discard old sandbox binaries. Checking out new sources does not update previously built firmware.
+The [documentation check on ceb5dd8](https://github.com/purduerov/X19-Embedded/actions/runs/52258589869) passed. The issue counts, issue tables and original verification below describe that snapshot. [Commit 6f4101a](https://github.com/purduerov/X19-Embedded/commit/6f4101af800dea1ef85b5d255de3f1bce3db59db) contains the initial firmware and simulator fixes. [CI passed on 93428b4](https://github.com/purduerov/X19-Embedded/actions/runs/52287826043). The 29 December follow-up covers the board, throttle and tooling changes below. Use a fresh build tree and discard old sandbox binaries. Checking out new sources does not update previously built firmware.
 
 - **G474 is a development board only.** At `ceb5dd8` the default [sandbox](../sandbox/sandbox.c) repeatedly swept DShot codes 48–350 without operator input. The new default releases PA8 as an input. The G474 BSP also used to start eight PWM channels even for diagnostics. Both timer banks now keep their output gates off by default. Only the host fault-injection test opts into the old startup path. The default VS Code build task builds host SIL.
 - **G474 development examples (#339, #342, #343).** Both examples now bypass vehicle PWM startup and use only PA8. The default builds leave PA8 as an input and transmit nothing. No button pin or polarity is assumed. A missing `spin_operator_input` hook disables the example. Any future adapter must read a verified local hold control without blocking and return `SPIN_UNAVAILABLE` if it cannot establish the input state.
@@ -39,18 +39,25 @@ The [documentation check on ceb5dd8](https://github.com/purduerov/X19-Embedded/a
 | F4 Node 1 and Node 3 | The F4 bench reports dry probes, a fixed 5.2 V and a healthy diode. Converter commands have no effect. The converter address and logic current are unavailable. |
 | G474 and zz_can Node 1 and Node 3 | Missing leak inputs report wet. Power defaults return an invalid address, unavailable current, zero voltage and unhealthy diode status. Enable calls do nothing. |
 
+### 29 December software cleanup
+
+- `0cb33a5` removes the 11 weak shared defaults and the unused F4 selector header. The development boards explicitly link unavailable capabilities. Only the research image uses [bench_config.h](../nodes/testing_and_rnd/Inc/bench_config.h). The CLI skips support directories when discovering boards.
+- `23b5cc2` moves Node 2 to [rov_throttle_ramp.h](../shared/include/rov_throttle_ramp.h). The signed ramp matched the prior function for every pair of in-range commands plus both signed 16-bit extremes at 13 step budgets. The PWM header preserves the existing declarations. External builds listing individual sources must add `shared/src/rov_throttle_ramp.c` to use the signed API.
+- `112e764`, `38a2ee9` and `f2e8f0f` add offline task context, batch format checks and preserve failed assertions in compact test runs. Use `python rov.py test -k heartbeat --compact` for the Unity case or `-R '^test_safety$'` for the full executable. An empty case selection fails. The unused `x19_mocks` CMake alias was removed. Use `rov_mocks`.
+- `6fb34fc` limits temporary board cleanup to the directory the test created. An existing board or Ninja lock belongs to the original build.
+
 ### Local verification
 
 | Check on macOS | Result |
 | --- | --- |
-| Native Debug and Release | 48/48 required CTests in each build. The same three separate electrical checks failed in both builds. |
+| Native Debug and Release | 49/49 required CTests in each build. The same three separate electrical checks failed in both builds. |
 | SIL and dashboard | 315 passed with zero skips. An injected eFuse alert during simulated thrust and valve operation cleared the board outputs and stopped the dashboard worker. |
-| Host and integration | 44 tooling tests, 28 end-to-end transport and protocol tests, 11 companion tests and DBC fidelity passed. |
+| Host and integration | 65 tooling and board-boundary tests, 28 end-to-end transport and protocol tests, 11 companion tests and DBC fidelity passed. |
 | Repository | Formatting, layer checks, invariants and the API map passed. |
 
 The Mac's compiler could not find `<algorithm>` when building the Pi gateway. The [gateway target](../tools/pi_gateway/CMakeLists.txt) now checks for the header on native Apple Clang builds and uses the selected SDK's libc++ include directory if needed. The gateway mixing test passed without setting `CPLUS_INCLUDE_PATH`.
 
-Both G474 examples built in Debug and Release. A clean Arm GNU 14.3 build linked the C542 ELF with the four pinned ST packs and no weak board functions. Symbol checks passed on 14 M4 Debug images and 10 M4 Release images. Copies of the C542 ELF with individually weakened CAN receive, I²C read, watchdog kick, timer error and DMA interrupt symbols each failed the check as expected.
+Both G474 examples built in Debug and Release. A clean Arm GNU 14.3 build linked the C542 ELF with the four pinned ST packs and no weak board functions. Symbol checks passed on 14 M4 Debug images and 10 M4 Release images. The checker rejected 18 ELF copies with one required symbol weakened in each. All four F446 research selections linked individually. Selecting zero or two applications failed compilation.
 
 The live dashboard test originally saw 29 frames in two seconds against a minimum of 32. On this Mac, four of 33 injected waits for 4 or 20 ms exceeded the 50 ms period. The same check also failed on the untouched PR snapshot. After switching short waits on macOS to a [cancelable timer](../tools/rov_can/pacing.py), four consecutive live runs passed with the original thresholds. This measures host scheduling and simulated output only.
 
