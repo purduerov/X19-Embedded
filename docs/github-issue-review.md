@@ -48,7 +48,7 @@ The [documentation check on ceb5dd8](https://github.com/purduerov/X19-Embedded/a
 | Host and integration | 44 tooling tests, 28 end-to-end transport and protocol tests, 11 companion tests and DBC fidelity passed. |
 | Repository | Formatting, layer checks, invariants and the API map passed. |
 
-The Mac's compiler could not find the C++ standard header `<algorithm>` when building the Pi gateway. For that shell, setting `CPLUS_INCLUDE_PATH="$(xcrun --show-sdk-path)/usr/include/c++/v1"` in the environment let the clean native build use the installed SDK headers.
+The Mac's compiler could not find `<algorithm>` when building the Pi gateway. The [gateway target](../tools/pi_gateway/CMakeLists.txt) now checks for the header on native Apple Clang builds and uses the selected SDK's libc++ include directory if needed. The gateway mixing test passed without setting `CPLUS_INCLUDE_PATH`.
 
 Both G474 examples built in Debug and Release. A clean Arm GNU 14.3 build linked the C542 ELF with the four pinned ST packs and no weak board functions. Symbol checks passed on 14 M4 Debug images and 10 M4 Release images. Copies of the C542 ELF with individually weakened CAN receive, I²C read, watchdog kick, timer error and DMA interrupt symbols each failed the check as expected.
 
