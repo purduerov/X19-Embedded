@@ -104,9 +104,8 @@ static rov_status_t bme280_read_calibration(bme280_dev_t *dev) {
      * H4 and H5 are signed 12-bit values whose bits are split
      * across registers E4, E5, and E6.
      */
-    dev->calib.dig_H4 = (int16_t)(((int16_t)(int8_t)calib2[3] << 4) | (calib2[4] & 0x0Fu));
-
-    dev->calib.dig_H5 = (int16_t)(((int16_t)(int8_t)calib2[5] << 4) | (calib2[4] >> 4));
+    dev->calib.dig_H4 = (int16_t)((int8_t)calib2[3] * 16 + (calib2[4] & 0x0F));
+    dev->calib.dig_H5 = (int16_t)((int8_t)calib2[5] * 16 + (calib2[4] >> 4));
 
     dev->calib.dig_H6 = (int8_t)calib2[6];
 
@@ -224,27 +223,13 @@ rov_status_t bme280_init(bme280_dev_t *dev, const rov_i2c_bus_t *bus) {
     return ROV_OK;
 }
 
-/*
- * Bosch integer temperature compensation algorithm.
- *
- * Returns temperature in units of 0.01 degrees Celsius.
- *
- * This function also calculates t_fine, which must be calculated
- * before pressure and humidity compensation.
- */
-static int32_t bme280_compensate_temperature(bme280_dev_t *dev, int32_t adc_t) {
-    int32_t var1;
-    int32_t var2;
-
-    var1 = ((((adc_t >> 3) - ((int32_t)dev->calib.dig_T1 << 1))) * (int32_t)dev->calib.dig_T2) >> 11;
-
-    var2 = (((((adc_t >> 4) - (int32_t)dev->calib.dig_T1) * ((adc_t >> 4) - (int32_t)dev->calib.dig_T1)) >> 12) *
-            (int32_t)dev->calib.dig_T3) >>
-           14;
-
-    dev->t_fine = var1 + var2;
-
-    return (dev->t_fine * 5 + 128) >> 8;
+/* Bosch's intermediate temperature. With 20-bit ADC data and 16-bit trims,
+ * the products need more than 32 bits, but each scaled term fits in 22. */
+static int32_t bme280_compute_t_fine(const bme280_dev_t *dev, int32_t adc_t) {
+    int64_t delta = (adc_t >> 4) - dev->calib.dig_T1;
+    int64_t var1 = (((adc_t >> 3) - 2LL * dev->calib.dig_T1) * dev->calib.dig_T2) >> 11;
+    int64_t var2 = (((delta * delta) >> 12) * dev->calib.dig_T3) >> 14;
+    return (int32_t)(var1 + var2);
 }
 
 /*
@@ -252,41 +237,48 @@ static int32_t bme280_compensate_temperature(bme280_dev_t *dev, int32_t adc_t) {
  *
  * Returns pressure in Q24.8 format in Pa.
  */
-static uint32_t bme280_compensate_pressure(bme280_dev_t *dev, int32_t adc_p) {
+static uint32_t bme280_compensate_pressure(const bme280_dev_t *dev, int32_t adc_p, int32_t t_fine) {
     int64_t var1;
     int64_t var2;
     int64_t p;
 
-    var1 = (int64_t)dev->t_fine - 128000;
+    var1 = (int64_t)t_fine - 128000;
 
     var2 = var1 * var1 * (int64_t)dev->calib.dig_P6;
 
-    var2 = var2 + ((var1 * (int64_t)dev->calib.dig_P5) << 17);
+    /* Signed trim products can be negative. Scale by multiplication, since
+     * left-shifting a negative operand is undefined in C. */
+    var2 += var1 * dev->calib.dig_P5 * (INT64_C(1) << 17);
+    var2 += dev->calib.dig_P4 * (INT64_C(1) << 35);
+    var1 = ((var1 * var1 * dev->calib.dig_P3) >> 8) + var1 * dev->calib.dig_P2 * (INT64_C(1) << 12);
 
-    var2 = var2 + ((int64_t)dev->calib.dig_P4 << 35);
-
-    var1 = ((var1 * var1 * (int64_t)dev->calib.dig_P3) >> 8) + ((var1 * (int64_t)dev->calib.dig_P2) << 12);
-
-    var1 = (((((int64_t)1 << 47) + var1) * (int64_t)dev->calib.dig_P1) >> 33);
-
-    /*
-     * Protect against division by zero.
-     */
+    /* A corrupt trim block can overflow the divisor or the numerator. */
+    var1 += INT64_C(1) << 47;
+    if (dev->calib.dig_P1 == 0u || var1 <= 0 || var1 > INT64_MAX / dev->calib.dig_P1) {
+        return 0;
+    }
+    var1 = (var1 * dev->calib.dig_P1) >> 33;
     if (var1 == 0) {
         return 0;
     }
 
-    p = 1048576 - adc_p;
-
-    p = (((p << 31) - var2) * 3125) / var1;
+    p = ((INT64_C(1048576) - adc_p) << 31) - var2;
+    if (p <= 0 || p > INT64_MAX / 3125) {
+        return 0;
+    }
+    p = (p * 3125) / var1;
+    /* Keep (p >> 13) below 2^24 so its square times signed P9 fits in int64_t. */
+    if (p >= (INT64_C(1) << 37)) {
+        return 0;
+    }
 
     var1 = ((int64_t)dev->calib.dig_P9 * (p >> 13) * (p >> 13)) >> 25;
 
     var2 = ((int64_t)dev->calib.dig_P8 * p) >> 19;
 
-    p = ((p + var1 + var2) >> 8) + ((int64_t)dev->calib.dig_P7 << 4);
+    p = ((p + var1 + var2) >> 8) + dev->calib.dig_P7 * 16;
 
-    return (uint32_t)p;
+    return (p > 0 && p <= UINT32_MAX) ? (uint32_t)p : 0u;
 }
 
 /*
@@ -326,9 +318,8 @@ rov_status_t bme280_read_all(bme280_dev_t *dev) {
     int32_t adc_p;
     int32_t adc_t;
     int32_t adc_h;
-    int32_t temp_x100;
+    int32_t t_fine;
     uint32_t pressure_q24_8;
-    float humidity_pct;
 
     if (dev == NULL) {
         return ROV_ERR_INVALID_ARG;
@@ -383,11 +374,8 @@ rov_status_t bme280_read_all(bme280_dev_t *dev) {
      * Temperature must be calculated first because it produces
      * t_fine, which pressure and humidity compensation require.
      */
-    temp_x100 = bme280_compensate_temperature(dev, adc_t);
-
-    pressure_q24_8 = bme280_compensate_pressure(dev, adc_p);
-
-    humidity_pct = bme280_compensate_humidity(dev, adc_h);
+    t_fine = bme280_compute_t_fine(dev, adc_t);
+    pressure_q24_8 = bme280_compensate_pressure(dev, adc_p, t_fine);
 
     /*
      * The Bosch reference returns 0 from the pressure routine when its
@@ -405,11 +393,12 @@ rov_status_t bme280_read_all(bme280_dev_t *dev) {
      * Convert Bosch's integer output formats to the units used
      * by the rest of the ROV software.
      */
-    dev->temperature_c = (float)temp_x100 / 100.0f;
+    dev->t_fine = t_fine;
+    dev->temperature_c = (float)((t_fine * 5 + 128) >> 8) / 100.0f;
 
     dev->pressure_hpa = (float)pressure_q24_8 / 25600.0f;
 
-    dev->humidity_pct = humidity_pct;
+    dev->humidity_pct = bme280_compensate_humidity(dev, adc_h);
 
     return ROV_OK;
 }

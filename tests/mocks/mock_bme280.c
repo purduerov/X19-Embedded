@@ -30,7 +30,8 @@
 #define BME280_CHIP_ID     0x60u
 
 /* The power-on / disabled value the part reports before a conversion. */
-#define BME280_RAW_SENTINEL 0x80000L
+#define BME280_RAW_SENTINEL     0x80000L
+#define BME280_RAW_HUM_SENTINEL 0x8000L
 
 /*
  * Bosch's datasheet worked example, used as this model's trimming.
@@ -82,9 +83,9 @@ static float pressure_hpa_from_raw(int32_t adc_p, int32_t t_fine) {
     int64_t var2 = var1 * var1 * (int64_t)DIG_P6;
     int64_t p;
 
-    var2 = var2 + ((var1 * (int64_t)DIG_P5) << 17);
-    var2 = var2 + ((int64_t)DIG_P4 << 35);
-    var1 = ((var1 * var1 * (int64_t)DIG_P3) >> 8) + ((var1 * (int64_t)DIG_P2) << 12);
+    var2 += var1 * DIG_P5 * (INT64_C(1) << 17);
+    var2 += DIG_P4 * (INT64_C(1) << 35);
+    var1 = ((var1 * var1 * DIG_P3) >> 8) + var1 * DIG_P2 * (INT64_C(1) << 12);
     var1 = (((((int64_t)1 << 47) + var1) * (int64_t)DIG_P1) >> 33);
 
     if (var1 == 0) {
@@ -96,7 +97,7 @@ static float pressure_hpa_from_raw(int32_t adc_p, int32_t t_fine) {
 
     var1 = ((int64_t)DIG_P9 * (p >> 13) * (p >> 13)) >> 25;
     var2 = ((int64_t)DIG_P8 * p) >> 19;
-    p = ((p + var1 + var2) >> 8) + ((int64_t)DIG_P7 << 4);
+    p = ((p + var1 + var2) >> 8) + DIG_P7 * 16;
 
     if (p < 0) {
         p = 0;
@@ -211,20 +212,15 @@ static float measure_humidity(int32_t adc_h, int32_t t_fine) {
  * flat 0 or a saturated value -- so the direction is a parameter rather than an
  * assumption baked into one helper.
  *
- * 40 iterations over a 20-bit range is far finer than any caller's threshold
- * and costs microseconds, running only from test setup.
+ * For each channel the reserved code is the midpoint of its raw range.
  */
-static int32_t solve_raw_word(int32_t lo, int32_t hi, float target, float (*measure)(int32_t, int32_t), int32_t t_fine,
+static int32_t solve_raw_word(int32_t sentinel, float target, float (*measure)(int32_t, int32_t), int32_t t_fine,
                               bool increasing) {
-    for (int i = 0; i < 40; i++) {
+    int32_t lo = 0;
+    int32_t hi = 2 * sentinel - 1;
+    while (hi - lo > 1) {
         int32_t mid = lo + ((hi - lo) / 2);
-        float got;
-
-        if (mid <= lo || mid >= hi) {
-            break;
-        }
-
-        got = measure(mid, t_fine);
+        float got = measure(mid, t_fine);
 
         if (increasing) {
             if (got < target) {
@@ -241,7 +237,9 @@ static int32_t solve_raw_word(int32_t lo, int32_t hi, float target, float (*meas
         }
     }
 
-    return lo + ((hi - lo) / 2);
+    /* The lower of two adjacent codes can be the reserved "no conversion"
+     * value. Use its neighbour when modelling a completed measurement. */
+    return lo == sentinel ? hi : lo;
 }
 
 void mock_bme280_set_reading(uint8_t addr, float pressure_hpa, float humidity_pct, float temp_c) {
@@ -256,12 +254,12 @@ void mock_bme280_set_reading(uint8_t addr, float pressure_hpa, float humidity_pc
      * compensation are conditioned on it, so neither can be solved for until
      * adc_t is fixed.
      */
-    adc_t = solve_raw_word(0, 0xFFFFF, temp_c, measure_temperature, 0, true);
+    adc_t = solve_raw_word(BME280_RAW_SENTINEL, temp_c, measure_temperature, 0, true);
     t_fine = compensate_t_fine(adc_t);
 
     /* Pressure decreases with the raw word; humidity is non-decreasing. */
-    adc_p = solve_raw_word(0, 0xFFFFF, pressure_hpa, measure_pressure, t_fine, false);
-    adc_h = solve_raw_word(0, 0xFFFF, humidity_pct, measure_humidity, t_fine, true);
+    adc_p = solve_raw_word(BME280_RAW_SENTINEL, pressure_hpa, measure_pressure, t_fine, false);
+    adc_h = solve_raw_word(BME280_RAW_HUM_SENTINEL, humidity_pct, measure_humidity, t_fine, true);
 
     /* Pressure and temperature are 20-bit; humidity is 16-bit. */
     data[0] = (uint8_t)((adc_p >> 12) & 0xFF);
@@ -297,7 +295,7 @@ bool mock_bme280_get_modelled_reading(uint8_t addr, float *pressure_hpa, float *
     adc_h = ((int32_t)data[6] << 8) | (int32_t)data[7];
 
     if (adc_t == (int32_t)BME280_RAW_SENTINEL || adc_p == (int32_t)BME280_RAW_SENTINEL ||
-        adc_h == (int32_t)BME280_RAW_SENTINEL) {
+        adc_h == (int32_t)BME280_RAW_HUM_SENTINEL) {
         return false;
     }
 
