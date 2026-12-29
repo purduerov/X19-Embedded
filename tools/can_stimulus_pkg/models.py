@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import List, NamedTuple, Sequence, Tuple
 
-from tools.rov_can.protocol import SOLENOID_VALVES, unpack_sil_output_status
+from tools.rov_can.protocol import solenoid_labels as energised_coils, unpack_sil_output_status
 
 
 class OutputStatus(NamedTuple):
@@ -90,13 +90,3 @@ class StimulusReport:
 def format_result(result: CheckResult) -> str:
     """One line per check. Used both by the live stream and by the final report."""
     return f"[{'PASS' if result.passed else 'FAIL'}] {result.name}: {result.detail}"
-
-
-def energised_coils(mask: int) -> List[str]:
-    """Name every coil a mask energises, e.g. 0x0001 -> ['valve 0 coil A']."""
-    return [
-        f"valve {valve} coil {'AB'[coil]}"
-        for valve in range(SOLENOID_VALVES)
-        for coil in (0, 1)
-        if mask & (1 << (2 * valve + coil))
-    ]

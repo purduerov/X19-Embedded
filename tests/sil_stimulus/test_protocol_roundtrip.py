@@ -65,6 +65,34 @@ class TestSilProtocolRoundtrip(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 ThrusterCommand(throttle=[0] * 7 + [invalid]).pack()
 
+    def test_odd_throttles_match_mock_dshot_readback_without_changing_wire_units(self):
+        values = [-1000, -999, -3, -1, 0, 1, 999, 1000]
+        cmd = ThrusterCommand.unpack(struct.pack("<8h", *values))
+        self.assertEqual(cmd.pwm_us, [1000, 1001, 1499, 1500, 1500, 1500, 1999, 2000])
+        self.assertEqual(cmd.pack(), struct.pack("<8h", *values))
+
+    def test_invalid_pwm_must_never_saturate_to_full_throttle(self):
+        self.assertEqual(ThrusterCommand(pwm_us=[1500.0] * 8).pack(), bytes(16))
+        for invalid in (0, 999, 2001, 1500.5, float("inf"), float("nan"), 10 ** 400):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                ThrusterCommand(pwm_us=[1500] * 7 + [invalid]).pack()
+        for invalid in (True, False, "1500", None):
+            with self.subTest(invalid=invalid), self.assertRaises(TypeError):
+                ThrusterCommand(pwm_us=[1500] * 7 + [invalid]).pack()
+        with self.assertRaises(ValueError):
+            ThrusterCommand(pwm_us=[1500] * 8, throttle=[1000] * 8).pack()
+
+    def test_wire_commands_reject_invalid_types_and_inconsistent_views(self):
+        for invalid in (False, 1.5, "1"):
+            with self.subTest(invalid=invalid), self.assertRaises(TypeError):
+                ThrusterCommand(throttle=[0] * 7 + [invalid]).pack()
+        with self.assertRaises(ValueError):
+            ThrusterCommand.unpack(struct.pack("<8h", *([1001] * 8)))
+        cmd = ThrusterCommand(pwm_us=[1800] * 8)
+        cmd.pwm_us[0] = 1500
+        with self.assertRaises(ValueError):
+            cmd.pack()
+
     def test_command_frame_roundtrip(self):
         payload = ThrusterCommand(
             pwm_us=[1500, 1600, 1400, 1500, 1500, 1500, 1500, 1500]
@@ -95,6 +123,15 @@ class TestSilProtocolRoundtrip(unittest.TestCase):
         )
         self.assertEqual(can_id, CAN_ID_SOLENOID_CMD)
         self.assertEqual(SolenoidCommand.unpack(decoded).solenoid_mask, 0x0155)
+
+    def test_solenoid_pack_rejects_hidden_or_conflicting_bits(self):
+        for invalid in (-1, True, 0x0401, 0x10000, 3, 3 << 8):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                SolenoidCommand(invalid).pack()
+        # Node 2 masks reserved receive bits, then rejects opposing coils.
+        self.assertEqual(SolenoidCommand.unpack(b"\x01\xfc").solenoid_mask, 1)
+        with self.assertRaises(ValueError):
+            SolenoidCommand.unpack(b"\x03\xfc")
 
     def test_output_status_survives_sil_frame_wrapping(self):
         """The native server sends 23 status bytes inside a 73-byte SIL packet."""

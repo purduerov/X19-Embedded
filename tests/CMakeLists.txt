@@ -450,8 +450,14 @@ add_test(NAME test_suite_manifest
     COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_suite_manifest.py --build-dir ${CMAKE_BINARY_DIR})
 set_tests_properties(test_suite_manifest PROPERTIES LABELS "suite:shared")
 
-# Software-in-the-Loop (SIL) Bridge Server (Host Native Only)
+# Host-only comparisons and simulator. No board or CAN interface is opened.
 if(NOT CMAKE_CROSSCOMPILING)
+    add_executable(command_reference harness/command_reference.c)
+    target_link_libraries(command_reference PRIVATE rov_mocks)
+    add_test(NAME test_command_codec COMMAND
+        ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_command_codec.py $<TARGET_FILE:command_reference>)
+    set_tests_properties(test_command_codec PROPERTIES LABELS "suite:shared" TIMEOUT 60)
+
     add_executable(sil_bridge_server
         sil_bridge_server.c
         ${CMAKE_CURRENT_SOURCE_DIR}/harness/sil_vehicle.c

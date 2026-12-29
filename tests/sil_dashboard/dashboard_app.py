@@ -34,6 +34,7 @@ from sil_dashboard_client import (
     environment_available,
     stream_age_label,
 )
+from tools.rov_can.protocol import SOLENOID_VALVES, solenoid_channel_label
 
 # --- Control-surface handlers ------------------------------------------------
 # Every action that can put a command on the wire, or decide that the command
@@ -815,17 +816,19 @@ UPLINK (mock sensors to dashboard views):
             "changes, the thrust heartbeat expires, or a safety stop clears the outputs."
         )
 
-        sol_cols = st.columns(5)
+        sol_cols = st.columns(SOLENOID_VALVES)
         new_mask = 0
-        for valve in range(5):
+        for valve in range(SOLENOID_VALVES):
             with sol_cols[valve]:
                 st.markdown(f"**Valve {valve + 1}**")
-                chA = st.toggle(f"V{valve+1} Extend (Ch {valve*2})", value=bool(client.solenoid_mask & (1 << (valve*2))), key=f"sol_ext_{valve}")
-                chB = st.toggle(f"V{valve+1} Retract (Ch {valve*2+1})", value=bool(client.solenoid_mask & (1 << (valve*2+1))), key=f"sol_ret_{valve}")
-                if chA:
-                    new_mask |= (1 << (valve * 2))
-                if chB:
-                    new_mask |= (1 << (valve * 2 + 1))
+                for channel, key in ((valve * 2, "ext"), (valve * 2 + 1, "ret")):
+                    selected = st.toggle(
+                        solenoid_channel_label(channel),
+                        value=bool(client.solenoid_mask & (1 << channel)),
+                        key=f"sol_{key}_{valve}",
+                    )
+                    if selected:
+                        new_mask |= 1 << channel
 
         if new_mask != client.solenoid_mask:
             # Keep the last valid target until the operator resolves a conflict.

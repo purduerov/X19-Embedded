@@ -6,10 +6,15 @@ matches the exact binary layout of the C structs in rov_can_protocol.h.
 
 import math
 import struct
+import sys
 from pathlib import Path
 import cantools
 
-DBC_PATH = Path(__file__).resolve().parent.parent / "shared" / "can" / "x19_rov.dbc"
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.rov_can.protocol import SolenoidCommand, ThrusterCommand, solenoid_labels
+
+DBC_PATH = ROOT / "shared" / "can" / "x19_rov.dbc"
 
 
 def test_dbc_loads():
@@ -29,10 +34,23 @@ def test_thruster_cmd_fidelity():
     signals = {f"thruster_{i+1}_throttle": throttles[i] for i in range(8)}
     dbc_encoded = msg.encode(signals)
     assert dbc_encoded == c_raw
+    assert ThrusterCommand(throttle=throttles).pack() == dbc_encoded
 
     dbc_decoded = msg.decode(c_raw)
     for i in range(8):
         assert dbc_decoded[f"thruster_{i+1}_throttle"] == throttles[i]
+
+
+def test_solenoid_fidelity():
+    msg = cantools.database.load_file(str(DBC_PATH)).get_message_by_name("SOLENOID_CMD")
+    assert msg.decode(b"\x00\xfc")["solenoid_unused"] == 63
+    for bit in range(10):
+        raw = SolenoidCommand(1 << bit).pack()
+        active = [name for name, selected in msg.decode(raw).items() if selected]
+        valve = bit // 2 + 1
+        direction = "retract" if bit % 2 else "extend"
+        assert active == [f"valve_{valve}_{direction}"]
+        assert solenoid_labels(1 << bit) == [f"V{valve} {direction.title()} (Ch {bit})"]
 
 
 def test_emergency_break_fidelity():
@@ -138,6 +156,7 @@ def test_bootloader_fidelity():
 if __name__ == "__main__":
     test_dbc_loads()
     test_thruster_cmd_fidelity()
+    test_solenoid_fidelity()
     test_emergency_break_fidelity()
     test_nav_telemetry_fidelity()
     test_env_telemetry_fidelity()

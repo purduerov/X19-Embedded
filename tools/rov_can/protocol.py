@@ -5,6 +5,7 @@ Matches the C framing used in rov_can_protocol.h and sil_bridge_server.c.
 
 import math
 import struct
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -12,6 +13,8 @@ from tools.rov_params import (
     ROV_NUM_SOLENOIDS,
     ROV_NUM_SOLENOID_CHANNELS,
     ROV_NUM_THRUSTERS,
+    ROV_PWM_MAX_US,
+    ROV_PWM_MIN_US,
     ROV_PWM_STOP_US,
     ROV_THROTTLE_MAX,
     ROV_THROTTLE_MIN,
@@ -128,26 +131,58 @@ class TimeSyncResp:
         node_id, seq, _, status, t1, t2, t3 = _STRUCT_TIME_SYNC_RESP.unpack(data[:32])
         return cls(responder_node_id=node_id, seq=seq, status=status, t1_us=t1, t2_us=t2, t3_us=t3)
 
+def _channels(values, name: str) -> List[int]:
+    if not isinstance(values, Sequence) or isinstance(values, (str, bytes, bytearray)):
+        raise TypeError(f"{name} requires an ordered sequence of channel values")
+    if len(values) != ROV_NUM_THRUSTERS:
+        raise ValueError(f"{name} requires exactly {ROV_NUM_THRUSTERS} values")
+    return list(values)
+
+
+def _validated_pwms(pwms) -> List[int]:
+    """Accept whole microseconds from the dashboard without saturating bad commands."""
+    values = _channels(pwms, "PWM command")
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise TypeError(f"PWM values must be numbers, got {value!r}")
+        if isinstance(value, float) and not value.is_integer():
+            raise ValueError(f"PWM values must be finite whole microseconds, got {value!r}")
+        if not ROV_PWM_MIN_US <= value <= ROV_PWM_MAX_US:
+            raise ValueError(f"PWM values must stay within {ROV_PWM_MIN_US}-{ROV_PWM_MAX_US} us")
+    return [int(value) for value in values]
+
+
+def _pwm_view(throttles: List[int]) -> List[int]:
+    """Mirror mock BSP DShot readback. Odd magnitudes round toward zero."""
+    for value in throttles:
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise TypeError("Signed throttle must use integer units")
+        if not ROV_THROTTLE_MIN <= value <= ROV_THROTTLE_MAX:
+            raise ValueError(f"Signed throttle must be in {ROV_THROTTLE_MIN}..{ROV_THROTTLE_MAX}, with zero for stop")
+    return [ROV_PWM_STOP_US + int(t / 2) for t in throttles]
+
+
 @dataclass
 class ThrusterCommand:
+    """Supply either the signed wire command or its legacy pulse-width equivalent."""
+
     pwm_us: Optional[List[int]] = None  # Legacy 1000 - 2000 us view (mapped to -1000..+1000)
     throttle: Optional[List[int]] = None  # Wire format: 8 channels signed (-1000..+1000, 0 = stop)
 
     def __post_init__(self) -> None:
-        if self.throttle is None and self.pwm_us is not None:
-            self.throttle = [
-                max(ROV_THROTTLE_MIN, min(ROV_THROTTLE_MAX, (int(us) - ROV_PWM_STOP_US) * 2))
-                for us in self.pwm_us
-            ]
-        elif self.pwm_us is None and self.throttle is not None:
-            self.pwm_us = [ROV_PWM_STOP_US + (int(t) // 2) for t in self.throttle]
+        if self.throttle is None:
+            self.pwm_us = _validated_pwms(self.pwm_us)
+            self.throttle = [(us - ROV_PWM_STOP_US) * 2 for us in self.pwm_us]
+        elif self.pwm_us is None:
+            self.throttle = _channels(self.throttle, "Signed throttle")
+            self.pwm_us = _pwm_view(self.throttle)
+        else:
+            raise ValueError("Supply exactly one of pwm_us or throttle")
 
     def pack(self) -> bytes:
-        values = self.throttle
-        if values is None or len(values) != ROV_NUM_THRUSTERS:
-            raise ValueError(f"ThrusterCommand requires exactly {ROV_NUM_THRUSTERS} throttle values")
-        if any(not ROV_THROTTLE_MIN <= v <= ROV_THROTTLE_MAX for v in values):
-            raise ValueError(f"Signed throttle must be in {ROV_THROTTLE_MIN}..{ROV_THROTTLE_MAX}, with zero for stop")
+        values = _channels(self.throttle, "Signed throttle")
+        if self.pwm_us != _pwm_view(values):
+            raise ValueError("Throttle and PWM views disagree. Construct a new command for changed values.")
         return _STRUCT_8h.pack(*values)
 
     @classmethod
@@ -166,9 +201,21 @@ def valid_solenoid_mask(mask: int) -> bool:
     return isinstance(mask, int) and not isinstance(mask, bool) and 0 <= mask <= SOLENOID_MASK_MAX
 
 
+def solenoid_channel_label(channel: int) -> str:
+    """DBC valve numbers start at one. The corresponding CAN bit starts at zero."""
+    if not 0 <= channel < SOLENOID_MASK_BITS:
+        raise ValueError(f"Unknown solenoid channel {channel}")
+    direction = "Retract" if channel % 2 else "Extend"
+    return f"V{channel // 2 + 1} {direction} (Ch {channel})"
+
+
+def solenoid_labels(mask: int) -> List[str]:
+    return [solenoid_channel_label(i) for i in range(SOLENOID_MASK_BITS) if mask & (1 << i)]
+
+
 def conflicting_solenoid_valve(mask: int) -> Optional[int]:
     """
-    Return the first valve whose two opposing coils are both energised, else None.
+    Return the zero-based index of the first conflicting valve, else None.
 
     Node 2 clears all solenoid outputs if it receives a conflicting mask.
     The dashboard and stimulus tool use this check to refuse it before sending.
@@ -185,14 +232,22 @@ class SolenoidCommand:
     solenoid_mask: int  # 10 bits
 
     def pack(self) -> bytes:
-        return _STRUCT_H.pack(self.solenoid_mask & SOLENOID_MASK_MAX)
+        if not valid_solenoid_mask(self.solenoid_mask):
+            raise ValueError(f"Solenoid mask must be an integer in 0..{SOLENOID_MASK_MAX}")
+        if conflicting_solenoid_valve(self.solenoid_mask) is not None:
+            raise ValueError("Opposing coils requested on the same valve")
+        return _STRUCT_H.pack(self.solenoid_mask)
 
     @classmethod
     def unpack(cls, data: bytes) -> "SolenoidCommand":
         if len(data) < 2:
             raise ValueError(f"SolenoidCommand requires at least 2 bytes, got {len(data)}")
         (mask,) = _STRUCT_H.unpack(data[:2])
-        return cls(solenoid_mask=mask & SOLENOID_MASK_MAX)
+        # Preserve the receive policy in rov_can_unpack_solenoid_cmd().
+        mask &= SOLENOID_MASK_MAX
+        if conflicting_solenoid_valve(mask) is not None:
+            raise ValueError("Opposing coils requested on the same valve")
+        return cls(solenoid_mask=mask)
 
 @dataclass
 class NavTelemetry:

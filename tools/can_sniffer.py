@@ -29,6 +29,8 @@ from tools.rov_can.protocol import (
     EnvTelemetry,
     NavTelemetry,
     PowerTelemetry,
+    SOLENOID_MASK_MAX,
+    solenoid_labels,
     SolenoidCommand,
     ThrusterCommand,
     TimeSyncMaster,
@@ -96,17 +98,27 @@ def decode_frame(msg_id: int, data: bytes, timestamp: float) -> None:
 
     elif msg_id == CAN_ID_THRUSTER_CMD:
         if len(data) == 16:
-            throttles = ThrusterCommand.unpack(data).throttle
-            thr_str = " ".join(f"T{i+1}:{throttles[i]:+d}" for i in range(8))
-            print(f"[{ts}] [CAN 0x100] Thruster Throttles -> {thr_str}")
+            try:
+                throttles = ThrusterCommand.unpack(data).throttle
+            except ValueError as exc:
+                print(f"[{ts}] [CAN 0x100] WARNING: Invalid thruster command: {exc}")
+                return
+            thr_str = " ".join(f"T{i+1}:{value:+d}" for i, value in enumerate(throttles))
+            print(f"[{ts}] [CAN 0x100] Requested throttle -> {thr_str}")
         else:
             print(f"[{ts}] [CAN 0x100] WARNING: Malformed Thruster CMD packet (len={len(data)}, expected 16)")
 
     elif msg_id == CAN_ID_SOLENOID_CMD:
         if len(data) == 2:
-            mask = SolenoidCommand.unpack(data).solenoid_mask
-            active = [f"V{i+1}" for i in range(10) if (mask & (1 << i))]
-            print(f"[{ts}] [CAN 0x110] Solenoids -> Active: {active if active else 'None'}")
+            if int.from_bytes(data, "little") & ~SOLENOID_MASK_MAX:
+                print(f"[{ts}] [CAN 0x110] WARNING: Ignoring reserved solenoid bits")
+            try:
+                mask = SolenoidCommand.unpack(data).solenoid_mask
+            except ValueError as exc:
+                print(f"[{ts}] [CAN 0x110] WARNING: Invalid solenoid command: {exc}")
+                return
+            coils = ", ".join(solenoid_labels(mask))
+            print(f"[{ts}] [CAN 0x110] Requested solenoid coils: {coils or 'None'}")
         else:
             print(f"[{ts}] [CAN 0x110] WARNING: Malformed Solenoid CMD packet (len={len(data)}, expected 2)")
 

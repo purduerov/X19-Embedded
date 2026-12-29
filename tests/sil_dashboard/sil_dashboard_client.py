@@ -37,7 +37,6 @@ except Exception:
     telemetry_pb2 = None
 
 from tools.rov_can.protocol import (
-    SOLENOID_VALVES,
     conflicting_solenoid_valve,
     CAN_ID_EMERGENCY_BREAK,
     EMERGENCY_FRAME as EMERGENCY_BREAK_SIGNATURE,
@@ -121,50 +120,6 @@ class ControlState(str, Enum):
     ARMED = "armed"
     RUNNING = "running"
     ESTOP = "estop"
-
-
-def _validate_pwms(pwms: Any) -> List[int]:
-    """
-    Reject anything that is not exactly eight PWM values inside 1000-2000 us.
-
-    The firmware clamps out-of-range values, but silently clamping a host bug
-    would hide it, so the host refuses instead.  Integral floats are accepted
-    because Streamlit slider values are not guaranteed to be ``int``.
-
-    The failure modes follow the usual Python split, so a caller can tell a
-    caller bug from a bad value:
-
-    * ``TypeError`` -- ``pwms`` is not a sequence of real numbers at all
-      (``None``, a string, a bare ``int``, or a non-numeric element).
-    * ``ValueError`` -- the type is fine but the content is not: the wrong
-      number of channels, a non-finite or fractional microsecond value, or a
-      value outside 1000-2000.
-    """
-    if pwms is None or isinstance(pwms, (str, bytes)):
-        raise TypeError(f"PWM command must be a sequence of 8 values, got {type(pwms).__name__}")
-    try:
-        values = list(pwms)
-    except TypeError:
-        raise TypeError(
-            f"PWM command must be a sequence of 8 values, got {type(pwms).__name__}"
-        ) from None
-    if len(values) != 8:
-        raise ValueError(f"PWM command requires exactly 8 values, got {len(values)}")
-    validated: List[int] = []
-    for value in values:
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise TypeError(f"PWM values must be numbers, got {value!r}")
-        numeric = float(value)
-        # is_integer() is False for NaN and both infinities.
-        if not numeric.is_integer():
-            raise ValueError(f"PWM values must be finite whole microseconds, got {value!r}")
-        clamped = int(numeric)
-        if clamped < PWM_MIN_US or clamped > PWM_MAX_US:
-            raise ValueError(
-                f"PWM values must stay within {PWM_MIN_US}-{PWM_MAX_US} us, got {clamped}"
-            )
-        validated.append(clamped)
-    return validated
 
 
 CAN_ID_MAP = {
@@ -767,15 +722,16 @@ class SilDashboardClient:
         Returns False when the command was refused (ESTOP latched, or no
         transport).  Raises ``TypeError`` for a non-numeric argument and
         ``ValueError`` for the wrong channel count or an out-of-range,
-        non-finite, or fractional value; see :func:`_validate_pwms`.
+        non-finite, or fractional value.
         """
-        validated = _validate_pwms(pwms)
+        command = ThrusterCommand(pwm_us=pwms)
+        validated = command.pwm_us
         neutral = all(value == NEUTRAL_PWM_US for value in validated)
         with self.lock:
             if self._estop_latched:
                 return False
             self.pwms = list(validated)
-            payload = ThrusterCommand(pwm_us=self.pwms).pack()
+            payload = command.pack()
             self.pipeline_core_can_hex = " ".join(f"{b:02X}" for b in payload)
             if not self.connected or self.sock is None:
                 self.control_state = ControlState.DISCONNECTED
@@ -873,7 +829,7 @@ class SilDashboardClient:
         valve = conflicting_solenoid_valve(requested)
         if valve is not None:
             self.last_solenoid_refusal = (
-                f"refused 0x{requested:03X}: it energises both coils of valve {valve} "
+                f"refused 0x{requested:03X}: it energises both coils of valve {valve + 1} "
                 f"(channels {2 * valve} and {2 * valve + 1}). Sending this mask "
                 "would clear all outputs on the solenoid bank. Clear one coil of that pair first."
             )

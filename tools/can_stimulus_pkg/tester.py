@@ -742,7 +742,7 @@ class VehicleStimulusTester:
                 "solenoid mask 0x0000 is refused: it commands the released state the board "
                 "already holds (app.c:72), so it cannot be evidenced by a readback - a de-energised "
                 "mask and an ignored frame look identical. Pass a mask that energises at least one "
-                f"coil, such as 0x{SMOKE_SOLENOID_MASK:04X} (valve 0 coil A)."
+                f"coil, such as 0x{SMOKE_SOLENOID_MASK:04X} ({energised_coils(SMOKE_SOLENOID_MASK)[0]})."
             )
         refused = self._require_output_readback(name)
         if refused is not None:
@@ -753,11 +753,11 @@ class VehicleStimulusTester:
             return CheckResult(
                 name,
                 False,
-                f"mask 0x{mask:04X} energises both opposing coils of valve {conflict} "
+                f"mask 0x{mask:04X} energises both opposing coils of valve {conflict + 1} "
                 f"(bits {2 * conflict} and {2 * conflict + 1}, pair mask 0x{pair_mask:04X}). "
                 "Sending this mask would clear all outputs on the solenoid bank. "
                 "Re-run with a single-coil mask such as "
-                f"0x{SMOKE_SOLENOID_MASK:04X} (valve 0 coil A).",
+                f"0x{SMOKE_SOLENOID_MASK:04X} ({energised_coils(SMOKE_SOLENOID_MASK)[0]}).",
             )
 
         coils = energised_coils(mask)

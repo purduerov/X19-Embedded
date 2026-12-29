@@ -692,7 +692,7 @@ class TestStimulusPwmAndSolenoidValidation(unittest.TestCase):
         tester = VehicleStimulusTester(backend)
         result = tester.test_node2_solenoid(0x0003)
         self.assertFalse(result.passed)
-        self.assertIn("valve 0", result.detail)
+        self.assertIn("valve 1", result.detail)
         self.assertIn("would clear all outputs", result.detail)
         self.assertEqual(backend.sent, [], "An invalid mask must never reach the transport")
 
@@ -1691,7 +1691,7 @@ class TestCanSnifferAgreesWithSilProtocol(unittest.TestCase):
         self.assert_decodes(0x001, bytes.fromhex("AA 55"), "EMERGENCY BREAK")
         self.assert_decodes(0x005, bytes([7]), "Code 0x07")
         self.assert_decodes(0x100, struct.pack("<8h", -256, 512, 0, 0, 0, 0, 0, 0), "T1:-256 T2:+512")
-        self.assert_decodes(0x110, bytes.fromhex("01 02"), "['V1', 'V10']")
+        self.assert_decodes(0x110, bytes.fromhex("01 02"), "V1 Extend (Ch 0), V5 Retract (Ch 9)")
 
     def test_telemetry_frames(self):
         self.assert_decodes(0x200, struct.pack("<Q8fB7x", 3, 1, 0, 0, 0, 0, 0, 0, 4.25, 3), "ts=3us]: Depth=4.25m")
@@ -2297,15 +2297,15 @@ class TestStimulusSolenoidBehaviour(unittest.TestCase):
             0x0002, timeout_s=0.05
         )
         self.assertTrue(result.passed, result.detail)
-        self.assertIn("energised valve 0 coil B", result.detail)
+        self.assertIn("energised V1 Retract (Ch 1)", result.detail)
         self.assertIn("a change from the pre-command 0x0000", result.detail)
 
     def test_energised_coils_names_every_coil(self):
-        self.assertEqual(energised_coils(0x0001), ["valve 0 coil A"])
-        self.assertEqual(energised_coils(0x0004), ["valve 1 coil A"])
+        self.assertEqual(energised_coils(0x0001), ["V1 Extend (Ch 0)"])
+        self.assertEqual(energised_coils(0x0004), ["V2 Extend (Ch 2)"])
         self.assertEqual(
             energised_coils(0x0155),
-            [f"valve {v} coil A" for v in range(5)],
+            [f"V{v + 1} Extend (Ch {v * 2})" for v in range(5)],
         )
         self.assertEqual(energised_coils(0x0000), [])
 
@@ -3878,7 +3878,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
     def test_node2_solenoid_mask_changes_the_firmware_readback(self):
         """Verify a single-coil valve command in the SIL output readback.
 
-        Valve 0 coil A (0x0001) passes the interlock. Require an observed
+        V1 Extend (0x0001) passes the interlock. Require an observed
         transition to that mask and then back to zero.
         """
         mask = SMOKE_SOLENOID_MASK

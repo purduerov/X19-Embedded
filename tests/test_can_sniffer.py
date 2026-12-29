@@ -19,6 +19,19 @@ except ImportError:
 @unittest.skipUnless(CAN_AVAILABLE, "python-can or tools.can_sniffer not available")
 class TestCanSniffer(unittest.TestCase):
 
+    def test_commands_are_not_confirmation_and_invalid_frames_are_visible(self):
+        for can_id, data, expected in (
+            (0x100, struct.pack("<8h", *([-1] * 8)), "T1:-1"),
+            (0x100, struct.pack("<8h", *([1001] * 8)), "WARNING"),
+            (0x110, b"\x01\x00", "Requested"),
+            (0x110, b"\x03\x00", "WARNING"),
+            (0x110, b"\x01\xfc", "reserved"),
+        ):
+            with self.subTest(can_id=can_id, data=data), redirect_stdout(io.StringIO()) as out:
+                sniffer.decode_frame(can_id, data, 0)
+                self.assertIn(expected, out.getvalue())
+                self.assertNotIn("Active:", out.getvalue())
+
     def test_safety_requests_are_not_cutoff_confirmations(self):
         cases = (
             (0x001, "aa5501", "EMERGENCY BREAK REQUEST"),

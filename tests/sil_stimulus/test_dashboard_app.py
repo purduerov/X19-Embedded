@@ -253,7 +253,7 @@ class _RecordingClient:
         valve = conflicting_solenoid_valve(mask)
         if valve is not None:
             self.last_solenoid_refusal = (
-                f"refused 0x{mask:03X}: it energises both coils of valve {valve}"
+                f"refused 0x{mask:03X}: it energises both coils of valve {valve + 1}"
             )
             return False
         self.last_solenoid_refusal = None
@@ -2776,7 +2776,7 @@ class TestDashboardUiThroughStreamlit(unittest.TestCase):
         self.client.calls.clear()
         self.at.toggle(key="sol_ext_0").set_value(True)
         self._run()
-        self.assertEqual(self.client.solenoid_mask, 0x001, "precondition: valve 0 extend went out")
+        self.assertEqual(self.client.solenoid_mask, 0x001, "precondition: valve 1 extend went out")
         self.client.calls.clear()
         self.at.toggle(key="sol_ret_0").set_value(True)
         self._run()
@@ -2784,7 +2784,7 @@ class TestDashboardUiThroughStreamlit(unittest.TestCase):
         self.assertEqual(
             self.client.solenoid_mask,
             0x001,
-            "the rejected mask must not become the command target: valve 0 extend is "
+            "the rejected mask must not become the command target: valve 1 extend is "
             "still latched on the board and the UI must keep saying so",
         )
         self.assertIn(
@@ -2793,7 +2793,7 @@ class TestDashboardUiThroughStreamlit(unittest.TestCase):
             "the toggles still asked for it, so the refusal is what must hold",
         )
         warnings = " ".join(element.value for element in self.at.warning)
-        self.assertIn("both coils of valve 0", warnings)
+        self.assertIn("both coils of valve 1", warnings)
         self.assertIn("0x110 not sent", warnings)
 
     def test_enclosure_health_requires_fresh_measurements_and_preserves_wet_probes(self):

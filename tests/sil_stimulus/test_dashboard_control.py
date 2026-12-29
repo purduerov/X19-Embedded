@@ -308,9 +308,8 @@ class TestSolenoidInterlock(unittest.TestCase):
         )
 
     def test_a_conflicting_mask_is_named_rather_than_silently_masked(self):
-        # 0x007 is bits 0,1,2: valve 0's pair is fully energised, so valve 0 is the
-        # FIRST conflict even though valve 1 also has a coil lit. 0x002 is one coil
-        # of valve 0 and is therefore legal.
+        # The internal index starts at zero. 0x007 conflicts on the first valve
+        # even though the second valve also has a coil lit. 0x002 is legal.
         for mask, valve in ((0x007, 0), (0x003, 0), (0x00C, 1), (0x3FF, 0), (0x155, None), (0x002, None)):
             with self.subTest(mask=f"0x{mask:03X}"):
                 self.assertEqual(
@@ -342,7 +341,7 @@ class TestSolenoidInterlock(unittest.TestCase):
             "a refused mask must not become the recorded command target; the board "
             "never applied it",
         )
-        self.assertIn("both coils of valve 0", client.last_solenoid_refusal)
+        self.assertIn("both coils of valve 1", client.last_solenoid_refusal)
         self.assertIn("would clear all outputs", client.last_solenoid_refusal)
 
     def test_a_valid_mask_still_goes_out_unchanged(self):

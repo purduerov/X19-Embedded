@@ -23,7 +23,7 @@ extern "C" {
 #define ROV_CAN_ID_TIME_SYNC_MASTER  (0x010) /**< Priority 0: 10 Hz Master Time Broadcast */
 #define ROV_CAN_ID_TIME_SYNC_REQ     (0x011) /**< Priority 0: Delay / Latency Request */
 #define ROV_CAN_ID_TIME_SYNC_RESP    (0x012) /**< Priority 0: Delay / Latency Response */
-#define ROV_CAN_ID_THRUSTER_CMD      (0x100) /**< Priority 1: 8x Thruster PWM */
+#define ROV_CAN_ID_THRUSTER_CMD      (0x100) /**< Priority 1: 8 signed throttle values, zero stops */
 #define ROV_CAN_ID_SOLENOID_CMD      (0x110) /**< Priority 1: Pneumatic Solenoids */
 #define ROV_CAN_ID_NAV_TELEMETRY     (0x200) /**< Priority 2: 100 Hz Nav (IMU+Depth) */
 #define ROV_CAN_ID_ENV_TELEMETRY     (0x210) /**< Priority 2: 10 Hz Leak & Temp */

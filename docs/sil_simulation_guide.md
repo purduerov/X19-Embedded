@@ -296,6 +296,19 @@ At the configured 600 units per second, that ramp takes about 833 ms from
 neutral, rounded up to a simulation step. Stimulus checks retain every
 decoded output snapshot in a TCP read, including intermediate ticks.
 
+In Python, pass either `throttle` or `pwm_us` to `ThrusterCommand`.
+The PWM input requires eight whole values from 1000 to 2000 µs. Neutral
+is 1500 µs. Passing zero as a pulse width now fails, as does requesting
+both coils of one valve or sending a solenoid mask with reserved bits set.
+For received throttle, the simulated pulse-width display rounds odd
+magnitudes toward zero. Signed values of −1 and +1 both display as 1500 µs
+but keep their original wire values. Only signed zero requests a stop.
+
+The dashboard, stimulus reports and sniffer use the CAN database's valve
+numbers 1 through 5. Channels 0 through 9 are bit positions. For example,
+0x0201 requests valve 1 extend and valve 5 retract. A decoded command
+shows a request. Check the mock output snapshot for the simulated response.
+
 ---
 
 ## 4. 6-DOF Hydrodynamic & Electrical Plant Simulation
@@ -383,6 +396,7 @@ for standalone executables without Unity cases.
 | 42 | `test_spin_dma` | G474 timer shutdown and fault latch under injected DMA errors |
 | 43 | `test_g474_passive` | Unavailable leak and power inputs, failed DShot initialization and idle timers after PWM and DShot requests |
 | 44 | `test_throttle_ramp` | Signed throttle reversals, zero and negative budgets, saturation and integer limits |
+| 45 | `test_command_codec` | Python and compiled C command handling across every 16-bit throttle field and coil mask, including mock DShot readback |
 
 `tests/test_suite_manifest.py` and `tests/test_registry_consistency.py` are the two drift guards wired to CTest; the live CTest registry is the source of truth the guide enumerates above via `ctest --test-dir build-native -N`.
 
