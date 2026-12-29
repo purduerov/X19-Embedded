@@ -60,7 +60,7 @@ from tools.rov_can.protocol import (
     unpack_sil_output_status,
 )
 from tools.rov_can.pacing import ControlStop
-from tools.rov_can.sil import SERVER_START_TIMEOUT_S, server_executable
+from tools.rov_can.sil import SERVER_START_TIMEOUT_S, launch_server, server_executable, stop_server
 
 # --- Deadman control constants -------------------------------------------------
 # These mirror the firmware in shared/include/rov_parameters.h.  They are the
@@ -304,22 +304,11 @@ class SilDashboardClient:
             executable = server_executable()
             if not executable or self.connected or self.host not in ("127.0.0.1", "localhost"):
                 return False
+            self.server_proc = None
             try:
-                child = subprocess.Popen(
-                    [str(executable), "--port", str(self.port)],
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
-                )
-            except OSError:
-                return False
-            self.server_proc = child
-            listening = threading.Event()
-            threading.Thread(target=self._read_c_stdout, args=(child.stdout, listening), daemon=True).start()
-            deadline = time.monotonic() + SERVER_START_TIMEOUT_S
-            while not listening.wait(0.05):
-                if child.poll() is not None or time.monotonic() >= deadline:
-                    break
-            if not listening.is_set() or child.poll() is not None:
-                self.stop_server_process(manual=False)
+                self.server_proc = launch_server(executable, self.port, on_line=self._record_c_output)
+            except (OSError, ValueError) as exc:
+                self._record_c_output(str(exc))
                 return False
             self.engine_stopped = False
             with self.lock:
@@ -328,30 +317,15 @@ class SilDashboardClient:
                     self.emergency_break_requested = self.emergency_break_tripped = False
             return True
 
-    def _read_c_stdout(self, stream, listening: threading.Event):
-        # Only a successful bind and listen in this child produce this line.
-        expected = f"Listening for Dashboard / Pi Companion on 127.0.0.1:{self.port}"
-        with stream:
-            for line in stream:
-                stripped = line.strip()
-                if stripped == expected:
-                    listening.set()
-                if stripped:
-                    with self.lock:
-                        self.c_stdout_log.append(f"[{time.strftime('%H:%M:%S')}] {stripped}")
+    def _record_c_output(self, line: str) -> None:
+        with self.lock:
+            self.c_stdout_log.append(f"[{time.strftime('%H:%M:%S')}] {line}")
 
-    def stop_server_process(self, *, manual: bool = True):
+    def stop_server_process(self):
         with self._lifecycle_lock:
-            if manual:
-                self.engine_stopped = True
+            self.engine_stopped = True
             self.disconnect()
-            if self.server_proc and self.server_proc.poll() is None:
-                self.server_proc.terminate()
-                try:
-                    self.server_proc.wait(timeout=1.5)
-                except subprocess.TimeoutExpired:
-                    self.server_proc.kill()
-                    self.server_proc.wait()
+            stop_server(self.server_proc)
             self.server_proc = None
 
     def connect(self) -> bool:
@@ -368,7 +342,8 @@ class SilDashboardClient:
             try:
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 sock.settimeout(SERVER_START_TIMEOUT_S)
-                sock.connect((self.host, self.port))
+                host = "127.0.0.1" if self.server_proc is not None else self.host
+                sock.connect((host, self.port))
                 sock.setblocking(False)
             except OSError:
                 if sock is not None:

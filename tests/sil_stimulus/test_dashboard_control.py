@@ -530,6 +530,17 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
         self._wait_for(lambda: self.client.sim_time_ms > tick, 1.0, "the original client's next snapshot")
         self.assertTrue(self.client.connected)
 
+    def test_an_offline_stop_survives_a_clear_brake_readback_on_reconnect(self):
+        self.client.disconnect()
+        self.assertFalse(self.client.request_emergency_break())
+        self.assertTrue(self.client.connect())
+        self.assertFalse(self.client.emergency_break_tripped)
+        self.assertTrue(self.client.estop_latched)
+        self.assertIs(self.client.control_state, ControlState.ESTOP)
+        self.assertFalse(self.client.send_pwms([1600] * 8))
+        self.assertFalse(self.client.send_solenoids(1))
+        self.assertEqual(self.spy.count(), 0)
+
     def _wait_for(self, predicate, timeout_s: float, what: str) -> bool:
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:

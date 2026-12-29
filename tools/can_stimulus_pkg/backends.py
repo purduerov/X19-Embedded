@@ -14,11 +14,14 @@ from typing import Callable, Iterator, List, Optional, Tuple
 
 from tools.rov_can.protocol import CAN_ID_SIL_OUTPUT_STATUS, pack_sil_can_frame, require_can_fd_length
 from tools.rov_can.sil import (
-    SERVER_SHUTDOWN_TIMEOUT_S,
     SERVER_START_TIMEOUT_S,
     SERVER_STEM,
+    SilBindError,
+    launch_server,
     recv_frames,
     server_executable,
+    stop_server,
+    validate_port,
 )
 
 from .constants import (
@@ -86,26 +89,12 @@ class SilSocketBackend(_BaseBackend):
     """
     SIL transport: a TCP connection to ``sil_bridge_server``.
 
-    Responsibilities, all of which the tests pin:
+    By default only connect to a local simulator whose own child process
+    confirmed that it bound the port. Even an empty connection would replace
+    an active dashboard. Explicit attachment uses an existing listener only.
 
-    * resolve the server through ``X19_SIL_SERVER`` and then the build trees
-      (``tools.rov_can.sil.server_executable``);
-    * connect to an already-running server if one is listening, and only launch
-      a child when nothing answers *and* auto_start is on *and* the mode is SIL;
-    * refuse an engine it did not start, unless ``attach_existing`` says the
-      caller meant it (:class:`ForeignEngineError`);
-    * refuse a payload over 64 bytes with ``ValueError`` before touching the wire;
-    * buffer partial TCP reads across calls (delegated to
-      ``tools.rov_can.sil.recv_frames``, whose buffer is keyed per socket);
-    * decode to ``(can_id, payload)`` pairs;
-    * track the latest 0x7FE output-status readback in ``latest_outputs()``;
-    * terminate the child in ``close()`` on every path, including exceptions.
-
-    A malformed packet poisons the stream: ``recv_frames`` deliberately leaves the
-    offending bytes in place with no resynchronisation scan, so the framing offset
-    is no longer known.  The failure is reported as a check failure; recovery
-    requires closing and reconnecting, which is exactly what a fresh engine
-    connection does.
+    The shared frame parser handles partial TCP reads and resynchronizes at
+    valid SIL headers. The latest 0x7FE snapshot supplies output readback.
 
     This is the only transport that can supply the 0x7FE readback, so it is the
     only one on which an actuation command can be verified.
@@ -122,7 +111,7 @@ class SilSocketBackend(_BaseBackend):
         attach_existing: bool = False,
     ) -> None:
         self.host = host
-        self.port = int(port)
+        self.port = validate_port(port)
         self.auto_start = bool(auto_start)
         self.mode = mode
         # Deliberate attachment to an engine somebody else started. False by
@@ -152,84 +141,39 @@ class SilSocketBackend(_BaseBackend):
             )
         if self._sock is not None:
             return
-        if self._try_connect(min(1.0, max(0.05, timeout_s))):
-            self._require_ownership()
+        if self.attach_existing:
+            if not self._try_connect(timeout_s):
+                raise ConnectionError(f"no existing SIL engine answered at {self.host}:{self.port}")
             return
-        if not self.auto_start:
-            raise ConnectionError(
-                f"no SIL bridge server is listening on {self.host}:{self.port} and auto-start is "
-                "disabled, so there is nothing to stimulate"
-            )
+        if not self.auto_start or self.host not in ("127.0.0.1", "localhost"):
+            raise self._ownership_error()
         try:
             self._start_server()
-            if not self._try_connect(timeout_s):
-                raise ConnectionError(
-                    f"SIL bridge server on {self.host}:{self.port} did not accept a connection "
-                    f"within {timeout_s:.1f} s"
-                )
-        except Exception:
-            # Never leave a half-started engine behind: main() only calls close()
-            # on a backend that was successfully constructed, so the cleanup has
-            # to happen here too.
+            if not self._try_connect(timeout_s) or self._process.poll() is not None:
+                raise ConnectionError(f"the new SIL engine is unavailable at 127.0.0.1:{self.port}")
+        except BaseException:
             self.close()
             raise
 
-    def _require_ownership(self) -> None:
-        """
-        Refuse a connection to an engine this backend did not start.
-
-        Silently reusing whatever answers is the same defect class as writing a
-        frame that cannot be read back: a run that reports success about an engine
-        it commandeered.  ``--emergency-break`` against somebody else's engine
-        drives all eight thrusters to 1800 us and latches *their* emergency brake
-        for the life of that engine, and the dashboard auto-starts an engine on
-        the default port on every render, so the documented commands reach this
-        path while a dashboard is open.
-
-        Ownership is therefore a precondition, checked before anything is written
-        for the same reason ``_require_output_readback`` is: a refusal that
-        arrives after the actuation is a refusal that is too late.  ``attach_existing``
-        is the explicit opt-in, for a caller that really did start the engine
-        (Task 5's integration tests, through ``SilServerProcess``) or that means
-        to share one on purpose.
-        """
-        if self.attach_existing or self.started_server:
-            return
-        sock, self._sock = self._sock, None
-        if sock is not None:
-            with contextlib.suppress(OSError):
-                sock.close()
-        raise ForeignEngineError(
-            f"refused before sending any frame: something is already listening on "
-            f"{self.host}:{self.port} and this run did not start it, so the checks would drive "
-            "an engine this tool does not own. --emergency-break alone latches that engine's "
-            "brake for the life of it, and the dashboard starts an engine on the default port "
-            "on every render, so this is reachable while someone else is using the vehicle. "
-            "To use your own engine, pass --port with a port nothing is listening on and the "
-            "tool will launch and reap one. To deliberately attach to the engine on "
-            f"{self.host}:{self.port}, pass --attach-existing and select the individual checks "
-            "you want; --auto is refused with it, because there is no harmless whole-vehicle "
-            "run against somebody else's engine."
+    def _ownership_error(self) -> ForeignEngineError:
+        return ForeignEngineError(
+            f"this run cannot own the SIL listener at {self.host}:{self.port}. "
+            "Choose an unused local --port or use --attach-existing for named checks on an existing "
+            "engine. Attaching disconnects its current client. --auto requires a private engine."
         )
 
     def _try_connect(self, timeout_s: float) -> bool:
+        # The native child listens on IPv4 loopback, even if localhost also
+        # resolves to a different service on IPv6.
+        host = self.host if self.attach_existing else "127.0.0.1"
         try:
-            self._sock = socket.create_connection((self.host, self.port), timeout=timeout_s)
+            self._sock = socket.create_connection((host, self.port), timeout=timeout_s)
         except OSError:
             self._sock = None
             return False
         self._sock.settimeout(SOCKET_TIMEOUT_S)
         self._pending.clear()
         self._latest = None
-        return True
-
-    def _port_is_listening(self, timeout_s: float) -> bool:
-        """Probe the port and drop the probe, so exactly one socket survives."""
-        try:
-            probe = socket.create_connection((self.host, self.port), timeout=timeout_s)
-        except OSError:
-            return False
-        probe.close()
         return True
 
     def _start_server(self) -> None:
@@ -241,24 +185,10 @@ class SilSocketBackend(_BaseBackend):
                 f"'cmake --build build-native --target {SERVER_STEM}', or point X19_SIL_SERVER at an "
                 "existing binary."
             )
-        self._process = subprocess.Popen(
-            [str(executable), "--port", str(self.port), "--cycles", "0"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.STDOUT,
-        )
-        deadline = time.monotonic() + SERVER_START_TIMEOUT_S
-        while time.monotonic() < deadline:
-            if self._process.poll() is not None:
-                raise ConnectionError(
-                    f"{SERVER_STEM} exited with code {self._process.returncode} before listening on "
-                    f"{self.host}:{self.port}; the port is probably already in use"
-                )
-            if self._port_is_listening(0.1):
-                return
-        raise ConnectionError(
-            f"{SERVER_STEM} did not listen on {self.host}:{self.port} within "
-            f"{SERVER_START_TIMEOUT_S:.1f} s"
-        )
+        try:
+            self._process = launch_server(executable, self.port)
+        except SilBindError as exc:
+            raise self._ownership_error() from exc
 
     def close(self) -> None:
         """Close the socket and terminate the child engine. Safe to call twice."""
@@ -267,14 +197,7 @@ class SilSocketBackend(_BaseBackend):
             with contextlib.suppress(OSError):
                 sock.close()
         process, self._process = self._process, None
-        if process is not None and process.poll() is None:
-            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                process.terminate()
-                process.wait(timeout=SERVER_SHUTDOWN_TIMEOUT_S)
-            if process.poll() is None:  # pragma: no cover - terminate always wins on CPython
-                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                    process.kill()
-                    process.wait(timeout=SERVER_SHUTDOWN_TIMEOUT_S)
+        stop_server(process)
         self._pending.clear()
 
     # -- framing -----------------------------------------------------------

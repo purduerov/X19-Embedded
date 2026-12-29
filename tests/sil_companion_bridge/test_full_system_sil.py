@@ -18,7 +18,6 @@ import struct
 from unittest.mock import Mock, patch
 import sys
 import time
-import subprocess
 import unittest
 import importlib.util
 
@@ -69,7 +68,7 @@ if BRIDGE_DIR not in sys.path:
     sys.path.insert(0, BRIDGE_DIR)
 from pi_core_sil_bridge import PiCoreSilBridge
 from tools.rov_can.protocol import CAN_ID_SOLENOID_CMD, SIL_OUTPUT_STATUS_STRUCT, pack_sil_can_frame
-from tools.rov_can.sil import server_executable
+from tools.rov_can.sil import launch_server, server_executable, stop_server
 
 
 class TestCompanionWireFormat(unittest.TestCase):
@@ -223,11 +222,7 @@ class TestFullSystemSil(unittest.TestCase):
         self.sil_port = self._free_tcp_port()
         telemetry_port = self._free_tcp_port()
         joystick_port = self._free_tcp_port()
-        self.server_proc = subprocess.Popen(
-            [server_exe, "--port", str(self.sil_port), "--cycles", "0"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.STDOUT,
-        )
+        self.server_proc = launch_server(server_exe, self.sil_port)
 
         self.bridge = PiCoreSilBridge(
             sil_host="127.0.0.1",
@@ -260,13 +255,7 @@ class TestFullSystemSil(unittest.TestCase):
         for resource in (self.topside_telemetry_sub, self.pilot_joystick_pub, self.bridge):
             if resource is not None:
                 resource.close()
-        if self.server_proc is not None and self.server_proc.poll() is None:
-            self.server_proc.terminate()
-            try:
-                self.server_proc.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
-                self.server_proc.kill()
-                self.server_proc.wait(timeout=2.0)
+        stop_server(self.server_proc)
 
     def _pump_until(self, predicate, timeout_sec=4.0, tick=None):
         deadline = time.monotonic() + timeout_sec

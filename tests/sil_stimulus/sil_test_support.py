@@ -28,6 +28,7 @@ from tools.rov_can.protocol import pack_sil_can_frame
 from tools.rov_can.sil import (
     SERVER_SHUTDOWN_TIMEOUT_S,
     SERVER_START_TIMEOUT_S,
+    listener_banner,
     server_executable,
 )
 
@@ -250,13 +251,11 @@ class SilServerProcess:
                     f"SIL server {reason} before listening "
                     f"on port {self.port}. Its own output was:\n{self.server_output()}"
                 )
-            try:
-                probe = socket.create_connection(("127.0.0.1", self.port), timeout=0.1)
-            except OSError:
-                time.sleep(0.02)
-            else:
-                probe.close()
+            # Connecting as a probe would displace another dashboard on a
+            # failed bind. Only this process can write to the fixture log.
+            if any(line.strip() == listener_banner(self.port) for line in self.server_output().splitlines()):
                 return
+            time.sleep(0.01)
 
         self.stop()
         raise RuntimeError(

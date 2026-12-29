@@ -213,21 +213,25 @@ you choose **Restart Engine**.
 
 ### Per-Node and Whole-Vehicle Stimulus Checks
 
-[`tools/can_stimulus.py`](../tools/can_stimulus.py) is the **canonical** stimulus tool. It injects stimulus at the CAN boundary and verifies the result against the board's own `0x7FE` output-status readback, which exists only inside the SIL engine. When nothing is listening on the target port it launches an engine of its own and reaps it on exit.
+[`tools/can_stimulus.py`](../tools/can_stimulus.py) injects CAN frames and
+checks the simulated outputs through `0x7FE`. By default the tool starts
+a private engine on IPv4 loopback and shuts it down afterwards. It waits
+for that process to confirm its own listener. If another process owns
+the port, the tool exits 2 without opening a connection. Choose an unused
+port with `--port`.
 
-**When something *is* already listening, the tool refuses** and exits 2, before a single frame is written:
+**Attaching to an existing simulator disconnects its current client.**
+The bridge serves one connection at a time. Use `--attach-existing` with
+individual checks only when that takeover is intentional. It requires a
+running engine and cannot be combined with `--auto`. A remote `--host`
+requires this explicit option. The emergency check requests thrust and
+latches the simulated brake until the engine restarts.
 
-```
-[FAIL] refused: refused before sending any frame: something is already listening on
-127.0.0.1:8765 and this run did not start it, so the checks would drive an engine
-this tool does not own. ...
-```
-
-The emergency check requests thrust and latches the simulated brake until
-the engine restarts. Keep the test isolated from an operator's dashboard.
-
-- **Use your own engine.** Pass an unused port with `--port`. The tool starts a separate engine and shuts it down after the run.
-- **Deliberately attach.** Pass `--attach-existing` and name the individual checks you want. `--auto` is refused alongside it, because there is no harmless whole-vehicle run against somebody else's engine.
+To select an exact executable, set `X19_SIL_SERVER` to its path. Otherwise
+the launcher checks `build-native`, the `sil-debug`, `sil-release` and
+`sil-sanitize` preset directories under `build`, then older build trees.
+The native executable accepts `--help` offline. A TCP port must be in
+1–65535. Use a positive `--fast-forward` count to run without TCP.
 
 ```powershell
 # Build the native engine the checks drive

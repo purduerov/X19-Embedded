@@ -6,11 +6,13 @@ These tests pin the Python view of the SIL wire format that the native
 ``tools/rov_can/protocol.py``; nothing here redefines it.
 """
 
+import io
 import os
 import socket
 import struct
+import subprocess
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import time
 import unittest
 from pathlib import Path
@@ -273,6 +275,54 @@ class TestSilServerProcess(unittest.TestCase):
                 "tools.rov_can.sil.REPO_ROOT", Path(directory)
             ):
                 self.assertEqual(server_executable(), binary)
+
+    def test_server_discovery_includes_the_cmake_host_presets(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ, {"X19_SIL_SERVER": ""}
+        ), patch("tools.rov_can.sil.REPO_ROOT", Path(directory)):
+            for preset in ("sil-debug", "sil-release", "sil-sanitize"):
+                with self.subTest(preset=preset):
+                    binary = Path(directory) / "build" / preset / "tests" / SERVER_STEM
+                    binary.parent.mkdir(parents=True)
+                    binary.touch()
+                    self.assertEqual(server_executable(), binary)
+                    binary.unlink()
+
+    def test_wrong_port_banner_cannot_confirm_server_start(self):
+        from tools.rov_can.sil import launch_server
+
+        child = Mock(stdout=io.StringIO("Listening for Dashboard / Pi Companion on 127.0.0.1:8764\n"))
+        child.poll.return_value = None
+        with patch("subprocess.Popen", return_value=child):
+            with self.assertRaisesRegex(ConnectionError, "8765"):
+                launch_server(Path("fake"), 8765)
+        child.terminate.assert_called_once()
+        child.wait.assert_called_once()
+
+    def test_a_closed_child_cannot_claim_a_live_port_with_an_old_banner(self):
+        from tools.rov_can.sil import launch_server
+
+        child = Mock(stdout=io.StringIO("Listening for Dashboard / Pi Companion on 127.0.0.1:8765\n"))
+        child.poll.return_value = 1
+        with patch("subprocess.Popen", return_value=child):
+            with self.assertRaisesRegex(ConnectionError, "8765"):
+                launch_server(Path("fake"), 8765)
+
+    def test_native_options_cannot_wrap_or_silently_skip_numeric_validation(self):
+        executable = require_server_executable()
+        for option, value in (("--port", "65537"), ("--port", "0"), ("--port", "80x"),
+                              ("--cycles", "-1"), ("--cycles", "999999999999999999999"),
+                              ("--fast-forward", "0"), ("--fast-forward", "typo"),
+                              ("--unexpected", "1")):
+            with self.subTest(option=option, value=value):
+                # Even the old parser stays in headless mode during this check.
+                result = subprocess.run(
+                    [executable, option, value, "--fast-forward", "1"],
+                    capture_output=True, text=True, timeout=3,
+                )
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(option, result.stderr)
+                self.assertNotIn("Listening", result.stdout)
 
     def test_server_starts_streams_and_stops(self):
         executable = require_server_executable()

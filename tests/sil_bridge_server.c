@@ -32,6 +32,8 @@
 #include "mocks/mock_sensors.h"
 #include "rov_can_protocol.h"
 #include "rov_parameters.h"
+#include <errno.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +58,6 @@ typedef SOCKET socket_t;
 #define CLOSE_SOCKET(s)      closesocket(s)
 #else
 #include <arpa/inet.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -88,13 +89,13 @@ typedef struct {
 } sil_can_packet_t;
 #pragma pack(pop)
 
-static void set_nonblocking(socket_t sock) {
+static bool set_nonblocking(socket_t sock) {
 #ifdef _WIN32
     u_long mode = 1;
-    ioctlsocket(sock, FIONBIO, &mode);
+    return ioctlsocket(sock, FIONBIO, &mode) == 0;
 #else
     int flags = fcntl(sock, F_GETFL, 0);
-    fcntl(sock, F_SETFL, flags | O_NONBLOCK);
+    return flags >= 0 && fcntl(sock, F_SETFL, flags | O_NONBLOCK) == 0;
 #endif
 }
 
@@ -205,6 +206,20 @@ static void step_vehicle(void) {
     }
 }
 
+static bool parse_number(const char *arg, int min_value, int max_value, int *result) {
+    if (arg == NULL || *arg < '0' || *arg > '9') {
+        return false;
+    }
+    char *end;
+    errno = 0;
+    long value = strtol(arg, &end, 10);
+    if (errno != 0 || *end != '\0' || value < min_value || value > max_value) {
+        return false;
+    }
+    *result = (int)value;
+    return true;
+}
+
 int main(int argc, char **argv) {
     int port = SIL_BRIDGE_DEFAULT_PORT;
     bool quiet = false;
@@ -218,18 +233,35 @@ int main(int argc, char **argv) {
     static sil_scheduler_mode_t s_mode = SIL_MODE_REALTIME;
 
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
-            port = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--cycles") == 0 && i + 1 < argc) {
-            max_cycles = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--fast-forward") == 0 && i + 1 < argc) {
-            fast_forward = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--logical") == 0) {
+        const char *option = argv[i];
+        if (strcmp(option, "--port") == 0) {
+            if (!parse_number(argv[++i], 1, 65535, &port)) {
+                fprintf(stderr, "SIL Bridge: --port needs a number from 1 through 65535\n");
+                return 2;
+            }
+        } else if (strcmp(option, "--cycles") == 0) {
+            if (!parse_number(argv[++i], 0, INT_MAX, &max_cycles)) {
+                fprintf(stderr, "SIL Bridge: --cycles needs a nonnegative cycle count\n");
+                return 2;
+            }
+        } else if (strcmp(option, "--fast-forward") == 0) {
+            if (!parse_number(argv[++i], 1, INT_MAX, &fast_forward)) {
+                fprintf(stderr, "SIL Bridge: --fast-forward needs a positive cycle count\n");
+                return 2;
+            }
+        } else if (strcmp(option, "--logical") == 0) {
             s_mode = SIL_MODE_LOGICAL;
-        } else if (strcmp(argv[i], "--realtime") == 0) {
+        } else if (strcmp(option, "--realtime") == 0) {
             s_mode = SIL_MODE_REALTIME;
-        } else if (strcmp(argv[i], "--quiet") == 0) {
+        } else if (strcmp(option, "--quiet") == 0) {
             quiet = true;
+        } else if (strcmp(option, "--help") == 0 || strcmp(option, "-h") == 0) {
+            puts("Usage: sil_bridge_server [--port N] [--cycles N] [--quiet] [--realtime|--logical]\n"
+                 "       sil_bridge_server --fast-forward N  (headless, no TCP)");
+            return 0;
+        } else {
+            fprintf(stderr, "SIL Bridge: unknown option '%s'. Try --help.\n", option);
+            return 2;
         }
     }
 
@@ -298,12 +330,22 @@ int main(int argc, char **argv) {
     }
 
     int opt = 1;
-    setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+#ifdef _WIN32
+    /* Winsock SO_REUSEADDR can bind a second listener over the first. */
+    const int bind_option = SO_EXCLUSIVEADDRUSE;
+#else
+    const int bind_option = SO_REUSEADDR;
+#endif
+    if (setsockopt(server_fd, SOL_SOCKET, bind_option, (const char *)&opt, sizeof(opt)) < 0) {
+        fprintf(stderr, "SIL Bridge: Failed to configure the listener socket.\n");
+        CLOSE_SOCKET(server_fd);
+        return 1;
+    }
 
     struct sockaddr_in address;
     memset(&address, 0, sizeof(address));
     address.sin_family = AF_INET;
-    address.sin_addr.s_addr = inet_addr("127.0.0.1");
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons((uint16_t)port);
 
     if (bind(server_fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
@@ -318,7 +360,11 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    set_nonblocking(server_fd);
+    if (!set_nonblocking(server_fd)) {
+        fprintf(stderr, "SIL Bridge: Failed to make the listener nonblocking.\n");
+        CLOSE_SOCKET(server_fd);
+        return 1;
+    }
 
     printf("===============================================================\n");
     printf(" X19 Software-in-the-Loop (SIL) Multi-Node Bus Server Active\n");
@@ -349,17 +395,20 @@ int main(int argc, char **argv) {
         socklen_t addrlen = sizeof(client_addr);
 #endif
         socket_t new_client = accept(server_fd, (struct sockaddr *)&client_addr, &addrlen);
-        if (!IS_INVALID_SOCKET(new_client)) {
+        if (!IS_INVALID_SOCKET(new_client) && !set_nonblocking(new_client)) {
+            /* A blocking read would stall the simulation and its watchdog. */
+            CLOSE_SOCKET(new_client);
+        } else if (!IS_INVALID_SOCKET(new_client)) {
             if (!IS_INVALID_SOCKET(client_fd)) {
                 CLOSE_SOCKET(client_fd);
             }
             client_fd = new_client;
-            set_nonblocking(client_fd);
             rx_stream_len = 0;
             s_env_initial_sent = false;
             s_pwr_initial_sent = false;
-            printf("SIL Bridge: Client connected from %s:%d\n", inet_ntoa(client_addr.sin_addr),
-                   ntohs(client_addr.sin_port));
+            char peer[INET_ADDRSTRLEN];
+            const char *ip = inet_ntop(AF_INET, &client_addr.sin_addr, peer, sizeof(peer));
+            printf("SIL Bridge: Client connected from %s:%d\n", ip ? ip : "unknown", ntohs(client_addr.sin_port));
             fflush(stdout);
         }
 

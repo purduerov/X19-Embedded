@@ -7,6 +7,8 @@ from __future__ import annotations
 import argparse
 from typing import Callable, List, Optional, Tuple
 
+from tools.rov_can.sil import validate_port
+
 from .constants import (
     DEFAULT_SIL_HOST,
     DEFAULT_SIL_PORT,
@@ -27,6 +29,13 @@ ACTION_FLAGS = (
     "--raw-send",
     "--sniff",
 )
+
+
+def _tcp_port(value: str) -> int:
+    try:
+        return validate_port(int(value))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("SIL port must be from 1 through 65535") from exc
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -50,8 +59,8 @@ def build_parser() -> argparse.ArgumentParser:
             "whatever you hand it. Both need optional hardware packages (python-can, pyserial)."
         ),
     )
-    parser.add_argument("--host", default=DEFAULT_SIL_HOST, help="SIL engine host")
-    parser.add_argument("--port", type=int, default=DEFAULT_SIL_PORT, help="SIL engine TCP port")
+    parser.add_argument("--host", default=DEFAULT_SIL_HOST, help="SIL host. Remote hosts require --attach-existing.")
+    parser.add_argument("--port", type=_tcp_port, default=DEFAULT_SIL_PORT, help="SIL engine TCP port")
     parser.add_argument("--interface", default="can0", help="python-can interface for --mode can")
     parser.add_argument("--uart-port", default="/dev/ttyUSB0", help="serial port for --mode uart")
     parser.add_argument("--baudrate", type=int, default=115200, help="baud rate for --mode uart")
@@ -59,11 +68,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--attach-existing",
         action="store_true",
         help=(
-            "deliberately drive the engine that is already listening on the port instead of "
-            "refusing to touch an engine this run did not start. The default is to refuse, "
-            "because every check here actuates and the emergency break latches the brake of "
-            "whatever engine it reaches, for the life of that engine. Cannot be combined with "
-            "--auto."
+            "use an existing simulator for selected checks. This disconnects its current client "
+            "and can latch its emergency brake. Fails if no engine answers. Incompatible with --auto."
         ),
     )
 

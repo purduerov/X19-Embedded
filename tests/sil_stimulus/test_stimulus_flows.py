@@ -1390,13 +1390,20 @@ class _RecordingEngine:
         if self._thread is not None:
             return
         self.listener.listen(1)
+        self.listener.settimeout(self.RECV_POLL_S)
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
 
     def _serve(self):
-        try:
-            conn, _ = self.listener.accept()
-        except OSError:  # pragma: no cover - only if the test tears down first
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.listener.accept()
+                break
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+        else:
             return
         with conn:
             buf = bytearray()
@@ -1513,6 +1520,50 @@ class TestEngineOwnership(unittest.TestCase):
         self.assertIn(str(self.engine.port), message, "the refusal must name the port it found")
         self.assertIn("--attach-existing", message, "the refusal must name the opt-in")
         self.assertFalse(backend.connected)
+
+    def test_refusal_does_not_even_open_a_connection(self):
+        # A probe alone tells the single-client bridge to evict the dashboard.
+        with mock.patch("socket.create_connection", wraps=socket.create_connection) as dial:
+            code, printed = self._cli()
+        self.assertEqual(code, 2, printed)
+        dial.assert_not_called()
+
+    def test_a_failed_child_bind_cannot_claim_somebody_elses_listener(self):
+        require_server_executable()
+        backend = SilSocketBackend("127.0.0.1", self.engine.port)
+        self.addCleanup(backend.close)
+        with mock.patch("socket.create_connection", wraps=socket.create_connection) as dial:
+            with self.assertRaises(ForeignEngineError):
+                backend.connect()
+        dial.assert_not_called()
+        self.assertFalse(backend.connected)
+        self.assertFalse(backend.started_server)
+
+    def test_remote_auto_start_does_not_launch_or_dial(self):
+        backend = SilSocketBackend("example.invalid", self.engine.port)
+        with (
+            mock.patch("socket.create_connection", side_effect=OSError) as dial,
+            mock.patch("subprocess.Popen") as launch,
+        ):
+            with self.assertRaisesRegex(ForeignEngineError, "--attach-existing"):
+                backend.connect()
+        dial.assert_not_called()
+        launch.assert_not_called()
+
+    def test_attach_to_a_missing_engine_does_not_invent_one(self):
+        backend = SilSocketBackend("127.0.0.1", free_tcp_port(), attach_existing=True)
+        with mock.patch("subprocess.Popen") as launch:
+            with self.assertRaises(ConnectionError):
+                backend.connect()
+        launch.assert_not_called()
+
+    def test_invalid_ports_are_rejected_before_launch_or_connection(self):
+        with mock.patch("socket.create_connection") as dial, mock.patch("subprocess.Popen") as launch:
+            for port in (-1, 0, 65536, 65537):
+                with self.subTest(port=port), self.assertRaisesRegex(ValueError, "port"):
+                    SilSocketBackend("127.0.0.1", port).connect()
+        dial.assert_not_called()
+        launch.assert_not_called()
 
     def test_the_refusal_arrives_before_any_frame_is_written(self):
         """

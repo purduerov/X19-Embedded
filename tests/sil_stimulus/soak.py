@@ -16,6 +16,7 @@ import unittest
 
 from tests.sil_stimulus.sil_test_support import SilServerProcess, require_server_executable
 from tools.rov_can import protocol as can
+from tools.rov_can.sil import listener_banner
 from tools.rov_params import (
     ROV_HEARTBEAT_TIMEOUT_MS, ROV_NUM_SOLENOID_CHANNELS, ROV_NUM_THRUSTERS,
     ROV_PWM_MAX_US, ROV_PWM_MIN_US, ROV_PWM_STOP_US,
@@ -194,7 +195,7 @@ def run(seconds: float, *, seed: int = 341) -> dict:
     report_at = start + 300
     try:
         with server:
-            if f"Listening for Dashboard / Pi Companion on 127.0.0.1:{server.port}" not in server.server_output():
+            if listener_banner(server.port) not in server.server_output():
                 raise SoakFailure("Cannot confirm ownership of the loopback listener")
             with connection(server, monitor) as (send, read):
                 if monitor.last.tick >= ARMING_MS:
