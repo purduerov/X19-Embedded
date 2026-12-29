@@ -93,8 +93,8 @@ class TestCompanionWireFormat(unittest.TestCase):
 class TestTelemetryBridge(unittest.TestCase):
     def setUp(self):
         # Use Core's real SensorData schema without opening any ZMQ sockets.
-        with patch("pi_core_sil_bridge.Publisher", side_effect=lambda **kwargs: Mock()), \
-             patch("pi_core_sil_bridge.Subscriber"):
+        with patch("pi_core_sil_bridge._load_core",
+                   return_value=(Mock(side_effect=lambda **kwargs: Mock()), Mock(), core_telemetry_pb2)):
             self.bridge = PiCoreSilBridge()
         self.addCleanup(self.bridge.close)
 
@@ -108,6 +108,8 @@ class TestTelemetryBridge(unittest.TestCase):
     def test_stop_requests_block_commands_without_claiming_a_board_response(self):
         bridge = self.bridge
         bridge.sock = Mock()
+        bridge._process_can_frame(0x7FE, SIL_OUTPUT_STATUS_STRUCT.pack(*([1500] * 8), False, 0, 4100))
+        self.assertFalse(bridge._motion_inhibited())
         for can_id, data in ((0x001, b"\xaa\x56\x01"), (0x005, b"\xef")):
             bridge._process_can_frame(can_id, data)
             self.assertFalse(bridge.emergency_break_received)
@@ -135,6 +137,8 @@ class TestTelemetryBridge(unittest.TestCase):
     def test_invalid_valve_masks_do_not_become_valid_commands(self):
         bridge = self.bridge
         bridge.sock = Mock()
+        bridge._process_can_frame(0x7FE, SIL_OUTPUT_STATUS_STRUCT.pack(*([1500] * 8), False, 0, 4100))
+        self.assertFalse(bridge._motion_inhibited())
         for mask in (True, -1023, 0x401, 3):
             bridge.send_solenoid_cmd(mask)
         self.assertEqual(bridge.latest_solenoid_mask, 0)
@@ -330,6 +334,23 @@ class TestFullSystemSil(unittest.TestCase):
             lambda: self.bridge.latest_node_solenoid_mask == 0x0011
         )
         self.assertTrue(solenoids_reached_node, "Solenoid command must reach the mocked board outputs")
+
+        # Keep sending neutral pilot messages over ZMQ. Repeating neutral
+        # on CAN instead would prevent Node 2 from expiring the valve mask.
+        neutral = surface_telemetry_pb2.JoystickCommand(timestamp_us=int(time.time() * 1e6))
+        self.assertTrue(self._pump_until(
+            lambda: self.bridge.latest_node_solenoid_mask == 0 and self.bridge.latest_node_pwms == [1500] * 8,
+            tick=lambda: self.pilot_joystick_pub.publish(neutral),
+        ), "Neutral pilot stream sustained a CAN heartbeat")
+        self.assertFalse(self.bridge.node_emergency_brake_active)
+
+        # Resume motion before testing the independent emergency latch.
+        self.assertTrue(self._pump_until(
+            lambda: self.bridge.latest_node_pwms[0] != 1500,
+            tick=lambda: self.pilot_joystick_pub.publish(cmd),
+        ))
+        self.assertTrue(self.bridge.send_solenoid_cmd(0x0011))
+        self.assertTrue(self._pump_until(lambda: self.bridge.latest_node_solenoid_mask == 0x0011))
 
         print("\n--- [SIL TEST 4] Verifying emergency brake and locked pneumatic outputs ---")
         self.bridge.send_emergency_break()

@@ -1,0 +1,225 @@
+"""Exercise companion control and reconnects without a sibling checkout or ZMQ."""
+
+import socket
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from tests.sil_companion_bridge import pi_core_sil_bridge as companion
+from tests.sil_stimulus.sil_test_support import SilServerProcess, require_server_executable
+from tools.rov_can import protocol as can
+from tools.rov_params import HEARTBEAT_TIMEOUT_S
+
+
+def status(tick=4100, brake=False):
+    return can.SIL_OUTPUT_STATUS_STRUCT.pack(*([1500] * 8), brake, 0, tick)
+
+
+def pilot(forward=1.0):
+    return SimpleNamespace(forward=forward, strafe=0.0, vertical=0.0, yaw=0.0, pitch=0.0, roll=0.0)
+
+
+class TestCompanionLink(unittest.TestCase):
+    def setUp(self):
+        messages = SimpleNamespace(JoystickCommand=object, SensorData=SimpleNamespace, Vector3D=SimpleNamespace)
+        adapters = (Mock(), Mock(), messages)
+        with patch.object(companion, "_load_core", return_value=adapters):
+            self.link = companion.PiCoreSilBridge()
+        self.addCleanup(self.link.close)
+        self.link.sock = Mock()
+
+    def feedback(self, tick=4100, brake=False):
+        self.link._process_can_frame(can.CAN_ID_SIL_OUTPUT_STATUS, status(tick, brake))
+
+    def pair(self):
+        sock, peer = socket.socketpair()
+        self.addCleanup(peer.close)
+        self.addCleanup(sock.close)
+        self.link.sock = sock
+        sock.setblocking(False)
+        peer.setblocking(False)
+        return peer
+
+    def test_no_command_until_current_socket_reports_outputs(self):
+        self.link._on_joystick_received(pilot())
+        self.link.send_solenoid_cmd(1)
+        self.link.sock.sendall.assert_not_called()
+        self.feedback()
+        self.link._on_joystick_received(pilot())
+        self.link.send_solenoid_cmd(1)
+        self.assertEqual([can.unpack_sil_can_frame(call.args[0])[0]
+                          for call in self.link.sock.sendall.call_args_list],
+                         [can.CAN_ID_THRUSTER_CMD, can.CAN_ID_SOLENOID_CMD])
+
+    def test_pending_stop_is_processed_before_joystick(self):
+        peer = self.pair()
+        self.feedback()
+        self.link.joystick_sub.spin_once.side_effect = lambda **_: self.link._on_joystick_received(pilot())
+        peer.sendall(can.pack_sil_can_frame(can.CAN_ID_EMERGENCY_BREAK, can.EMERGENCY_FRAME))
+        self.link.step(0)
+        self.assertEqual(self.link.joystick_count, 1)
+        self.assertTrue(self.link.emergency_break_received)
+        self.assertFalse(self.link.node_emergency_brake_active)
+        with self.assertRaises(BlockingIOError):
+            peer.recv(1)
+
+    def test_fragmented_stop_precedes_a_pilot_sample(self):
+        peer = self.pair()
+        self.feedback()
+        self.link.joystick_sub.spin_once.side_effect = lambda **_: self.link._on_joystick_received(pilot())
+        frame = can.pack_sil_can_frame(can.CAN_ID_EFUSE_FAULT_ALERT, can.EFUSE_SIGNATURE)
+        peer.sendall(frame[:11])
+        self.link.step(0)
+        self.assertFalse(self.link.emergency_break_received)
+        peer.sendall(frame[11:])
+        self.link.step(0)
+        self.assertTrue(self.link.emergency_break_received)
+        with self.assertRaises(BlockingIOError):
+            peer.recv(1)
+
+    def test_idle_pilot_stream_allows_real_firmware_to_clear_solenoids(self):
+        with SilServerProcess(require_server_executable()) as server:
+            self.link.sil_port = server.port
+            self.assertTrue(self.link.connect_sil_server())
+
+            def pump(condition, forward=None, timeout=3):
+                end = time.monotonic() + timeout
+                while time.monotonic() < end:
+                    self.link.step()
+                    if forward is not None:
+                        self.link._on_joystick_received(pilot(forward))
+                    if condition():
+                        return
+                self.fail(f"Missing output at simulated {self.link.sim_time_ms} ms")
+
+            pump(lambda: self.link.sim_time_ms >= 3000, timeout=10)
+            pump(lambda: self.link.latest_node_pwms[0] > 1500, forward=1)
+            self.assertTrue(self.link.send_solenoid_cmd(1))
+            pump(lambda: self.link.latest_node_solenoid_mask == 1, forward=1)
+            pump(lambda: self.link.latest_node_solenoid_mask == 0 and
+                 self.link.latest_node_pwms == [1500] * 8, forward=0)
+            self.assertFalse(self.link.node_emergency_brake_active)
+            self.link.close()
+
+    def test_stop_while_offline_survives_clear_readback_on_reconnect(self):
+        self.link.sock = None
+        self.assertFalse(self.link.send_emergency_break())
+        self.link.sock = Mock()
+        self.feedback()
+        self.link._on_joystick_received(pilot())
+        self.link.send_solenoid_cmd(1)
+        self.link.sock.sendall.assert_not_called()
+        self.assertFalse(self.link.emergency_break_sent)
+        self.assertFalse(self.link.node_emergency_brake_active)
+        self.assertTrue(self.link.send_emergency_break())
+        self.assertTrue(self.link.emergency_break_sent)
+        self.assertFalse(self.link.node_emergency_brake_active)
+        self.assertEqual(can.unpack_sil_can_frame(self.link.sock.sendall.call_args.args[0]),
+                         (can.CAN_ID_EMERGENCY_BREAK, can.EMERGENCY_FRAME.ljust(8, b"\0")))
+
+    def test_brake_readback_cannot_be_undone_by_a_delayed_clear(self):
+        self.feedback(brake=True)
+        self.feedback(tick=4110)
+        self.link._on_joystick_received(pilot())
+        self.link.send_solenoid_cmd(1)
+        self.link.sock.sendall.assert_not_called()
+        self.assertFalse(self.link.node_emergency_brake_active)
+
+    def test_lost_or_frozen_status_inhibits_commands_but_allows_stop(self):
+        with patch.object(companion.time, "monotonic", return_value=1.0) as clock:
+            self.feedback()
+            clock.return_value += HEARTBEAT_TIMEOUT_S + 0.01
+            self.link._on_joystick_received(pilot())
+            self.feedback()  # Same tick must not renew a frozen stream.
+            self.link.send_solenoid_cmd(1)
+            self.link.sock.sendall.assert_not_called()
+            self.feedback(tick=4110)
+            self.assertTrue(self.link.send_solenoid_cmd(1))
+            clock.return_value += HEARTBEAT_TIMEOUT_S + 0.01
+            self.assertTrue(self.link.send_emergency_break())
+
+    def test_truncated_status_invalidates_the_previous_sample(self):
+        self.feedback()
+        self.link._process_can_frame(can.CAN_ID_SIL_OUTPUT_STATUS, status(4110)[:-1])
+        self.link._on_joystick_received(pilot())
+        self.link.sock.sendall.assert_not_called()
+
+    def test_continuous_neutral_samples_release_once_per_held_command(self):
+        self.feedback()
+        for forward in (1, 0, 0, 0, 0.5, 0, 0):
+            self.link._on_joystick_received(pilot(forward))
+        data = [can.unpack_sil_can_frame(call.args[0])[1] for call in self.link.sock.sendall.call_args_list]
+        self.assertEqual([can.ThrusterCommand.unpack(payload).throttle[0] for payload in data], [800, 0, 400, 0])
+
+    def test_failed_stop_retires_the_socket_and_inhibits_later_motion(self):
+        self.feedback()
+        previous = self.link.sock
+        previous.sendall.side_effect = BrokenPipeError("test fault")
+        self.assertFalse(self.link.send_emergency_break())
+        previous.close.assert_called_once()
+        self.assertIsNone(self.link.sock)
+        self.assertFalse(self.link.emergency_break_sent)
+        self.link.sock = Mock()
+        self.feedback(4120)
+        self.link._on_joystick_received(pilot())
+        self.link.sock.sendall.assert_not_called()
+
+    def test_partial_write_never_leaves_a_reusable_stream_or_active_target(self):
+        for op in ("thrust", "solenoid"):
+            with self.subTest(op=op):
+                previous = self.link.sock = Mock()
+                self.feedback()
+                previous.sendall.side_effect = BlockingIOError("test backpressure")
+                if op == "thrust":
+                    self.link._on_joystick_received(pilot())
+                else:
+                    self.link.send_solenoid_cmd(1)
+                previous.close.assert_called_once()
+                self.assertIsNone(self.link.sock)
+                self.assertEqual(self.link.latest_pwms, [1500] * 8)
+                self.assertEqual(self.link.latest_solenoid_mask, 0)
+
+    def test_reconnect_closes_previous_session_and_waits_for_its_own_snapshot(self):
+        previous = self.link.sock
+        self.feedback()
+        self.link._rx_buf.extend(b"half a packet")
+        with patch.object(companion.socket, "socket") as factory:
+            self.assertTrue(self.link.connect_sil_server(0.5))
+        previous.close.assert_called_once()
+        current = factory.return_value
+        self.assertIs(self.link.sock, current)
+        self.assertFalse(self.link._rx_buf)
+        self.link._on_joystick_received(pilot())
+        current.sendall.assert_not_called()
+        self.feedback()
+        self.link._on_joystick_received(pilot())
+        current.sendall.assert_called_once()
+
+    def test_failed_connection_is_bounded_and_closed(self):
+        self.link.sock = None
+        failed = Mock()
+        with patch.object(companion.socket, "socket", return_value=failed), \
+                patch.object(companion.time, "monotonic", return_value=30.0) as clock:
+            def connect(_endpoint):
+                clock.return_value += 0.5
+                raise TimeoutError("test timeout")
+            failed.connect.side_effect = connect
+            self.assertFalse(self.link.connect_sil_server(0.5))
+        failed.settimeout.assert_called_once_with(0.5)
+        failed.close.assert_called_once()
+        self.assertIsNone(self.link.sock)
+
+    def test_eof_and_reset_clear_partial_input_and_stop_forwarding(self):
+        for eof in (True, False):
+            with self.subTest(eof=eof), patch.object(companion.select, "select") as select:
+                previous = self.link.sock = Mock()
+                select.return_value = ([previous], [], [])
+                self.feedback()
+                self.link._on_joystick_received(pilot())
+                previous.recv.side_effect = [b"abc", b"" if eof else ConnectionResetError("test reset")]
+                self.link.step(0)
+                previous.close.assert_called_once()
+                self.assertIsNone(self.link.sock)
+                self.assertFalse(self.link._rx_buf)
+                self.assertEqual(self.link.latest_pwms, [1500] * 8)
