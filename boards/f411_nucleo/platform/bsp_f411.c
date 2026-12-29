@@ -17,6 +17,15 @@ void bsp_init(void) {
     bsp_watchdog_init(2000U);
 }
 
+/* Synthetic F4 bench readings. These do not measure a power slab. */
+uint32_t bsp_get_logic_voltage_mv(void) {
+    return 5200U;
+}
+
+bool bsp_lm74700_status_ok(void) {
+    return true;
+}
+
 void bsp_watchdog_init(uint32_t timeout_ms) {
 #if defined(__HAL_DBGMCU_FREEZE_IWDG)
     __HAL_DBGMCU_FREEZE_IWDG();

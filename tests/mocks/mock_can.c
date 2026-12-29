@@ -252,6 +252,12 @@ bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
     return true;
 }
 
+/* The mock models bus-off but has no hardware error counters. */
+bool can_get_diagnostics(can_diagnostics_t *diag) {
+    (void)diag;
+    return false;
+}
+
 bool can_is_bus_off(void) {
     uint8_t cur_idx = node_to_index(g_current_node);
     return g_nodes[cur_idx].is_bus_off;

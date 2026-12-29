@@ -5,6 +5,7 @@
  */
 
 #include "bsp.h"
+#include "can_interface.h"
 #include "mocks/mock_bsp.h"
 #include "rov_parameters.h"
 #include <assert.h>
@@ -81,6 +82,8 @@ void test_bsp_pwm_channel_mapping(void) {
 }
 
 int main(void) {
+    can_diagnostics_t controller;
+    assert(!can_get_diagnostics(&controller));
     test_pending_systick();
     test_bsp_pwm_clamping();
     test_bsp_pwm_channel_mapping();

@@ -341,7 +341,10 @@ endforeach()
 # Preserve fault-injection coverage for the legacy PWM path. No firmware
 # target selects it. Test the ordinary build separately with the same HAL.
 target_compile_definitions(test_g474_outputs PRIVATE X19_G474_BENCH_PWM=1)
-target_sources(test_g474_passive PRIVATE ${PROJECT_SOURCE_DIR}/sandbox/sandbox.c)
+target_sources(test_g474_passive PRIVATE
+    ${PROJECT_SOURCE_DIR}/sandbox/sandbox.c
+    ${PROJECT_SOURCE_DIR}/boards/bench/platform/unsupported.c
+)
 target_compile_definitions(test_g474_passive PRIVATE STM32G474xx)
 
 # Target-readiness acceptance checks compile the real board BSPs and startup

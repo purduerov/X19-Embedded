@@ -56,8 +56,33 @@ class DeveloperEntryPointTests(unittest.TestCase):
 
 
 class FirmwareSelectionTests(unittest.TestCase):
+    def test_discovery_and_config_sync_skip_support_directories(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(config, "REPO_ROOT", Path(tmp)), patch.object(
+            config, "CONFIG_PATH", Path(tmp) / "rov.toml"
+        ):
+            root = Path(tmp) / "boards"
+            (root / "bench/platform").mkdir(parents=True)
+            (root / "bench/platform.cmake").touch()
+            (root / "backup").mkdir()
+            (root / "backup/.hidden.ioc").touch()
+            (root / "project").mkdir()
+            (root / "project/project.ioc").write_text(
+                "Mcu.CPN=STM32G474RET6\nMcu.Name=STM32G474R(B-C-E)Tx\nMcu.Family=STM32G4\n", encoding="utf-8"
+            )
+            config.CONFIG_PATH.write_text("[nodes.control_board]\nsupported_boards=[]\n", encoding="utf-8")
+            cfg = config.load_config()
+            self.assertEqual(set(cfg["boards"]), {"project"})
+            self.assertEqual(cfg["boards"]["project"]["mcu"], "STM32G474RET6")
+            self.assertEqual(cfg["nodes"]["control_board"]["supported_boards"], ["project"])
+            config.sync_rov_toml()
+            first = config.CONFIG_PATH.read_bytes()
+            self.assertEqual(set(config.tomllib.loads(first.decode())["boards"]), {"project"})
+            config.sync_rov_toml()
+            self.assertEqual(config.CONFIG_PATH.read_bytes(), first)
+
     def test_discovered_alias_and_folder_use_same_real_target(self):
         cfg = config.load_config()
+        self.assertNotIn("bench", cfg["boards"])
         node = cfg["nodes"]["control_board"]
         for key in ("zz", "zz_can"):
             self.assertEqual(node[f"target_{key}"], "zz_can_node2_control_board.elf")

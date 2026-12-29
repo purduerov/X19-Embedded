@@ -20,6 +20,20 @@ bool g474_pwm_ready(void) {
     return g_pwm_ready;
 }
 
+/* No verified leak probes or power slab telemetry on the development board. */
+bool bsp_leak_probe_read(uint8_t probe_idx) {
+    (void)probe_idx;
+    return true;
+}
+
+uint32_t bsp_get_logic_voltage_mv(void) {
+    return 0U;
+}
+
+bool bsp_lm74700_status_ok(void) {
+    return false;
+}
+
 void bsp_init(void) {
     /* Board initialization is also used by the CAN and sensor diagnostics. */
     __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim1);

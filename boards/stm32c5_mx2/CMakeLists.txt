@@ -15,7 +15,7 @@ include(cmake/files.cmake)
 include(cmake/flags.cmake)
 include(cmake/components.cmake)
 
-# The vehicle must link its own board support. Never include rov_bsp_stub.c.
+# The vehicle links only its own board support.
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/platform/platform_bsp.c
   ${CMAKE_CURRENT_SOURCE_DIR}/platform/platform_can.c

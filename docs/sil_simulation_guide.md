@@ -331,7 +331,7 @@ CTest registers the following host suites. Section 7.8 covers the additional sta
 | 40 | `test_imu_hardware_gate` | Firmware without SPI acquisition rejects initialization and reads without linking the SIL provider |
 | 41 | `test_spin_bench` | G474 operator guard, tick rollover and timed BDShot reply validation |
 | 42 | `test_spin_dma` | G474 timer shutdown and fault latch under injected DMA errors |
-| 43 | `test_g474_passive` | Default G474 startup and attempted PWM writes leave both timer outputs disabled |
+| 43 | `test_g474_passive` | Unavailable leak and power inputs, failed DShot initialization and idle timers after PWM and DShot requests |
 
 `tests/test_suite_manifest.py` and `tests/test_registry_consistency.py` are the two drift guards wired to CTest; the live CTest registry is the source of truth the guide enumerates above via `ctest --test-dir build-native -N`.
 

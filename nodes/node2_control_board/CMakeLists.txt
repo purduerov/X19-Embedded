@@ -15,14 +15,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_subdirectory(cmake/stm32cubemx)
 
     # Use the same bench platform and CAN implementation as the root G474 target.
-    set(G474_PLATFORM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../boards/g474_nucleo/platform")
-    set(G474_PLATFORM_SOURCES
-        ${G474_PLATFORM_DIR}/bsp_g474.c
-        ${G474_PLATFORM_DIR}/platform_can.c
-        ${G474_PLATFORM_DIR}/platform_i2c.c
-        ${G474_PLATFORM_DIR}/platform_pwm.c
-        ${G474_PLATFORM_DIR}/platform_time.c
-    )
+    include(../../boards/bench/platform.cmake)
 
     # Node 2 application layer
     target_sources(node2_control_board PRIVATE

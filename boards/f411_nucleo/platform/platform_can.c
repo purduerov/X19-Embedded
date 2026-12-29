@@ -8,6 +8,11 @@
 #include "rov_can_protocol.h"
 #include <string.h>
 
+bool can_get_diagnostics(can_diagnostics_t *diag) {
+    (void)diag;
+    return false;
+}
+
 bool can_init(can_rx_mode_t mode) {
     if ((mode != CAN_RX_ALL_STANDARD && mode != CAN_RX_SAFETY_ONLY) || hcan1.Instance != CAN1) {
         /* Classic CAN cannot carry the Node 2 CAN FD commands. */

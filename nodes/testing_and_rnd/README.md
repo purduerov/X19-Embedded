@@ -5,6 +5,12 @@ PB8 and PB9 for software I²C, so [startup](Src/main.c) skips CAN1. The
 scanner does not exchange ping or telemetry frames with a Raspberry Pi.
 The other application targets exercise individual node logic.
 
+Select exactly one application in `Inc/bench_config.h` for `testing_and_rnd.elf`.
+The three `bench_node*.elf` targets each use a dedicated application entry point.
+The F446 bench simulates dry probes, 5.2 V and a healthy diode. It cannot read
+logic current, enable a converter or drive DShot. Treat these readings as test
+values only.
+
 The F446 supports classic CAN at 1 Mbit/s with at most eight data bytes.
 The F411 lacks CAN. Neither can exchange the 16-byte throttle commands or
 48-byte navigation frames used on the CAN FD bus.

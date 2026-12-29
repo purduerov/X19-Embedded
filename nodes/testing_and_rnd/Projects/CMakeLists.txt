@@ -43,19 +43,10 @@ add_subdirectory(../../../shared ${CMAKE_BINARY_DIR}/shared)
 add_subdirectory(../../../drivers ${CMAKE_BINARY_DIR}/drivers)
 add_subdirectory(../../../services ${CMAKE_BINARY_DIR}/services)
 
-# Share the F4 bench implementation with the root M4 build. Keep the Cube
-# startup files from this project and link the platform as objects so that
-# weak defaults from rov_shared cannot take precedence over a board routine.
-set(F4_PLATFORM "${CMAKE_CURRENT_SOURCE_DIR}/../../../boards/f411_nucleo/platform")
-add_library(rnd_platform OBJECT
-    ${F4_PLATFORM}/bsp_f411.c
-    ${F4_PLATFORM}/platform_gpio.c
-    ${F4_PLATFORM}/platform_pwm.c
-    ${F4_PLATFORM}/platform_can.c
-    ${F4_PLATFORM}/platform_time.c
-    ${F4_PLATFORM}/platform_i2c.c
-)
-target_link_libraries(rnd_platform PUBLIC stm32cubemx rov_services rov_drivers rov_shared)
+# Keep this Cube project's startup files and use the root F4 board support.
+include(../../../boards/bench/platform.cmake)
+add_library(rnd_platform OBJECT ${F4_PLATFORM_SOURCES})
+target_link_libraries(rnd_platform PUBLIC stm32cubemx rov_shared)
 
 function(configure_bench target)
     target_link_libraries(${target} rnd_platform rov_services rov_drivers rov_shared m)

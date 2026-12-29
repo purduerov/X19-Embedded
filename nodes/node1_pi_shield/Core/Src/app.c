@@ -185,8 +185,8 @@ void node1_app_step(void) {
     }
 }
 
-#ifndef ROV_UNIT_TEST
-__attribute__((weak)) void app_main(void) {
+#if !defined(ROV_UNIT_TEST) && !defined(X19_RND_SELECTOR)
+void app_main(void) {
     node1_app_init();
 
     while (1) {

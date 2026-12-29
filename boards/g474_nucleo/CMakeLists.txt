@@ -7,30 +7,13 @@ enable_language(C ASM)
 
 add_subdirectory(cmake/stm32cubemx)
 
-# Always link board implementations. With a static archive a driver can
-# resolve its first BSP reference to the weak fallback in rov_shared.
+include(../bench/platform.cmake)
 add_library(g474_platform OBJECT
-    platform/bsp_g474.c
-    platform/platform_time.c
-    platform/platform_i2c.c
-    platform/platform_can.c
-    platform/platform_pwm.c
+    ${G474_PLATFORM_SOURCES}
 )
 
-target_include_directories(g474_platform PUBLIC
-    Core/Inc
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../services/include
-)
-
-target_link_libraries(g474_platform PUBLIC
-    stm32cubemx_g474
-    rov_shared
-    rov_drivers
-    rov_services
-    m
-)
+target_include_directories(g474_platform PUBLIC Core/Inc)
+target_link_libraries(g474_platform PUBLIC stm32cubemx_g474 rov_shared)
 
 target_compile_features(g474_platform PUBLIC c_std_11)
 target_compile_options(g474_platform PUBLIC -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb)

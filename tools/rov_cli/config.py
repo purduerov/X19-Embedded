@@ -36,7 +36,7 @@ def parse_ioc_info(ioc_file: Path | str) -> dict[str, str]:
 
     Defaults to STM32G474RET6 / Cortex-M4 if not specified.
     """
-    mcu = "STM32G474RET6"
+    mcu = ""
     family = ""
     arch = "arm-cortex-m4"
 
@@ -53,13 +53,16 @@ def parse_ioc_info(ioc_file: Path | str) -> dict[str, str]:
                     elif line.startswith("Mcu.Family="):
                         family = line.split("=", 1)[1].strip().upper()
                     elif line.startswith("Mcu.Name="):
-                        if not mcu or mcu == "STM32G474RET6":
+                        if not mcu:
                             val = line.split("=", 1)[1].strip()
                             if val:
                                 mcu = val
         except Exception:
             pass
 
+    # Keep the historical parser fallback for callers inspecting incomplete projects.
+    # A real CPN, including STM32G474RET6, takes priority over a generic Mcu.Name.
+    mcu = mcu or "STM32G474RET6"
     # Infer family from MCU model if missing
     mcu_upper = mcu.upper()
     if not family:
@@ -150,24 +153,25 @@ def _parse_ioc_mcu(ioc_file: Path) -> tuple[str, str]:
     return info["mcu"], info["arch"]
 
 
+def _board_projects():
+    """Find classic CubeMX projects. CubeMX2 has explicit image mappings in rov.toml."""
+    for folder in sorted((REPO_ROOT / "boards").glob("*")):
+        if not folder.is_dir() or folder.name.startswith((".", "_")):
+            continue
+        candidates = sorted(p for p in folder.glob("*.ioc") if not p.name.startswith(".") and p.is_file())
+        if candidates:
+            yield folder, candidates[0]
+
+
 def _auto_discover_boards(config: dict) -> dict:
-    """Auto-discover board folders in boards/ and register them in config."""
-    boards_dir = REPO_ROOT / "boards"
-    if not boards_dir.is_dir():
-        return config
+    """Register boards from project files, skipping shared platform directories."""
 
     boards_map = config.setdefault("boards", {})
     nodes_map = config.setdefault("nodes", {})
 
-    for b_dir in boards_dir.iterdir():
-        if not b_dir.is_dir() or b_dir.name.startswith((".", "_")):
-            continue
-
+    for b_dir, ioc_file in _board_projects():
         folder_name = b_dir.name
         short_name = folder_name.split("_")[0] if "_" in folder_name else folder_name
-
-        ioc_files = [p for p in b_dir.glob("*.ioc") if not p.name.endswith(".bak")]
-        ioc_file = ioc_files[0] if ioc_files else Path("")
 
         info = parse_ioc_info(ioc_file)
         mcu = info["mcu"]
@@ -350,17 +354,12 @@ def sync_rov_toml() -> None:
 
     new_boards_found = []
 
-    for b_dir in sorted(boards_dir.iterdir()):
-        if not b_dir.is_dir() or b_dir.name.startswith((".", "_")):
-            continue
-
+    for b_dir, ioc_file in _board_projects():
         folder_name = b_dir.name
         base_name = folder_name.removesuffix("_nucleo")
         if folder_name in existing_boards or base_name in existing_boards:
             continue
 
-        ioc_files = [p for p in b_dir.glob("*.ioc") if not p.name.endswith(".bak")]
-        ioc_file = ioc_files[0] if ioc_files else Path("")
         mcu, arch = _parse_ioc_mcu(ioc_file)
 
         board_key = folder_name
