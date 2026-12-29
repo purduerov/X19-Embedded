@@ -41,24 +41,10 @@ static rov_status_t ina237_configure_adc(ina237_dev_t *dev) {
     return rov_i2c_mem_write(dev->bus, dev->i2c_addr, INA237_REG_ADC_CONFIG, config, sizeof(config));
 }
 
-static rov_status_t ina237_configure_calibration(ina237_dev_t *dev) {
-    float calibration = 819200000.0f * dev->current_lsb_a * dev->shunt_resistor_ohms;
-    uint32_t calibration_rounded;
-    uint8_t data[2];
-
-    if (!(calibration >= 1.0f) || calibration > 32767.0f) {
-        return ROV_ERR_INVALID_ARG;
-    }
-
-    calibration_rounded = (uint32_t)(calibration + 0.5f);
-    data[0] = (uint8_t)(calibration_rounded >> 8);
-    data[1] = (uint8_t)(calibration_rounded & 0xFFu);
-
-    return rov_i2c_mem_write(dev->bus, dev->i2c_addr, INA237_REG_SHUNT_CAL, data, sizeof(data));
-}
-
 rov_status_t ina237_init(ina237_dev_t *dev, const rov_i2c_bus_t *bus, uint8_t i2c_addr, float shunt_resistor_ohms) {
-    if (dev == NULL || bus == NULL || shunt_resistor_ohms <= 0.0f) {
+    /* Validate the 15-bit calibration before changing the ADC configuration. */
+    float calibration = 819200000.0f * INA237_CURRENT_LSB_A * shunt_resistor_ohms;
+    if (dev == NULL || bus == NULL || !(calibration >= 1.0f && calibration <= 32767.0f)) {
         return ROV_ERR_INVALID_ARG;
     }
 
@@ -73,7 +59,9 @@ rov_status_t ina237_init(ina237_dev_t *dev, const rov_i2c_bus_t *bus, uint8_t i2
         return status;
     }
 
-    return ina237_configure_calibration(dev);
+    uint16_t rounded = (uint16_t)(calibration + 0.5f);
+    uint8_t data[2] = {(uint8_t)(rounded >> 8), (uint8_t)(rounded & 0xFFu)};
+    return rov_i2c_mem_write(dev->bus, dev->i2c_addr, INA237_REG_SHUNT_CAL, data, sizeof(data));
 }
 
 rov_status_t ina237_read_power(ina237_dev_t *dev) {

@@ -6,6 +6,7 @@
 
 #include "ina226.h"
 
+#include <math.h>
 #include <string.h>
 
 /* INA226 register pointer values. */
@@ -58,7 +59,7 @@ static rov_status_t ina226_check_id(ina226_dev_t *dev) {
 }
 
 rov_status_t ina226_init(ina226_dev_t *dev, const rov_i2c_bus_t *bus, uint8_t i2c_addr, float shunt_resistor_ohms) {
-    if (dev == NULL || bus == NULL || shunt_resistor_ohms <= 0.0f) {
+    if (dev == NULL || bus == NULL || !isfinite(shunt_resistor_ohms) || shunt_resistor_ohms <= 0.0f) {
         return ROV_ERR_INVALID_ARG;
     }
 
@@ -86,13 +87,18 @@ rov_status_t ina226_read_power(ina226_dev_t *dev) {
         return status;
     }
 
+    /* VBUS bit 15 is fixed at zero. Reject a malformed word before publishing a new sample. */
+    vbus = read_u16_be(vbus_raw);
+    if ((vbus & 0x8000u) != 0u) {
+        return ROV_ERROR;
+    }
+
     status = rov_i2c_mem_read(dev->bus, dev->i2c_addr, INA226_REG_SHUNT_VOLTAGE, vshunt_raw, sizeof(vshunt_raw));
 
     if (status != ROV_OK) {
         return status;
     }
 
-    vbus = read_u16_be(vbus_raw);
     vshunt = (int16_t)read_u16_be(vshunt_raw);
 
     dev->voltage_v = (float)vbus * INA226_BUS_VOLTAGE_LSB_V;

@@ -8,6 +8,7 @@
 #include "mocks/mock_bsp.h"
 #include "mocks/mock_ina226.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 
 #define INA226_TEST_ADDR       0x40u
@@ -31,6 +32,8 @@ void test_ina226_driver(void) {
 
     /* Place the part, then init succeeds and stores the transport. */
     mock_ina226_present(INA226_TEST_ADDR);
+    assert(ina226_init(&dev, bus, INA226_TEST_ADDR, NAN) == ROV_ERR_INVALID_ARG);
+    assert(ina226_init(&dev, bus, INA226_TEST_ADDR, INFINITY) == ROV_ERR_INVALID_ARG);
     assert(ina226_init(&dev, bus, INA226_TEST_ADDR, INA226_TEST_SHUNT_OHMS) == ROV_OK);
     assert(dev.i2c_addr == INA226_TEST_ADDR);
 
@@ -52,6 +55,24 @@ void test_ina226_driver(void) {
     assert(ina226_read_power(&dev) == ROV_TIMEOUT);
     assert(dev.voltage_v == held_voltage);
     mock_bsp_i2c_set_fault(ROV_OK);
+
+    /* Large loads from the physics model must never wrap to a charging current. */
+    mock_ina226_set_reading(INA226_TEST_ADDR, 50.0f, 48.0f, INA226_TEST_SHUNT_OHMS);
+    assert(mock_bsp_i2c_get_word(INA226_TEST_ADDR, 0x02u) == 0x7FFFu);
+    assert(mock_bsp_i2c_get_word(INA226_TEST_ADDR, 0x01u) == 0x7FFFu);
+    assert(ina226_read_power(&dev) == ROV_OK);
+    assert(dev.current_a > 40.95f && dev.current_a < 40.96f);
+    mock_ina226_set_reading(INA226_TEST_ADDR, -1.0f, -48.0f, INA226_TEST_SHUNT_OHMS);
+    assert(mock_bsp_i2c_get_word(INA226_TEST_ADDR, 0x02u) == 0u);
+    assert(mock_bsp_i2c_get_word(INA226_TEST_ADDR, 0x01u) == 0x8000u);
+    assert(ina226_read_power(&dev) == ROV_OK);
+    assert(dev.current_a < -40.95f && dev.current_a > -40.97f);
+
+    /* A stuck-high data line cannot describe a valid VBUS word. */
+    mock_bsp_i2c_set_word(INA226_TEST_ADDR, 0x02u, 0xFFFFu);
+    mock_bsp_i2c_set_word(INA226_TEST_ADDR, 0x01u, 0u);
+    assert(ina226_read_power(&dev) == ROV_ERROR);
+    assert(dev.voltage_v == 0.0f && dev.current_a < -40.95f);
 
     printf("[PASS] test_ina226_driver\n");
 }

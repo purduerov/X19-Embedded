@@ -8,6 +8,7 @@
 #include "mocks/mock_bsp.h"
 #include "mocks/mock_ina237.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 
 #define INA237_TEST_ADDR       0x40u
@@ -55,8 +56,14 @@ void test_ina237_driver(void) {
     assert(ina237_read_power(&dev) == ROV_OK);
     assert(dev.bus_voltage_v == 0.0f);
 
-    /* SHUNT_CAL > 15-bit max (32767) is rejected. */
+    /* Reject invalid calibration before changing the device or writing ADC_CONFIG. */
+    mock_bsp_i2c_set_word(INA237_TEST_ADDR, 0x01u, 0x1234u);
     assert(ina237_init(&dev, bus, INA237_TEST_ADDR, 0.1f) == ROV_ERR_INVALID_ARG);
+    assert(ina237_init(&dev, bus, INA237_TEST_ADDR, NAN) == ROV_ERR_INVALID_ARG);
+    assert(ina237_init(&dev, bus, INA237_TEST_ADDR, INFINITY) == ROV_ERR_INVALID_ARG);
+    assert(ina237_init(&dev, bus, INA237_TEST_ADDR, 1e-8f) == ROV_ERR_INVALID_ARG);
+    assert(mock_bsp_i2c_get_word(INA237_TEST_ADDR, 0x01u) == 0x1234u);
+    assert(dev.shunt_resistor_ohms == INA237_TEST_SHUNT_OHMS);
 
     /* A transport fault propagates and leaves the previous reading intact. */
     float held_voltage = dev.bus_voltage_v;
@@ -64,6 +71,17 @@ void test_ina237_driver(void) {
     assert(ina237_read_power(&dev) == ROV_TIMEOUT);
     assert(dev.bus_voltage_v == held_voltage);
     mock_bsp_i2c_set_fault(ROV_OK);
+
+    /* Die temperature is a signed 12-bit field. Exercise both saturation limits. */
+    mock_ina237_set_die_temperature(INA237_TEST_ADDR, 300.0f);
+    assert(mock_bsp_i2c_get_word(INA237_TEST_ADDR, 0x06u) == 0x7FF0u);
+    mock_ina237_set_die_temperature(INA237_TEST_ADDR, -300.0f);
+    assert(mock_bsp_i2c_get_word(INA237_TEST_ADDR, 0x06u) == 0x8000u);
+    mock_ina237_set_reading(INA237_TEST_ADDR, NAN, NAN, INA237_TEST_SHUNT_OHMS);
+    assert(mock_bsp_i2c_get_word(INA237_TEST_ADDR, 0x05u) == 0u);
+    assert(mock_bsp_i2c_get_word(INA237_TEST_ADDR, 0x07u) == 0u);
+    assert(mock_bsp_i2c_get_word(INA237_TEST_ADDR, 0x08u) == 0u);
+    assert(mock_bsp_i2c_get_word(INA237_TEST_ADDR, 0x09u) == 0u);
 
     printf("[PASS] test_ina237_driver\n");
 }

@@ -6,6 +6,7 @@
 
 #include "mock_ina226.h"
 
+#include "mock_adc.h"
 #include "mock_bsp.h"
 
 /* Register map, matching drivers/src/ina226.c. */
@@ -20,22 +21,16 @@
 #define INA226_SHUNT_VOLTAGE_LSB_V 0.0000025f /* 2.5 uV per count */
 #define INA226_BUS_VOLTAGE_LSB_V   0.00125f   /* 1.25 mV per count */
 
-static int16_t round_to_i16(float value) {
-    if (value >= 0.0f) {
-        return (int16_t)(value + 0.5f);
-    }
-
-    return (int16_t)(value - 0.5f);
-}
-
 void mock_ina226_present(uint8_t addr) {
     mock_bsp_i2c_set_word(addr, INA226_REG_MANUFACTURER_ID, INA226_MANUFACTURER_ID);
     mock_bsp_i2c_set_word(addr, INA226_REG_DIE_ID, INA226_DIE_ID);
 }
 
 void mock_ina226_set_reading(uint8_t addr, float bus_voltage_v, float current_a, float shunt_resistor_ohms) {
-    uint16_t vbus_counts = (uint16_t)round_to_i16(bus_voltage_v / INA226_BUS_VOLTAGE_LSB_V);
-    int16_t vshunt_counts = round_to_i16((current_a * shunt_resistor_ohms) / INA226_SHUNT_VOLTAGE_LSB_V);
+    /* VBUS has a fixed zero MSB. VSHUNT uses all 16 signed bits. */
+    uint16_t vbus_counts = (uint16_t)mock_adc_counts(bus_voltage_v / INA226_BUS_VOLTAGE_LSB_V, 0, INT16_MAX);
+    int16_t vshunt_counts =
+        (int16_t)mock_adc_counts((current_a * shunt_resistor_ohms) / INA226_SHUNT_VOLTAGE_LSB_V, INT16_MIN, INT16_MAX);
 
     mock_bsp_i2c_set_word(addr, INA226_REG_BUS_VOLTAGE, vbus_counts);
     mock_bsp_i2c_set_word(addr, INA226_REG_SHUNT_VOLTAGE, (uint16_t)vshunt_counts);
