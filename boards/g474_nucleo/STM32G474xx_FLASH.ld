@@ -80,6 +80,12 @@ SECTIONS
     . = ALIGN(4);
   } >FLASH
 
+  /* The G474 vector table has 118 entries. Only the explicit offset
+     application targets supply this record. SWD images have no record. */
+  .x19_info : { KEEP(*(.x19_info)) } >FLASH
+  ASSERT(_app_offset == 0 || (ADDR(.x19_info) == ORIGIN(FLASH) + 0x1D8 && SIZEOF(.x19_info) == 8),
+         "G474 application metadata must follow its 118 vectors")
+
   /* The program code and other data goes into FLASH */
   .text :
   {
@@ -190,6 +196,8 @@ SECTIONS
   PROVIDE( __data_source = LOADADDR(.data) );
   PROVIDE( __data_source_end = __tdata_source_end );
   PROVIDE( __data_source_size = __data_source_end - __data_source );
+  PROVIDE( __x19_image_bytes = (SIZEOF(.tdata) ? LOADADDR(.tdata) + SIZEOF(.tdata)
+                                             : LOADADDR(.data) + SIZEOF(.data)) - ORIGIN(FLASH) );
   /* Uninitialized data section */
   .tbss (NOLOAD) : ALIGN(4)
   {

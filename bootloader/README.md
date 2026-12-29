@@ -5,6 +5,9 @@ the proposed version 2 host protocol below. A compatible device must check the
 partition, acknowledge each write, verify the image and implement the jump.
 An old two-byte acknowledgment cannot get the host past its first ping.
 The transfer ID filters stale traffic. It provides no authentication.
+The G474 is a development board. For the C542 vehicle board see the
+[Node 2 recovery constraints](../docs/c542-recovery.md). Its factory
+bootloader uses different pins from the vehicle transceiver.
 
 ## Build an application for an offset partition
 
@@ -22,6 +25,42 @@ linker reserves the first 16 KiB of its 512 KiB flash. SystemInit sets VTOR
 to `0x08004000`. The normal SWD images remain at `0x08000000`. These builds
 do not establish the layout of a custom C542 board.
 
+## Inspect the files offline
+
+The first command checks the ELF with GNU Arm binutils and compares **every
+byte** of the adjacent application binary with a fresh conversion. The second
+checks a standalone G474 application and reports the exact wire size, chunk
+count and CRC. Both run offline without `python-can`.
+
+~~~sh
+base=build/arm-m4-debug/boards/g474_nucleo/g474_node2_control_board_app
+python bootloader/tools/firmware_image.py --profile g474-app --target control_board "$base.elf"
+python bootloader/tools/can_flash.py --check-only --json --target control_board --bin "$base.bin"
+~~~
+
+Use `--profile g474-swd` with the ordinary G474 ELF and `--profile c542`
+with the Node 2 vehicle ELF. CI checks both layouts on all three G474 nodes
+and checks the vehicle build separately.
+
+**Rebuild older G474 offset applications.** The host now requires an
+eight-byte record after the 118 vector entries, in the space before the
+first instruction. The [linker](../boards/g474_nucleo/STM32G474xx_FLASH.ld)
+and [record source](../boards/g474_nucleo/app_info.S) define this layout.
+
+| Byte offset in the unpadded binary | Field |
+| --- | --- |
+| 472–473 | ASCII `G4` |
+| 474 | Image layout version 1, independent of the transfer protocol |
+| 475 | Node 1 `pi_shield`, 2 `control_board` or 3 `power_slab` |
+| 476–479 | Little-endian 32-bit file length including RAM initialization data |
+
+The raw checker verifies the record, requested node, length, stack pointer,
+reserved vectors and Thumb handler addresses before adding transport padding.
+It rejects older untagged files, regular SWD images and C542 binaries. A file
+can still contain modified code or an incorrect record. Use the ELF comparison
+to detect a stale or damaged binary. Neither check authenticates the sender
+or discovers the identity of a connected board.
+
 ## Host interface
 
 Install `python-can` and configure the SocketCAN adapter for the same timing
@@ -32,11 +71,11 @@ as the receiver. The G474 bench configuration uses 1 Mbit/s arbitration and
 python bootloader/tools/can_flash.py --interface can0 --target control_board --bin build/arm-m4-debug/boards/g474_nucleo/g474_node2_control_board_app.bin
 ~~~
 
-`--channel`, `--node-id` and a positional binary path are also supported. The
-host checks the image size, stack pointer and Thumb reset vector before opening
-the bus. These checks cannot establish board identity or authenticity. A zero
-exit status means the device acknowledged verification and the jump request.
-The application still needs to be observed after boot.
+`--channel`, `--node-id` and a positional binary path are also supported.
+Specify each option once. Without `--check-only` this command can request
+erase, writes and a jump on a compatible device. In transfer mode a zero exit
+status means the receiver acknowledged verification and the jump request.
+Confirming a successful application boot is a separate step.
 
 ## Protocol v2
 

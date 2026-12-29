@@ -51,6 +51,7 @@ function(add_g474_node_executable TARGET_NAME)
         -Wl,--gc-sections
         -u _printf_float
     )
+    set_property(TARGET ${TARGET_NAME} APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/STM32G474xx_FLASH.ld")
 endfunction()
 
 # The normal SWD images keep the full flash range. Build CAN applications
@@ -68,10 +69,15 @@ foreach(node IN ITEMS node1_pi_shield node2_control_board node3_power_slab)
     set(app "g474_${node}_app")
     # Compile SystemInit for this target alone. The ordinary system object
     # remains in the HAL archive for the SWD, scanner and sandbox images.
-    add_g474_node_executable(${app}.elf ${sources} Core/Src/system_stm32g4xx.c)
+    if(NOT node MATCHES "^node([123])_")
+        message(FATAL_ERROR "Unknown G474 application node: ${node}")
+    endif()
+    set(app_node_id "${CMAKE_MATCH_1}")
+    add_g474_node_executable(${app}.elf ${sources} Core/Src/system_stm32g4xx.c app_info.S)
     set_property(TARGET ${app}.elf PROPERTY EXCLUDE_FROM_ALL TRUE)
     target_include_directories(${app}.elf PRIVATE "${core}/Inc")
-    target_compile_definitions(${app}.elf PRIVATE USER_VECT_TAB_ADDRESS VECT_TAB_OFFSET=0x4000U)
+    target_compile_definitions(${app}.elf PRIVATE USER_VECT_TAB_ADDRESS VECT_TAB_OFFSET=0x4000U
+        X19_APP_NODE_ID=${app_node_id})
     target_link_options(${app}.elf BEFORE PRIVATE "-Wl,--defsym=X19_BOOT_OFFSET=0x4000")
     add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${app}.bin"
         COMMAND "${CMAKE_OBJCOPY}" -O binary "$<TARGET_FILE:${app}.elf>" "${app}.bin"

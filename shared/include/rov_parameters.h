@@ -89,11 +89,11 @@ extern "C" {
 #define ROV_TIME_SYNC_MAX_JITTER_US        (250)  /* Maximum tolerable CAN FD jitter */
 
 /* ========================================================================== */
-/* FLASH MEMORY & BOOTLOADER PARTITIONS                                       */
+/* G474 development _app targets only. No C542 update partition is defined.    */
 /* ========================================================================== */
 #define ROV_FLASH_BASE_ADDR             (0x08000000)
-#define ROV_FLASH_BOOTLOADER_SIZE_BYTES (0x4000)     /* 16 KB Sector 0 */
-#define ROV_FLASH_APP_START_ADDR        (0x08004000) /* Sector 1 Vector Table */
+#define ROV_FLASH_BOOTLOADER_SIZE_BYTES (0x4000)     /* Reserved prefix, 16 KiB */
+#define ROV_FLASH_APP_START_ADDR        (0x08004000) /* Offset vector table */
 
 #ifdef __cplusplus
 }

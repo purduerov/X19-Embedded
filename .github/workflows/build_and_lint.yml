@@ -52,11 +52,8 @@ jobs:
           cmake --build --preset arm-c542-debug --verbose
           cmake --preset arm-m4-debug -DX19_BUILD_NODE2_ROOT=ON
           cmake --build --preset arm-m4-debug
-          cmake --build --preset arm-m4-debug --target g474_node2_control_board_app
-          for image in g474_node2_control_board g474_node2_control_board_app; do
-            addr=$(arm-none-eabi-objdump -h "build/arm-m4-debug/boards/g474_nucleo/$image.elf" | awk '$2==".isr_vector"{print $4}')
-            if [[ "$image" == *_app ]]; then test "$addr" = 08004000; else test "$addr" = 08000000; fi
-          done
+          cmake --build --preset arm-m4-debug --target \
+            g474_node1_pi_shield_app g474_node2_control_board_app g474_node3_power_slab_app
 
       - name: Configure Node 2 STM32G474
         working-directory: nodes/node2_control_board
@@ -106,9 +103,9 @@ jobs:
             check_image f4 "$node" "$root/f411_nucleo/f411_node$spec.elf"
             check_image f4 "$node" "nodes/testing_and_rnd/Projects/build/Debug/bench_node$spec.elf"
             check_image g4 "$node" "$root/g474_nucleo/g474_node$spec.elf"
+            check_image g4 "$node" "$root/g474_nucleo/g474_node${spec}_app.elf"
             check_image g4 "$node" "$root/zz_can/zz_can_node$spec.elf"
           done
-          check_image g4 2 "$root/g474_nucleo/g474_node2_control_board_app.elf"
           check_image g4 2 nodes/node2_control_board/build/Debug/node2_control_board.elf
 
       - name: Set up Python for C542, end-to-end and SIL checks
@@ -116,11 +113,20 @@ jobs:
         with:
           python-version: '3.14'
 
-      - name: Build and check the C542 vehicle ELF
+      - name: Build C542 and verify vehicle and development images offline
         run: |
           python -m pip install 'cmake>=3.30,<5'
           cmake -P cmake/restore_c542_packs.cmake
           python tools/rov.py build control_board -b stm32c5_mx2
+          python bootloader/tools/firmware_image.py --profile c542 --target control_board \
+            boards/stm32c5_mx2/build/debug_GCC_STM32C542CCT6/stm32c5_mx2.elf
+          for spec in 1_pi_shield 2_control_board 3_power_slab; do
+            node="${spec%%_*}"
+            base="build/arm-m4-debug/boards/g474_nucleo/g474_node$spec"
+            python bootloader/tools/firmware_image.py --profile g474-swd --target "$node" "$base.elf"
+            python bootloader/tools/firmware_image.py --profile g474-app --target "$node" "${base}_app.elf"
+            python bootloader/tools/can_flash.py --check-only --target "$node" --bin "${base}_app.bin"
+          done
 
       - name: Run Embedded Unit Tests (CTest)
         run: |
@@ -162,7 +168,7 @@ jobs:
           python -m py_compile tests/sil_dashboard/*.py tests/sil_companion_bridge/*.py tools/can_stimulus.py tools/can_stimulus_pkg/*.py tools/rov_can/*.py
           python rov.py can timing
           python -m unittest -v \
-            tests/test_agent_harness.py tests/test_can_flash.py tests/test_can_sniffer.py \
+            tests/test_agent_harness.py tests/test_can_flash.py tests/test_firmware_image.py tests/test_can_sniffer.py \
             tests/test_can_timing.py tests/test_rov_build.py tests/test_rov_context.py
           python tests/test_dbc_fidelity.py
 

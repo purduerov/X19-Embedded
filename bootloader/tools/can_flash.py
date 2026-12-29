@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import argparse
 import binascii
+import json
 import secrets
 import struct
 import sys
 import time
 import zlib
+
+if __package__:
+    from .firmware_image import ALIGNMENT, APP_START, MAX_IMAGE_BYTES, NODES, parse_node_id, prepare_image
+else:
+    from firmware_image import ALIGNMENT, APP_START, MAX_IMAGE_BYTES, NODES, parse_node_id, prepare_image
 
 try:
     import can
@@ -27,11 +33,7 @@ ACK = 0x06
 NACK = 0x07
 CMD_WRITE = 0x08
 
-NODES = {"pi_shield": 1, "control_board": 2, "power_slab": 3, "usb_hub": 4}
 VERSION = 2
-APP_START = 0x08004000
-MAX_IMAGE_BYTES = 512 * 1024 - 0x4000  # upper bound from the G474 bench linker script
-ALIGNMENT = 16
 CHUNK_SIZE = 48
 COMMAND = struct.Struct("<BBBBIII")
 DATA_BODY = struct.Struct("<BBHI48s6x")
@@ -41,25 +43,10 @@ def crc16_ccitt(data: bytes) -> int:
     return binascii.crc_hqx(data, 0xFFFF)
 
 
-def parse_node_id(value: str | int) -> int:
-    if value in NODES:
-        return NODES[value]
-    node_id = value if isinstance(value, int) else int(value, 0)
-    if node_id not in NODES.values():
-        raise ValueError(f"Unknown target node {value!r}")
-    return node_id
-
-
-def prepare_image(raw: bytes) -> bytes:
-    """Reject malformed images before opening the bus. The receiver must verify its own limits."""
-    if not 8 <= len(raw) <= MAX_IMAGE_BYTES:
-        raise ValueError(f"Expected 8 to {MAX_IMAGE_BYTES} firmware bytes, got {len(raw)}")
-    stack, reset = struct.unpack_from("<II", raw)
-    if not 0x20000000 < stack <= 0x20020000 or stack % 8:
-        raise ValueError("Invalid initial stack pointer for a G474 application")
-    if not reset & 1 or not APP_START + 8 <= (reset & ~1) < APP_START + len(raw):
-        raise ValueError(f"Reset vector outside the application at 0x{APP_START:08X}")
-    return raw + b"\xff" * (-len(raw) % ALIGNMENT)
+def read_image(bin_path: str, node: int) -> tuple[int, bytes]:
+    with open(bin_path, "rb") as f:
+        raw = f.read(MAX_IMAGE_BYTES + 1)
+    return len(raw), prepare_image(raw, node)
 
 
 def exchange(bus, node: int, session: int, opcode: int, arg0: int = 0, arg1: int = 0,
@@ -82,7 +69,8 @@ def exchange(bus, node: int, session: int, opcode: int, arg0: int = 0, arg1: int
         if msg is None:
             break
         if (msg.arbitration_id != CAN_ID_BOOT_CMD or msg.is_extended_id or msg.is_remote_frame
-                or msg.is_error_frame or not msg.is_fd or len(msg.data) != COMMAND.size):
+                or msg.is_error_frame or not msg.is_fd or not msg.bitrate_switch
+                or msg.dlc != COMMAND.size or len(msg.data) != COMMAND.size):
             continue
         response = COMMAND.unpack(msg.data)
         if response[1:] != expected:
@@ -97,8 +85,7 @@ def exchange(bus, node: int, session: int, opcode: int, arg0: int = 0, arg1: int
 def flash_node(interface: str, target_node: str | int, bin_path: str) -> bool:
     try:
         node = parse_node_id(target_node)
-        with open(bin_path, "rb") as f:
-            image = prepare_image(f.read(MAX_IMAGE_BYTES + 1))
+        _, image = read_image(bin_path, node)
     except (ValueError, OSError) as exc:
         print(f"Invalid target or firmware: {exc}", file=sys.stderr)
         return False
@@ -146,19 +133,49 @@ def flash_node(interface: str, target_node: str | int, bin_path: str) -> bool:
             print(f"Could not close {interface}: {exc}", file=sys.stderr)
 
 
+class Once(argparse.Action):
+    """Reject duplicate or conflicting options before choosing a device."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"Specify {self.option_strings[0]} only once")
+        setattr(namespace, self.dest, values)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="G474 application image checker and CAN FD v2 host",
+                                     allow_abbrev=False)
+    parser.add_argument("--interface", "--channel", action=Once, help="SocketCAN interface (default: can0)")
+    parser.add_argument("--target", "--node-id", required=True, action=Once, help="Node name or ID (1, 2 or 3)")
+    parser.add_argument("--check-only", action="store_true", help="Check the application offline without opening CAN")
+    parser.add_argument("--json", action="store_true", help="Print the offline report as JSON (requires --check-only)")
+    paths = parser.add_mutually_exclusive_group(required=True)
+    paths.add_argument("pos_bin", nargs="?", help="G474 _app.bin file")
+    paths.add_argument("--bin", dest="opt_bin", action=Once, help="G474 _app.bin file")
+    args = parser.parse_args(argv)
+    path = args.opt_bin or args.pos_bin
+    if args.json and not args.check_only:
+        parser.error("--json requires --check-only")
+    if not path or args.interface == "":
+        parser.error("A file path and nonempty interface name are required")
+    if args.check_only:
+        try:
+            node = parse_node_id(args.target)
+            length, image = read_image(path, node)
+        except (ValueError, OSError) as exc:
+            print(f"Invalid target or firmware: {exc}", file=sys.stderr)
+            return 1
+        chunks = (len(image) + CHUNK_SIZE - 1) // CHUNK_SIZE
+        crc = zlib.crc32(image)
+        if args.json:
+            print(json.dumps(dict(node=node, application_start=APP_START, raw_bytes=length, wire_bytes=len(image),
+                                  chunks=chunks, crc32=crc)))
+        else:
+            print(f"G474 node {node} at 0x{APP_START:08X}, {length} bytes, {len(image)} padded, "
+                  f"{chunks} chunks, CRC32 0x{crc:08X} (offline)")
+        return 0
+    return 0 if flash_node(args.interface or "can0", args.target, path) else 1
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Purdue ROV CAN FD Remote Bootloader Flasher")
-    parser.add_argument("--interface", "--channel", dest="interface", default="can0", help="SocketCAN interface / channel (default: can0)")
-    parser.add_argument("--target", "--node-id", dest="target", default=None, help="Target node name or numeric ID (e.g. pi_shield or 0x01)")
-    parser.add_argument("pos_bin", nargs="?", default=None, help="Path to compiled firmware .bin file (positional)")
-    parser.add_argument("--bin", dest="opt_bin", default=None, help="Path to compiled firmware .bin file")
-    args = parser.parse_args()
-
-    bin_path = args.opt_bin or args.pos_bin
-    if not bin_path:
-        parser.error("Binary file path must be specified via positional argument or --bin")
-    if not args.target:
-        parser.error("Target node must be specified via --target or --node-id")
-
-    if not flash_node(args.interface, args.target, bin_path):
-        raise SystemExit(1)
+    sys.exit(main())

@@ -67,6 +67,12 @@ still use `CAN_RX_ALL_STANDARD`. On a bench, verify rejection of extended and
 unrelated standard frames under load and check 100 Hz navigation output
 with synchronized timestamps. SIL tests the identifier table and queues.
 
+**Node 2 recovery is unresolved.** The C542 factory bootloader uses FDCAN2
+on PB5/PB6. The recorded board routes these pins to sensor chip selects and
+connects the vehicle transceiver to FDCAN1 on PB7/PB8. See the
+[pin comparison and recovery decisions](c542-recovery.md) before planning an
+update. No C542 update partition has been assigned.
+
 On observed bus-off, Node 2 immediately clears motion and requires a
 fresh valid thrust command. The controller gets one second for automatic
 recovery before firmware requests resynchronization, at most once per
