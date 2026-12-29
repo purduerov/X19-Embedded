@@ -95,6 +95,14 @@ class ContextTests(unittest.TestCase):
             with self.subTest(topic=topic):
                 self.assertIn(f"test {selector} --compact", self.render(context.REPO_ROOT, topic))
 
+    def test_prerequisites_use_offline_checks(self):
+        for topic in ("check", "prerequisites", "toolchain"):
+            with self.subTest(topic=topic):
+                info = self.render(context.REPO_ROOT, topic)
+                self.assertIn("tools/check_prereqs.py", info)
+                self.assertIn("check --host-only --compact", info)
+                self.assertIn("check --build-only --compact", info)
+
     def test_c542_aliases_find_the_standalone_platform_and_both_host_checks(self):
         for topic in ("C542", "STM32C542CCT6", "stm32c5_mx2"):
             with self.subTest(topic=topic):

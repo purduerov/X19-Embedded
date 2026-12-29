@@ -52,7 +52,7 @@ with `-k`, `--strict` and `-v`.
 
 | Tier | What it exercises |
 | --- | --- |
-| 1 | CLI dispatch, scratch builds, board discovery, native CTest, F411, G474 and C542 cross-builds, CAN framing |
+| 1 | CLI dispatch, scratch builds, board discovery, native CTest, F411, F446, G474 and C542 cross-builds, CAN framing |
 | 2 | Invalid inputs, compile and link errors, timeouts, port collisions and missing board files |
 | 3 | Flag combinations, custom boards and CAN transport over TCP |
 | 4 | Multi-step scratch and board workflows, time sync, telemetry and emergency-stop scenarios |

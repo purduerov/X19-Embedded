@@ -8,12 +8,127 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-from tools import check_prereqs, flash_firmware
+from tools import check_prereqs, flash_firmware, setup_dev_env
 from tools.rov_cli import build, cli, config, discovery, flash, monitor
 from tools.rov_cli import format as formatting
+
+
+class PrerequisiteTests(unittest.TestCase):
+    def test_linux_setup_previews_the_required_arm_libraries_without_installing(self):
+        with (
+            patch.object(setup_dev_env, "platform_key", return_value="Linux"),
+            patch.object(setup_dev_env, "find_arm_gcc", return_value=(None, False)),
+            patch.object(setup_dev_env.shutil, "which", return_value="/usr/bin/sudo"),
+            patch.object(subprocess, "Popen", side_effect=AssertionError("installer launched")),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            setup_dev_env.step_toolchain(dry_run=True)
+        for package in ("gcc-arm-none-eabi", "binutils-arm-none-eabi", "libnewlib-arm-none-eabi"):
+            self.assertIn(package, output.getvalue())
+
+    def test_host_check_json_probes_only_native_tools_and_accepts_missing_optional_tools(self):
+        def lookup(name):
+            self.assertIn(name, {"cmake", "ctest", "ninja", "clang", "clang++", "clang-format", "ccache"})
+            return None if name == "ccache" else name
+
+        with (
+            patch.object(sys, "argv", ["rov", "check", "--host-only", "--json"]),
+            patch.object(check_prereqs, "find_arm_gcc", side_effect=AssertionError("cross tools")),
+            patch.object(check_prereqs, "find_cube_programmer", side_effect=AssertionError("hardware")),
+            patch.object(check_prereqs.shutil, "which", side_effect=lookup),
+            patch.object(check_prereqs, "_first_line", return_value="version 3.22.0"),
+            patch.dict(os.environ, {"ROV_COMPACT": "1"}),
+            redirect_stdout(io.StringIO()) as output,
+            self.assertRaises(SystemExit) as result,
+        ):
+            cli.main()
+        self.assertEqual(result.exception.code, 0)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["scope"], "host")
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["failed_required"], [])
+        self.assertFalse(report["tools"]["ccache"]["ok"])
+        self.assertFalse(report["tools"]["ccache"]["required"])
+        for name in ("cmake", "ctest", "ninja", "clang", "clang++", "python"):
+            self.assertTrue(report["tools"][name]["required"])
+        self.assertNotIn("pyserial", report["tools"])
+
+    def test_bad_versions_and_missing_compilers_cannot_report_success(self):
+        def version(argv):
+            return {"cmake": "cmake version 3.9.5", "ctest": "ctest version 3.22.0", "ninja": ""}.get(argv[0], "ok")
+
+        with (
+            patch.object(check_prereqs.shutil, "which", side_effect=lambda n: None if n == "clang++" else n),
+            patch.object(check_prereqs, "_first_line", side_effect=version),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(check_prereqs.main(host_only=True, json_output=True), 1)
+        report = json.loads(output.getvalue())
+        self.assertFalse(report["ok"])
+        self.assertCountEqual(report["failed_required"], ["cmake", "clang++", "ninja"])
+        self.assertIn("3.22", report["tools"]["cmake"]["error"])
+        self.assertIn("--version", report["tools"]["ninja"]["error"])
+
+    def test_compact_build_check_names_missing_arm_tools(self):
+        missing = {"arm-none-eabi-nm", "arm-none-eabi-g++"}
+        with (
+            patch.object(check_prereqs, "find_cube_programmer", side_effect=AssertionError("hardware")),
+            patch.object(check_prereqs, "find_arm_gcc", return_value=(Path("gcc"), True)),
+            patch.object(check_prereqs, "_missing_runtime", return_value=[]),
+            patch.object(check_prereqs.shutil, "which", side_effect=lambda n: None if n in missing else n),
+            patch.object(check_prereqs, "_first_line", return_value="version 4.1.0"),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(check_prereqs.main(build_only=True, compact=True), 1)
+        lines = output.getvalue().splitlines()
+        self.assertLessEqual(len(lines), 3)
+        for name in missing:
+            self.assertIn(name, output.getvalue())
+
+    def test_missing_m4_newlib_cannot_hide_behind_a_working_compiler(self):
+        def output(argv):
+            if argv[-1] == "--version":
+                return "version 4.1.0"
+            name = argv[-1].split("=")[-1]
+            if "-mcpu=cortex-m4" in argv and name == "libc_nano.a":
+                return name  # GCC echoes an unresolved filename.
+            return str(Path(__file__).resolve())
+
+        with (
+            patch.object(check_prereqs, "find_arm_gcc", return_value=(Path("gcc"), True)),
+            patch.object(check_prereqs.shutil, "which", side_effect=lambda name: name),
+            patch.object(check_prereqs, "_first_line", side_effect=output),
+            redirect_stdout(io.StringIO()) as stdout,
+        ):
+            self.assertEqual(check_prereqs.main(build_only=True, json_output=True), 1)
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report["failed_required"], ["arm-runtime"])
+        self.assertIn("cortex-m4", report["tools"]["arm-runtime"]["error"])
+        self.assertIn("libc_nano.a", report["tools"]["arm-runtime"]["error"])
+        self.assertNotIn("cortex-m33", report["tools"]["arm-runtime"]["error"])
+
+    def test_failing_executable_and_empty_output_are_unavailable(self):
+        for code, out, err, expected in (
+            (0, "   \n", "", ""), (2, "error", "", ""), (0, "", "first\nsecond\n", "first"),
+        ):
+            with self.subTest(code=code), patch.object(
+                subprocess, "run", return_value=subprocess.CompletedProcess([], code, out, err)
+            ):
+                self.assertEqual(check_prereqs._first_line(["test", "--version"]), expected)
+
+    def test_build_scopes_cannot_be_combined(self):
+        with (
+            patch.object(sys, "argv", ["rov", "check", "--host-only", "--build-only"]),
+            redirect_stderr(io.StringIO()) as error,
+            self.assertRaises(SystemExit) as result,
+        ):
+            cli.main()
+        self.assertEqual(result.exception.code, 2)
+        self.assertIn("not allowed", error.getvalue())
 
 
 class DeveloperEntryPointTests(unittest.TestCase):

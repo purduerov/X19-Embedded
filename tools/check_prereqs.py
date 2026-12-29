@@ -17,7 +17,9 @@ gate their own onboarding on it.
 
 from __future__ import annotations
 
+import argparse
 import glob
+import json
 import os
 import re
 import shutil
@@ -107,6 +109,7 @@ CUBE_PROGRAMMER_PATTERNS = {
 }
 
 INSTALL_HINTS = {
+    "clang": "Install Clang with its C++ driver for the host SIL presets.",
     "cmake": (
         "REQUIRED to configure. Install CMake 3.22 or newer:\n"
         "           brew install cmake | apt install cmake | choco install cmake"
@@ -116,9 +119,9 @@ INSTALL_HINTS = {
         "           brew install ninja | apt install ninja-build | choco install ninja"
     ),
     "arm-none-eabi-gcc": (
-        "REQUIRED to build node firmware. GNU Arm Embedded toolchain:\n"
-        "           macOS:   brew install arm-none-eabi-gcc\n"
-        "           Linux:   sudo apt install gcc-arm-none-eabi libnewlib-arm-none-eabi\n"
+        "Use the Arm GNU Toolchain with Newlib and its nano and nosys specs.\n"
+        "           macOS:   brew install --cask gcc-arm-embedded\n"
+        "           Linux:   sudo apt install gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi\n"
         "           Windows: choco install gcc-arm-embedded  (or winget install Arm.GnuArmEmbeddedToolchain)"
     ),
     "STM32_Programmer_CLI": (
@@ -150,14 +153,31 @@ INSTALL_HINTS = {
 
 
 
-def tool_version(argv: list[str]) -> str:
+def _first_line(argv: list[str]) -> str:
     try:
         out = subprocess.run(
             argv, capture_output=True, text=True, timeout=15, check=False
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, UnicodeError, subprocess.SubprocessError):
         return ""
-    return (out.stdout or out.stderr).strip().splitlines()[0] if (out.stdout or out.stderr) else ""
+    if out.returncode:
+        return ""
+    lines = (out.stdout.strip() or out.stderr.strip()).splitlines()
+    return lines[0] if lines else ""
+
+
+def _missing_runtime(gcc: Path, targets: set[tuple[str, str]]) -> list[str]:
+    """Ask GCC for the files selected by each distinct root Arm ABI."""
+    missing = []
+    for cpu, fpu in sorted(targets):
+        flags = [str(gcc), f"-mcpu={cpu}", "-mthumb"]
+        if fpu:
+            flags.extend([f"-mfpu={fpu}", "-mfloat-abi=hard"])
+        for name in ("nano.specs", "nosys.specs", "libc_nano.a", "libnosys.a"):
+            result = _first_line([*flags, f"-print-file-name={name}"])
+            if not result or result == name or not Path(result).is_file():
+                missing.append(f"{cpu} {name}")
+    return missing
 
 
 def _find_installed(patterns: list[str | Path]) -> Path | None:
@@ -193,89 +213,145 @@ def check_streamlit() -> bool:
         return False
 
 
-def main(*, build_only: bool = False) -> int:
-    print()
-    print("X19 Embedded - build prerequisites" if build_only else "X19 Embedded - build and flash prerequisites")
-    print("=" * 45)
-    print()
+def _check_tools(scope: str) -> dict:
+    tools = {}
 
-    missing_required: list[str] = []
-    missing_optional: list[str] = []
-    rows: list[tuple[str, str, bool]] = []
+    def record(name, detail="", *, path=None, error="", required=True):
+        tools[name] = {
+            "required": required, "ok": not error, "detail": detail, "error": error,
+            "path": str(path) if path else None,
+        }
 
-    rows.append(("cmake", tool_version(["cmake", "--version"]), bool(shutil.which("cmake"))))
-    rows.append(("ninja", tool_version(["ninja", "--version"]), bool(shutil.which("ninja"))))
-    arm_path, arm_on_path = find_arm_gcc()
-    if arm_path:
-        arm_ver = tool_version([str(arm_path), "--version"])
-        arm_detail = arm_ver if arm_on_path else f"{arm_ver} (at {arm_path}; restart terminal for PATH)"
-        rows.append(("arm-none-eabi-gcc", arm_detail, True))
-    else:
-        rows.append(("arm-none-eabi-gcc", "", False))
+    targets = set()
+    try:
+        project = json.loads((REPO_ROOT / "CMakePresets.json").read_text(encoding="utf-8"))
+        minimum = project["cmakeMinimumRequired"]
+        cmake_min = tuple(int(minimum[key]) for key in ("major", "minor", "patch"))
+        if scope != "host":
+            for preset in project["configurePresets"]:
+                settings = preset.get("cacheVariables", {})
+                if cpu := settings.get("X19_ARM_CPU"):
+                    targets.add((cpu, settings.get("X19_ARM_FPU", "")))
+            if not targets:
+                raise ValueError("No Arm CPU configured")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        record("CMakePresets.json", error=f"Cannot read project requirements ({exc})")
+        cmake_min = None
 
-    rows.append(("python", sys.version.split()[0], True))
-    if not build_only:
+    def command(name, path, *, required=True):
+        if not path:
+            record(name, error="Executable not found", required=required)
+            return
+        version = _first_line([str(path), "--version"])
+        error = ""
+        if not version:
+            error = "--version failed or printed no version"
+        elif cmake_min and name in ("cmake", "ctest"):
+            match = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", version)
+            if not match or tuple(map(int, match.groups())) < cmake_min:
+                error = f"Requires {'.'.join(map(str, cmake_min))} or newer, found {version}"
+        record(name, version, path=path, error=error, required=required)
+
+    for name in ("cmake", "ctest", "ninja", "clang", "clang++"):
+        command(name, shutil.which(name))
+    record("python", sys.version.split()[0], path=sys.executable)
+
+    if scope != "host":
+        gcc, on_path = find_arm_gcc()
+        command("arm-none-eabi-gcc", gcc)
+        if gcc and not on_path:
+            tools["arm-none-eabi-gcc"]["detail"] += f" (add {gcc.parent} to PATH)"
+        if cmake_min and gcc and tools["arm-none-eabi-gcc"]["ok"]:
+            missing = _missing_runtime(gcc, targets)
+            record("arm-runtime", "Arm specs and Newlib", error=", ".join(missing))
+        # Offline ELF checks call the binutils by name, independently of CMake.
+        for tool in ("g++", "nm", "objcopy", "objdump", "size"):
+            name = f"arm-none-eabi-{tool}"
+            command(name, shutil.which(name))
+
+    if scope == "full":
+        # Check installation only. Never enumerate devices or launch a programmer.
         programmer = find_cube_programmer()
-        rows.append(("STM32_Programmer_CLI", str(programmer or ""), programmer is not None))
+        record("STM32_Programmer_CLI", str(programmer or ""), path=programmer,
+               error="" if programmer else "Executable not found")
         try:
-            import serial
+            import serial.tools.list_ports
         except ImportError:
-            rows.append(("pyserial", "", False))
+            record("pyserial", error="Serial monitor module unavailable")
         else:
-            rows.append(("pyserial", getattr(serial, "__version__", "installed"), True))
-
-    for name, detail, present in rows:
-        if present:
-            print(f"  [ ok ]   {name:<22} {detail}")
-        else:
-            print(f"  [MISS]  {name:<22} {INSTALL_HINTS[name]}")
-            missing_required.append(name)
+            record("pyserial", getattr(serial, "__version__", "installed"))
 
     if check_streamlit():
-        print(f"  [ ok ]   {'streamlit':<22} dashboard UI can be tested")
+        record("streamlit", "Module found", required=False)
     else:
-        print(f"  [opt]   {'streamlit':<22} {INSTALL_HINTS['streamlit']}")
-        missing_optional.append("streamlit")
+        record("streamlit", error="Module not found", required=False)
 
-    clang_fmt = shutil.which("clang-format")
-    if not clang_fmt:
-        for cand in (Path(r"C:\msys64\ucrt64\bin\clang-format.exe"), Path(r"C:\Program Files\LLVM\bin\clang-format.exe")):
-            if cand.is_file():
-                clang_fmt = str(cand)
-                break
-    if clang_fmt:
-        print(f"  [ ok ]   {'clang-format':<22} {tool_version([clang_fmt, '--version'])}")
+    formatter = shutil.which("clang-format")
+    if not formatter and platform_key() == "Windows":
+        formatter = _find_installed([Path(r"C:\msys64\ucrt64\bin\clang-format.exe"),
+                                     Path(r"C:\Program Files\LLVM\bin\clang-format.exe")])
+    command("clang-format", formatter, required=False)
+    command("ccache", shutil.which("ccache"), required=False)
+    failed = [name for name, info in tools.items() if not info["ok"] and info["required"]]
+    optional = [name for name, info in tools.items() if not info["ok"] and not info["required"]]
+    return {"scope": scope, "ok": not failed, "tools": tools, "failed_required": failed, "failed_optional": optional}
+
+
+def main(*, build_only: bool = False, host_only: bool = False, compact: bool = False, json_output: bool = False) -> int:
+    scope = "host" if host_only else "build" if build_only else "full"
+    report = _check_tools(scope)
+    result = 0 if report["ok"] else 1
+    if json_output:
+        print(json.dumps(report, separators=(",", ":")))
+        return result
+
+    failed, optional = report["failed_required"], report["failed_optional"]
+    if compact or os.getenv("ROV_COMPACT") == "1":
+        status = "passed" if report["ok"] else "failed"
+        print(f"{scope.capitalize()} prerequisites {status} ({len(failed)} required and {len(optional)} optional unavailable).")
+        for name in failed:
+            print(f"  {name}  {report['tools'][name]['error']}")
+        return result
+
+    title = {"host": "host SIL", "build": "build", "full": "build and flash"}[scope]
+    print(f"\nX19 Embedded - {title} prerequisites\n{'=' * 45}\n")
+    hints = {}
+    for name, row in report["tools"].items():
+        if row["ok"]:
+            print(f"  [ ok ]   {name:<23} {row['detail']}")
+        else:
+            tag = "MISS" if row["required"] else "opt"
+            print(f"  [{tag:>4}]   {name:<23} {row['error']}")
+            key = {"clang++": "clang", "ctest": "cmake"}.get(name, name)
+            if name.startswith("arm-none-eabi-") or name == "arm-runtime":
+                key = "arm-none-eabi-gcc"
+            if key in INSTALL_HINTS:
+                hints[key] = INSTALL_HINTS[key]
+    for key, hint in hints.items():
+        print(f"\n{key}  {hint}")
+    if failed:
+        print(f"\n{len(failed)} required tool(s) unavailable ({', '.join(failed)}).")
     else:
-        print(f"  [opt]   {'clang-format':<22} {INSTALL_HINTS['clang-format']}")
-        missing_optional.append("clang-format")
+        print("\nAll required tools are present.")
+        if optional:
+            print(f"{len(optional)} optional item(s) unavailable ({', '.join(optional)}).")
+        print("Run ./rov test --compact for the native SIL suite.")
+    return result
 
-    ccache_bin = shutil.which("ccache")
-    if ccache_bin:
-        print(f"  [ ok ]   {'ccache':<22} {tool_version([ccache_bin, '--version'])}")
-    else:
-        print(f"  [opt]   {'ccache':<22} {INSTALL_HINTS['ccache']}")
-        missing_optional.append("ccache")
 
-    print()
-    if missing_required:
-        print(f"{len(missing_required)} REQUIRED tool(s) missing: {', '.join(missing_required)}")
-        print()
-        return 1
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--host-only", action="store_true", help="Check only the native SIL environment")
+    scope.add_argument("--build-only", action="store_true", help="Check native and ARM builds without hardware tools")
+    parser.add_argument("--compact", action="store_true", help="Summarize and show only required failures")
+    parser.add_argument("--json", action="store_true", help="Print one JSON report with tool paths and failures")
 
-    print("All required tools are present.")
-    if missing_optional:
-        print(f"{len(missing_optional)} optional item(s) missing: {', '.join(missing_optional)}")
-    print()
-    print("Next: Terminal > Run Task > Build: Host SIL (Debug), or one of the Build: Node tasks.")
-    if not build_only:
-        print("Before flashing anything, run 'Flash: Read back and verify (no write)' to see what is attached.")
-    print()
-    return 0
+
+def from_args(args: argparse.Namespace) -> int:
+    return main(build_only=args.build_only, host_only=args.host_only, compact=args.compact, json_output=args.json)
 
 
 if __name__ == "__main__":
-    import argparse
-
     parser = argparse.ArgumentParser(description="Check X19 development prerequisites")
-    parser.add_argument("--build-only", action="store_true", help="Omit programmer and serial monitor checks")
-    raise SystemExit(main(build_only=parser.parse_args().build_only))
+    add_arguments(parser)
+    raise SystemExit(from_args(parser.parse_args()))

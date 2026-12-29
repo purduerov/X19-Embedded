@@ -95,7 +95,9 @@ def unpack_sil_can_frame(buffer: bytes) -> Tuple[int, int, int, bytes]:
 
 def run_rov_cli(args: list[str], timeout: float = 60.0) -> subprocess.CompletedProcess:
     """Only launch offline commands. Device dispatch and generators use mocks below."""
-    if args[:1] not in (["build"], ["test"]) and args not in (["check", "--build-only"], ["--help"], ["format", "--help"]):
+    if args[:1] not in (["build"], ["test"]) and args not in (
+        ["check", "--build-only"], ["check", "--build-only", "--json"], ["--help"], ["format", "--help"],
+    ):
         raise ValueError(f"Not an offline CLI command: {args!r}")
     cmd = [sys.executable, str(REPO_ROOT / "rov.py")] + args
     env = os.environ.copy()

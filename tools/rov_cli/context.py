@@ -112,6 +112,8 @@ def show_context(topic: str) -> None:
     query = topic.strip().casefold()
     if query in ("stm32c542", "stm32c542cct6", "stm32c5_mx2"):
         query = "c542"
+    if query in ("check", "prerequisites", "prereqs", "toolchain"):
+        query = "check_prereqs"
     if query:
         hits = _lookup(query)
     else:
@@ -119,7 +121,10 @@ def show_context(topic: str) -> None:
         print("Use context <symbol or topic> for source locations. See docs/INDEX.md for guides.")
     launcher = r".\rov.bat" if os.name == "nt" else "./rov"
     python = "python" if os.name == "nt" else "python3"
-    if query in ("bootloader", "can_flash", "firmware_image", "prepare_image"):
+    if query == "check_prereqs":
+        print(f"{launcher} check --host-only --compact")
+        print(f"{launcher} check --build-only --compact")
+    elif query in ("bootloader", "can_flash", "firmware_image", "prepare_image"):
         print(f"{python} -m unittest tests.test_can_flash tests.test_firmware_image")
     elif query in ("size", "stack"):
         print(f"{python} -m unittest tests.test_rov_size")

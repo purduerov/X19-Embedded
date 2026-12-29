@@ -4,32 +4,33 @@ This workflow coordinates host Software-in-the-Loop (SIL) simulation, ST-Link de
 
 ## Install once (Prerequisites & Toolchain Setup)
 
-Use CMake 3.22 or newer and Ninja for host and M4 development. The C542 project requires CMake 3.30 or newer and [ST packs](cubemx2_workflow.md). Host simulation uses a native compiler. Cross-builds use Arm GNU. Programming requires STM32CubeProgrammer.
+Use CMake 3.22 or newer and Ninja for host and M4 development. The C542 project requires CMake 3.30 or newer and [ST packs](cubemx2_workflow.md). The host presets use Clang and clang++. On macOS, install the Xcode Command Line Tools for these drivers. Cross-builds use Arm GNU. Programming requires STM32CubeProgrammer.
 
 - **macOS (Apple Silicon & Intel)**:
   ```bash
-  brew install cmake ninja arm-none-eabi-gcc
+  brew install cmake ninja
+  brew install --cask gcc-arm-embedded
   pip3 install -r requirements.txt
   # Install STM32CubeProgrammer from ST: https://www.st.com/en/development-tools/stm32cubeprog.html
-  # (If Gatekeeper blocks installer: sudo xattr -cr ~/Downloads/SetupSTM32CubeProgrammer.app)
   ```
 - **Windows (PowerShell)**:
   ```powershell
-  choco install cmake ninja gcc-arm-embedded
+  choco install cmake ninja llvm gcc-arm-embedded
   pip install -r requirements.txt
   # Install STM32CubeProgrammer from ST (default path: C:\Program Files\STMicroelectronics\...)
   ```
 - **Linux (Ubuntu / Debian / WSL2)**:
   ```bash
-  sudo apt update && sudo apt install -y cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi build-essential python3-pip
+  sudo apt update && sudo apt install -y cmake ninja-build clang gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi build-essential python3-pip
   pip3 install -r requirements.txt
   sudo usermod -a -G dialout $USER
   ```
 
-To verify your installation at any time, run the built-in prerequisite checker:
+Use the [prerequisite checks](../README.md#7-rov-check---development-environment) for the environment you plan to use.
 ```bash
+python rov.py check --host-only --compact
+python rov.py check --build-only --json
 python rov.py check
-# Or: python tools/check_prereqs.py
 ```
 
 In VS Code install the recommended extensions: **STM32CubeIDE for Visual Studio Code**, **CMake Tools**, and **C/C++**. The flash tasks and `rov` CLI automatically search standard installation paths for `STM32_Programmer_CLI`.

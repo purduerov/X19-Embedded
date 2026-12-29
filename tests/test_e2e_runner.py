@@ -20,8 +20,9 @@ class OfflineTests(unittest.TestCase):
         with (
             patch.object(check_prereqs, "find_cube_programmer", side_effect=AssertionError("queried programmer")),
             patch.object(check_prereqs, "find_arm_gcc", return_value=(Path("arm-none-eabi-gcc"), True)),
+            patch.object(check_prereqs, "_missing_runtime", return_value=[]),
             patch.object(check_prereqs.shutil, "which", side_effect=lambda name: name),
-            patch.object(check_prereqs, "tool_version", return_value="version"),
+            patch.object(check_prereqs, "_first_line", return_value="version 3.22.0"),
             redirect_stdout(io.StringIO()) as output,
         ):
             self.assertEqual(check_prereqs.main(build_only=True), 0)

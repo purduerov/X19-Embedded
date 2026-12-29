@@ -26,13 +26,18 @@ For the recommended VS Code build, host SIL, ST-Link dev-bench bring-up, and veh
 
 ## 2. Prerequisites & Toolchain Setup
 
-Before running the `rov` CLI or compiling firmware, install the prerequisites for your host platform:
+For host SIL tests, start with Python, CMake, Ninja and Clang including
+`clang++`. Check them with `./rov check --host-only --compact`. On macOS
+the Xcode Command Line Tools provide Clang. Firmware builds also use the
+[Arm GNU Toolchain](https://formulae.brew.sh/cask/gcc-arm-embedded)
+with Newlib. Install STM32CubeProgrammer only for hardware workflows.
 
 ### macOS (Apple Silicon M1/M2/M3/M4 & Intel)
 
 ```bash
 # 1. Install CMake, Ninja, and ARM GCC cross-compiler via Homebrew:
-brew install cmake ninja arm-none-eabi-gcc
+brew install cmake ninja
+brew install --cask gcc-arm-embedded
 
 # 2. Install Python serial monitor dependency:
 pip3 install -r requirements.txt
@@ -41,8 +46,6 @@ pip3 install -r requirements.txt
 # 3. Flashing Tool (STM32CubeProgrammer):
 # Download the macOS installer from ST:
 #   https://www.st.com/en/development-tools/stm32cubeprog.html
-# If macOS Gatekeeper blocks running SetupSTM32CubeProgrammer.app, strip the quarantine flag:
-#   sudo xattr -cr ~/Downloads/SetupSTM32CubeProgrammer.app
 # The 'rov' CLI auto-detects STM32_Programmer_CLI inside the application bundle.
 ```
 
@@ -50,7 +53,7 @@ pip3 install -r requirements.txt
 
 ```powershell
 # 1. Install CMake, Ninja, and ARM GCC (via Chocolatey or winget):
-choco install cmake ninja gcc-arm-embedded
+choco install cmake ninja llvm gcc-arm-embedded
 # Or install STM32CubeCLT (Command Line Toolchain):
 #   https://www.st.com/en/development-tools/stm32cubeclt.html
 
@@ -66,7 +69,7 @@ pip install -r requirements.txt
 
 ```bash
 # 1. Install build tools, native compiler, and ARM cross-compiler:
-sudo apt update && sudo apt install -y cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi build-essential python3 python3-pip
+sudo apt update && sudo apt install -y cmake ninja-build clang gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi build-essential python3 python3-pip
 
 # 2. Install Python dependencies:
 pip3 install -r requirements.txt
@@ -278,29 +281,27 @@ and replaces hardware access with test doubles.
 The [SIL guide](docs/sil_simulation_guide.md#instrumented-simulation-and-endurance-tests)
 shows how to run longer command, watchdog and reconnect checks.
 
-#### 7. `rov check` - Environment & Toolchain Doctor
-Use the build-only check for offline work. The full check also looks for
-STM32CubeProgrammer and pyserial. Optional tools are listed separately.
+#### 7. `rov check` - Development environment
 
-```bash
-python rov.py check --build-only
-python rov.py check
-```
-Example output:
-```text
-X19 Embedded - build and flash prerequisites
-=============================================
-  [ ok ]   cmake                  cmake version 4.3.1
-  [ ok ]   ninja                  1.13.2
-  [ ok ]   arm-none-eabi-gcc      arm-none-eabi-gcc.EXE (GNU Tools for STM32 14.3...)
-  [ ok ]   STM32_Programmer_CLI   C:\ST\STM32CubeCLT_1.22.0\STM32CubeProgrammer\...
-  [ ok ]   python                 3.14.0
-  [ ok ]   pyserial               3.5
-  [ ok ]   streamlit              dashboard UI can be tested
-  [ ok ]   clang-format           clang-format version 22.1.3
-  [ ok ]   ccache                 compiler cache for fast rebuilds across targets
+| Command | Checks |
+| --- | --- |
+| `./rov check --host-only` | Python, CMake, CTest, Ninja and the Clang C and C++ drivers for native SIL |
+| `./rov check --build-only` | Host tools plus the Arm compilers, binary tools and the specs and Newlib files for each root Arm preset |
+| `./rov check` | All of the above plus STM32CubeProgrammer and pyserial installation |
 
-All required tools are present.
+These commands leave devices alone. Run `./rov context check` for source
+locations and the two offline checks. The [C542 project](docs/cubemx2_workflow.md)
+also requires CMake 3.30 or newer and its vendor packs. Check its build separately.
+
+Use `--compact` or `ROV_COMPACT=1` for a summary with any required failures.
+Use `--json` for tool paths, versions and the required and optional failures.
+Both `rov` and `python tools/check_prereqs.py` accept these options. They
+return 1 when a required check fails. Optional tools such as ccache can
+be absent on a successful run.
+
+```sh
+./rov check --host-only --compact
+./rov check --build-only --json
 ```
 
 #### 8. `rov can` - Unified CAN Bus Tooling (Real & SIL Bridge)

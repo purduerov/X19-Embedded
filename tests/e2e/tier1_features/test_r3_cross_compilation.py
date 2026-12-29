@@ -1,11 +1,12 @@
 """Tier 1 Feature Coverage: R3 Hardware Target Cross-Compilation.
 
-Tests that all active hardware targets (g474, f411, stm32c5_mx2) cross-compile cleanly
+Tests that all active hardware targets (g474, f411, f446, stm32c5_mx2) cross-compile cleanly
 into valid 32-bit ARM ELF binaries.
 """
 
 from __future__ import annotations
 
+import json
 import struct
 import unittest
 from pathlib import Path
@@ -44,29 +45,25 @@ def _verify_arm_elf(path: Path) -> tuple[bool, str]:
 class TestR3CrossCompilation(unittest.TestCase):
     """Verify clean cross-compilation for all active vehicle and bench targets."""
 
-    def test_r3_cross_compile_f411_produces_valid_elf(self):
-        """Verify: python rov.py build -b f411 compiles a valid ARM ELF binary."""
-        res = run_rov_cli(["build", "-b", "f411"])
-        self.assertEqual(res.returncode, 0, f"Build f411 failed:\n{res.stderr}\n{res.stdout}")
-        self.assertIn("[SUCCESS]", res.stdout)
+    def _check_bench(self, board: str, node: str, profile: str = "debug") -> None:
+        res = run_rov_cli(["build", "-b", board, "-p", profile])
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        binary = load_config()["nodes"][node][f"binary_{board}"]
+        if profile == "release":
+            binary = binary.replace("arm-m4-debug/", "arm-m4-release/")
+        elf = REPO_ROOT / binary
+        self.assertIn(str(elf), res.stdout.splitlines()[-1])
+        valid, reason = _verify_arm_elf(elf)
+        self.assertTrue(valid, f"{board} {profile} image at {elf} failed: {reason}")
 
-        cfg = load_config()
-        bin_rel = cfg["nodes"]["pi_shield"]["binary_f411"]
-        elf_path = REPO_ROOT / bin_rel
-        is_valid, reason = _verify_arm_elf(elf_path)
-        self.assertTrue(is_valid, f"F411 binary at {bin_rel} is not valid: {reason}")
+    def test_r3_cross_compile_f411_produces_valid_elf(self):
+        self._check_bench("f411", "pi_shield")
+
+    def test_r3_cross_compile_f446_produces_valid_elf(self):
+        self._check_bench("f446", "pi_shield")
 
     def test_r3_cross_compile_g474_produces_valid_elf(self):
-        """Verify: python rov.py build -b g474 compiles a valid ARM ELF binary."""
-        res = run_rov_cli(["build", "-b", "g474"])
-        self.assertEqual(res.returncode, 0, f"Build g474 failed:\n{res.stderr}\n{res.stdout}")
-        self.assertIn("[SUCCESS]", res.stdout)
-
-        cfg = load_config()
-        bin_rel = cfg["nodes"]["control_board"]["binary_g474"]
-        elf_path = REPO_ROOT / bin_rel
-        is_valid, reason = _verify_arm_elf(elf_path)
-        self.assertTrue(is_valid, f"G474 binary at {bin_rel} is not valid: {reason}")
+        self._check_bench("g474", "control_board")
 
     def test_r3_cross_compile_stm32c5_produces_valid_elf(self):
         """Build the actual CubeMX2 vehicle project and check its declared image."""
@@ -80,18 +77,17 @@ class TestR3CrossCompilation(unittest.TestCase):
         self.assertTrue(is_valid, f"C542 image at {elf_path} failed: {reason}")
 
     def test_r3_cross_compile_release_profile(self):
-        """Verify: python rov.py build -b f411 -p release compiles with release profile."""
-        res = run_rov_cli(["build", "-b", "f411", "-p", "release"])
-        self.assertEqual(res.returncode, 0, f"Release build failed:\n{res.stderr}\n{res.stdout}")
-        self.assertIn("[SUCCESS]", res.stdout)
+        self._check_bench("f411", "pi_shield", "release")
 
     def test_r3_toolchain_prerequisites_check(self):
-        """Verify: check command validates arm-none-eabi-gcc and cmake availability."""
-        res = run_rov_cli(["check", "--build-only"])
-        self.assertEqual(res.returncode, 0, f"Prerequisites check failed:\n{res.stderr}\n{res.stdout}")
-        self.assertIn("arm-none-eabi-gcc", res.stdout)
-        self.assertIn("cmake", res.stdout)
-        self.assertIn("ninja", res.stdout)
+        res = run_rov_cli(["check", "--build-only", "--json"])
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        report = json.loads(res.stdout)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["scope"], "build")
+        for tool in ("arm-none-eabi-gcc", "arm-none-eabi-nm", "cmake", "ninja", "clang++"):
+            self.assertTrue(report["tools"][tool]["ok"])
+        self.assertNotIn("STM32_Programmer_CLI", report["tools"])
 
 
 if __name__ == "__main__":
