@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import re
 import subprocess
-from pathlib import Path
 
-from .config import REPO_ROOT
+from .config import REPO_ROOT, TEST_NODES, TEST_SUITES
 from .memory import _parse_lessons
 
 
@@ -58,9 +57,9 @@ def _matches(query: str, patterns: tuple[str, ...], limit: int) -> list[str]:
                             location = f"{name}:{number}"
                             rank = 3
             if location:
-                matches.append((rank, location))
-    matches.sort(key=lambda item: (item[0], item[1].count("/"), item[1]))
-    return [location for _, location in matches[:limit]]
+                # Put firmware and its tests ahead of sample symbol names in CLI help.
+                matches.append((rank, path.suffix == ".py", name.count("/"), location))
+    return [match[-1] for match in sorted(matches)[:limit]]
 
 
 def _lookup(query: str) -> str:
@@ -82,6 +81,10 @@ def _lookup(query: str) -> str:
     elif not hits:
         print("No matches in the source and guide index.")
 
+    if query in TEST_NODES:
+        return f" --node {query}"
+    if query in TEST_SUITES:
+        return f" --suite {query}"
     if any(name.startswith("boards/") and query in name.split("/")[1] for name in hits):
         return " --suite bsp"
     for name in hits:

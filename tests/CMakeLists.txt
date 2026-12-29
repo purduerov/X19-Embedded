@@ -18,7 +18,6 @@ add_library(rov_mocks OBJECT
     mocks/mock_physics.c
     harness/sil_clock.c
 )
-add_library(x19_mocks ALIAS rov_mocks)
 
 target_include_directories(rov_mocks PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/mocks
@@ -47,34 +46,33 @@ function(x19_add_node_test)
     if(N_SUITE)
         set_property(TEST ${N_NAME} APPEND PROPERTY LABELS "suite:${N_SUITE}")
     endif()
+    if("rov_unity" IN_LIST N_LIBS)
+        # Keep the case labels used by rov test -k in sync with the Unity harness.
+        foreach(source IN LISTS N_SOURCES)
+            get_filename_component(source_path "${source}" ABSOLUTE)
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source_path}")
+            file(STRINGS "${source_path}" calls REGEX "^[ \t]*ROV_RUN_TEST\\(")
+            foreach(call IN LISTS calls)
+                if(call MATCHES "ROV_RUN_TEST\\([ \t]*([A-Za-z_][A-Za-z_0-9]*)[ \t]*\\)")
+                    set_property(TEST ${N_NAME} APPEND PROPERTY LABELS "case:${CMAKE_MATCH_1}")
+                endif()
+            endforeach()
+        endforeach()
+    endif()
 endfunction()
 
 # Vendored Unity test framework (ThrowTheSwitch/Unity v2.6.0, MIT)
 add_library(rov_unity STATIC vendor/unity/unity.c)
 target_include_directories(rov_unity PUBLIC vendor/unity)
 
-# Unity test framework smoke check
-add_executable(test_unity_smoke test_unity_smoke.c)
-target_link_libraries(test_unity_smoke PRIVATE rov_unity)
-add_test(NAME test_unity_smoke COMMAND test_unity_smoke)
-
-# ROV_TEST_MAIN filter harness (ROV_TEST_MAIN / ROV_RUN_TEST macros)
-add_executable(test_rov_test_main test_rov_test_main.c)
-target_include_directories(test_rov_test_main PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_rov_test_main PRIVATE rov_unity)
-add_test(NAME test_rov_test_main COMMAND test_rov_test_main)
-
-add_executable(test_sil_clock test_sil_clock.c)
-add_executable(test_sil_vehicle
-    test_sil_vehicle.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/harness/sil_vehicle.c
+# Unity harness and simulated vehicle checks
+x19_add_node_test(NAME test_unity_smoke SOURCES test_unity_smoke.c LIBS rov_unity)
+x19_add_node_test(NAME test_rov_test_main SOURCES test_rov_test_main.c LIBS rov_unity)
+x19_add_node_test(NAME test_sil_clock SOURCES test_sil_clock.c LIBS rov_unity rov_mocks)
+x19_add_node_test(NAME test_sil_vehicle
+    SOURCES test_sil_vehicle.c harness/sil_vehicle.c
+    LIBS rov_unity rov_mocks
 )
-target_include_directories(test_sil_vehicle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/harness)
-target_link_libraries(test_sil_vehicle PRIVATE rov_unity rov_mocks)
-add_test(NAME test_sil_vehicle COMMAND test_sil_vehicle)
-target_include_directories(test_sil_clock PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/harness)
-target_link_libraries(test_sil_clock PRIVATE rov_unity rov_mocks)
-add_test(NAME test_sil_clock COMMAND test_sil_clock)
 
 # Core Shared Library Tests
 x19_add_node_test(NAME test_can_protocol SUITE shared
@@ -97,7 +95,7 @@ x19_add_node_test(NAME test_throttle_ramp SUITE shared
 
 x19_add_node_test(NAME test_safety SUITE safety
     SOURCES test_safety.c
-    LIBS rov_shared
+    LIBS rov_unity rov_shared
 )
 
 x19_add_node_test(NAME test_i2c_recovery SUITE shared

@@ -72,6 +72,12 @@ class TestSuiteManifest(unittest.TestCase):
                 self.assertEqual(_ctest_suites("-L", "^target$", "-L", f"^node:{node}$", "-L", "^suite:bsp$"),
                                  expected)
 
+    def test_unity_cases_are_addressable_without_running_unrelated_suites(self):
+        self.assertEqual(_ctest_suites("-L", "^case:.*heartbeat"), {"test_safety"})
+        self.assertEqual(_ctest_suites("-L", "^case:.*beta"), {"test_rov_test_main"})
+        self.assertEqual(_ctest_suites("-L", "^case:.*beta", "-L", "^suite:safety$"), set())
+        self.assertEqual(_ctest_suites("-L", "^case:.*no_such_unity_case"), set())
+
 
 if __name__ == "__main__":
     unittest.main()

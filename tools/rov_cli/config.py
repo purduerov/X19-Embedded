@@ -29,6 +29,9 @@ if sys.platform == "win32":
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CONFIG_PATH = REPO_ROOT / "rov.toml"
+TEST_NODES = ("pi_shield", "control_board", "power_slab", "pi_core")
+TEST_SUITES = ("app", "driver", "shared", "integration", "safety", "power",
+               "fuzz", "burnin", "bsp", "services", "gateway")
 
 
 def parse_ioc_info(ioc_file: Path | str) -> dict[str, str]:
@@ -424,9 +427,12 @@ def _run_compact(cmd: list[str], cwd: Path, env: dict[str, str]) -> None:
         sys.exit(result.returncode)
 
 
-def run_cmd(cmd: list[str], cwd: Path = REPO_ROOT, *, compact: bool = False) -> None:
+def run_cmd(cmd: list[str], cwd: Path = REPO_ROOT, *, compact: bool = False,
+            env_overrides: dict[str, str] | None = None) -> None:
     """Execute a system command in the given directory with colored terminal logs."""
     env = os.environ.copy()
+    if env_overrides:
+        env.update(env_overrides)
     msys_bin = Path("C:/msys64/ucrt64/bin")
     if msys_bin.is_dir():
         env["PATH"] = str(msys_bin) + os.pathsep + env.get("PATH", "")

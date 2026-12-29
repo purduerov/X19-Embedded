@@ -229,6 +229,24 @@ class TestCTestSelection(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-E") + 1], "^target_bsp_")
         self.assertIn("--no-tests=error", cmd)
 
+    def test_case_filter_is_literal_and_only_applies_to_the_test_process(self):
+        with patch.dict(os.environ, ROV_TEST_FILTER="prior"), patch.object(
+            sys, "argv", ["rov", "test", "-k", "test.a", "--suite", "safety"]
+        ), patch.object(cli, "run_cmd") as run:
+            cli.main()
+            cmd = run.call_args.args[0]
+            self.assertIn(r"^case:.*test\.a", cmd)
+            self.assertIn("^suite:safety$", cmd)
+            self.assertIn("--no-tests=error", cmd)
+            self.assertEqual(run.call_args.kwargs["env_overrides"], {"ROV_TEST_FILTER": "test.a"})
+            self.assertEqual(os.environ["ROV_TEST_FILTER"], "prior")
+            for invocation in run.call_args_list[:-1]:
+                self.assertNotIn("env_overrides", invocation.kwargs)
+
+    def test_environment_case_filter_is_not_ignored_during_selection(self):
+        with patch.dict(os.environ, ROV_TEST_FILTER="test_beta"):
+            self.assertIn("^case:.*test_beta", self.command())
+
     def test_compact_does_not_suppress_failed_assertions(self):
         for flags, env in [(["--compact"], "0"), ([], "1")]:
             with self.subTest(flags=flags), patch.dict(os.environ, ROV_COMPACT=env), patch.object(

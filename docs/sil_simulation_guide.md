@@ -287,6 +287,13 @@ For automated continuous integration, long-term stability runs, and rapid batch 
 
 CTest registers the following host suites. Section 7.8 covers the additional startup and board-I/O checks.
 
+Use `python rov.py test -R '^test_safety$' --compact` to run the entire safety
+executable. Use `python rov.py test -k heartbeat --compact` for the Unity
+watchdog case. CMake derives `case:` labels from `ROV_RUN_TEST` calls.
+The CLI selects matching executables first and then filters cases in the
+Unity process. A filter that matches no registered case fails. Use `-R`
+for standalone executables without Unity cases.
+
 | # | Test Target | Description |
 |---|---|---|
 | 1 | `test_unity_smoke` | Unity framework vendoring smoke check |

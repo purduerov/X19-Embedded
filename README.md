@@ -206,6 +206,11 @@ Run the full host suite before handing off a firmware change.
 and a bounded diagnostic on failure. Set `ROV_COMPACT=1` for compact test and
 lint output throughout a session. Unset it and omit `--compact` for full logs.
 
+Use `-R` to select CTest executables by regular expression. Use `-k` for a
+literal, case-sensitive substring of a Unity case registered with `ROV_RUN_TEST`.
+Node, suite, executable and case filters all apply together. An empty
+selection fails.
+
 The following commands compile and run host tests through CTest.
 
 ```bash

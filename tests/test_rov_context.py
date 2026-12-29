@@ -76,9 +76,17 @@ class ContextTests(unittest.TestCase):
                 self.assertLess(len(result), 2200)
                 if topic == "bsp_dshot_init":
                     self.assertIn("shared/include/bsp_actuator.h:", result)
+                    self.assertIn("nodes/node2_control_board/Core/Src/app.c:", result)
+                    self.assertIn("tests/hardware/test_g474_passive.c:", result)
                     self.assertIn("test --suite bsp --compact", result)
                 if topic == "G474":
                     self.assertIn("test --suite bsp --compact", result)
                 if topic == "CAN":
                     self.assertIn("shared/include/can_interface.h", result)
                     self.assertIn("test --suite shared --compact", result)
+
+    def test_exact_node_and_suite_names_take_priority_over_incidental_hits(self):
+        for topic, selector in [("Safety", "--suite safety"), ("power_slab", "--node power_slab"),
+                                ("control_board", "--node control_board")]:
+            with self.subTest(topic=topic):
+                self.assertIn(f"test {selector} --compact", self.render(context.REPO_ROOT, topic))

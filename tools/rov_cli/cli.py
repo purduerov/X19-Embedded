@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 
 from .build import build_target, generate_cubemx
-from .config import REPO_ROOT, load_config, resolve_target, run_cmd
+from .config import REPO_ROOT, TEST_NODES, TEST_SUITES, load_config, resolve_target, run_cmd
 from .discovery import (
     detect_connected_board,
     get_stlink_probes,
@@ -91,13 +92,12 @@ Examples:
     # 6. Test
     test_p = subparsers.add_parser("test", help="Execute Host SIL CTest test suites")
     test_p.add_argument("-R", "--regex", help="Filter test suite by name regex")
-    test_p.add_argument("--node", choices=["pi_shield", "control_board", "power_slab", "pi_core", "all"],
+    test_p.add_argument("--node", choices=[*TEST_NODES, "all"],
                         help="Only run tests labelled node:<node>")
-    test_p.add_argument("--suite", choices=["app", "driver", "shared", "integration", "safety", "power",
-                                            "fuzz", "burnin", "bsp", "services", "gateway"],
+    test_p.add_argument("--suite", choices=TEST_SUITES,
                         help="Only run tests labelled suite:<suite>")
-    test_p.add_argument("-k", "--filter",
-                        help="Unity case-name substring, applied via the ROV_TEST_FILTER env var")
+    test_p.add_argument("-k", "--filter", default=os.environ.get("ROV_TEST_FILTER", ""),
+                        help="Literal case-name substring in Unity suites using ROV_RUN_TEST")
     test_p.add_argument("--target", action="store_true",
                         help="Run the target_* readiness contracts instead of the host SIL suite")
     test_p.add_argument("--preset", default=None, help="Optional CMakePresets build preset")
@@ -290,7 +290,9 @@ Examples:
             cmd += ["-L", f"^suite:{args.suite}$"]
 
         if args.filter:
-            os.environ["ROV_TEST_FILTER"] = args.filter
+            # Select matching executables first. Unity alone returns success
+            # when no case runs and standalone executables ignore this filter.
+            cmd += ["-L", "^case:.*" + re.escape(args.filter)]
 
         if args.preset:
             build_cmds = [["cmake", "--preset", args.preset], ["cmake", "--build", "--preset", args.preset]]
@@ -309,7 +311,7 @@ Examples:
             print("\033[1;32m=== Building & Executing Host SIL CTest Test Suites ===\033[0m")
         for c in build_cmds:
             run_cmd(c, cwd=REPO_ROOT, compact=compact)
-        run_cmd(cmd, cwd=REPO_ROOT, compact=compact)
+        run_cmd(cmd, cwd=REPO_ROOT, compact=compact, env_overrides={"ROV_TEST_FILTER": args.filter})
 
     elif args.command == "devices":
         print("\n\033[1;36m=== Connected ST-Link Probes ===\033[0m")
