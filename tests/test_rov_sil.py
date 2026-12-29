@@ -2,6 +2,7 @@
 
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -10,6 +11,34 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tools.rov_cli import cli, sil_tests
+
+
+class TestDashboardDiscovery(unittest.TestCase):
+    def discover_without_site_packages(self, folder):
+        # Run the real module in a fresh interpreter so an installed Streamlit
+        # or an earlier test's imports cannot hide missing dependencies.
+        return subprocess.run(
+            [sys.executable, "-S", "-m", "unittest", "-v",
+             "tests.sil_stimulus.test_dashboard_app.TestDashboardAppModule"],
+            cwd=cli.REPO_ROOT, env={**os.environ, "PYTHONPATH": folder},
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+
+    def test_absent_streamlit_gives_an_actionable_module_skip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result = self.discover_without_site_packages(folder)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("skipped=1", result.stderr)
+        self.assertIn("pip install", result.stderr)
+        self.assertIn("streamlit", result.stderr)
+
+    def test_streamlit_import_fault_is_an_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "streamlit.py").write_text('raise RuntimeError("broken streamlit installation")\n')
+            result = self.discover_without_site_packages(folder)
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn("RuntimeError: broken streamlit installation", result.stderr)
+        self.assertNotIn("skipped=", result.stderr)
 
 
 class TestSilSelection(unittest.TestCase):

@@ -17,7 +17,7 @@ sending a neutral command, and why the emergency button must call
 that actually reach the wire, so an accidental reversion to the old one-shot UI
 fails here.
 
-Three layers, cheapest first:
+Four layers, cheapest first:
 
 * ``TestDashboardAppModule``      -- the handlers are importable module-level
   functions, so the safety wiring stays testable at all.
@@ -87,28 +87,21 @@ from sil_dashboard_client import (  # noqa: E402  (path setup must precede it)
     conflicting_solenoid_valve,
 )
 
-# Importing the dashboard module pulls in streamlit.  A missing streamlit must
-# skip the whole module rather than error at import time, or a skipped suite
-# would be indistinguishable from a passing one.
-dashboard_app = None
-_DASHBOARD_IMPORT_ERROR: "BaseException | None" = None
+# Keep direct unittest selection working without the optional UI dependency.
+# The strict SIL runner reports module skips as failures.
 try:
-    import dashboard_app  # type: ignore[no-redef]  # noqa: F811
-except Exception as exc:  # noqa: BLE001 - classified immediately below
-    _DASHBOARD_IMPORT_ERROR = exc
+    import dashboard_app
+except ModuleNotFoundError as exc:
+    if exc.name != "streamlit":
+        raise
+    dashboard_app = None
 
 
 def setUpModule() -> None:
-    if _DASHBOARD_IMPORT_ERROR is None:
-        return
-    missing = getattr(_DASHBOARD_IMPORT_ERROR, "name", "") or ""
-    if missing.split(".")[0] == "streamlit" or "streamlit" in str(_DASHBOARD_IMPORT_ERROR):
+    if dashboard_app is None:
         raise unittest.SkipTest(
-            "streamlit is not installed, so tests/sil_dashboard/dashboard_app.py "
-            "cannot be imported. This suite is SKIPPED, not passing. Install it "
-            "with 'pip install streamlit' and re-run."
+            'The dashboard tests need Streamlit. Run python -m pip install "streamlit>=1.40,<2" and retry.'
         )
-    raise _DASHBOARD_IMPORT_ERROR
 
 
 NEUTRAL_PWMS = [NEUTRAL_PWM_US] * 8
@@ -697,14 +690,12 @@ class TestPresetDisplayTarget(unittest.TestCase):
     so nothing here can re-arm an All Stop.
     """
 
-    PILOT_KEYS = dashboard_app.PILOT_SLIDER_KEYS
-
     def test_a_pilot_preset_publishes_the_axes_it_commanded(self):
         client = _RecordingClient(control_state=ControlState.RUNNING)
         state: dict = {}
         self.assertTrue(dashboard_app.pilot_preset(client, 0.5, 0.0, 0.0, 0.0, state=state))
         self.assertEqual(
-            [state[key] for key in self.PILOT_KEYS],
+            [state[key] for key in dashboard_app.PILOT_SLIDER_KEYS],
             [0.5, 0.0, 0.0, 0.0],
             "the panel must display the command the preset just published",
         )
@@ -738,7 +729,7 @@ class TestPresetDisplayTarget(unittest.TestCase):
         state: dict = {}
         dashboard_app.pilot_preset(client, 0.5, 0.0, 0.0, 0.0, state=state)
         calls_before = len(client.calls)
-        displayed = [state[key] for key in self.PILOT_KEYS]
+        displayed = [state[key] for key in dashboard_app.PILOT_SLIDER_KEYS]
         for render in range(3):
             with self.subTest(render=render):
                 self.assertFalse(
