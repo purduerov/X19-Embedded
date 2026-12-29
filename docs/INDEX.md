@@ -16,6 +16,8 @@ Use this index to locate authoritative documentation on demand instead of loadin
 
 ## Simulation & Developer Workflows
 
+- [Offline end-to-end tests](../TEST_INFRA.md) covers isolated builds, loopback tests and strict JSON reports.
+
 - [cubemx2_workflow.md](cubemx2_workflow.md) — STM32CubeMX2 (`1.2.0`) + HAL2 teammate workflow (`rov.py generate stm32c5_mx2`, build, flash, and `--rtt` monitor).
 - [sil_simulation_guide.md](sil_simulation_guide.md) — Host SIL simulation architecture, Python dashboard/stimulus, and Streamlit version contract (`streamlit>=1.40,<2`).
 - [vscode-embedded-workflow.md](vscode-embedded-workflow.md) — VS Code tasks, launch configs, and STM32 debugging setup.

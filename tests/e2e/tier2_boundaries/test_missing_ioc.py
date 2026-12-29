@@ -2,7 +2,6 @@
 
 Tests boundary conditions when .ioc files are absent, corrupted, or contain incomplete
 MicroXplorer peripheral configuration metadata.
-Authoritative source: ORIGINAL_REQUEST.md § R2, PROJECT.md § Boundary Cases.
 """
 
 from __future__ import annotations

@@ -2,28 +2,13 @@
 
 Tests that omitting target arguments defaults cleanly to the configured or
 connected hardware target board and node according to workspace rules.
-Authoritative source: ORIGINAL_REQUEST.md § R1, PROJECT.md § Feature 5.
 """
 
 from __future__ import annotations
 
-import os
 import unittest
 
-from tests.e2e.e2e_context import run_rov_cli
-
-
-def _supports_positional_cli() -> bool:
-    try:
-        from tools.rov_cli.config import load_config, resolve_target
-        cfg = load_config()
-        node, board, file_path = resolve_target(None, None, cfg)
-        return node is not None and board is not None
-    except (ImportError, AttributeError):
-        pass
-
-    res = run_rov_cli(["build", "--help"])
-    return "target" in res.stdout or "[target]" in res.stdout
+from tests.e2e.e2e_context import check_device_dispatch, run_rov_cli
 
 
 class TestR1DefaultFallback(unittest.TestCase):
@@ -31,9 +16,6 @@ class TestR1DefaultFallback(unittest.TestCase):
 
     def test_r1_target_resolver_none_contract(self):
         """Contract: resolve_target(None, None, config) returns configured defaults."""
-        if not _supports_positional_cli() and os.environ.get("ROV_E2E_STRICT") != "1":
-            self.skipTest("Pending Milestone M2: CLI target resolution")
-
         from tools.rov_cli.config import load_config, resolve_target
         cfg = load_config()
 
@@ -47,9 +29,6 @@ class TestR1DefaultFallback(unittest.TestCase):
 
     def test_r1_target_resolver_g474_board_infers_control_board(self):
         """Contract: resolve_target(None, 'g474', config) infers node 'control_board'."""
-        if not _supports_positional_cli() and os.environ.get("ROV_E2E_STRICT") != "1":
-            self.skipTest("Pending Milestone M2: CLI target resolution")
-
         from tools.rov_cli.config import load_config, resolve_target
         cfg = load_config()
 
@@ -60,9 +39,6 @@ class TestR1DefaultFallback(unittest.TestCase):
 
     def test_r1_target_resolver_f411_board_infers_pi_shield(self):
         """Contract: resolve_target(None, 'f411', config) infers node 'pi_shield'."""
-        if not _supports_positional_cli() and os.environ.get("ROV_E2E_STRICT") != "1":
-            self.skipTest("Pending Milestone M2: CLI target resolution")
-
         from tools.rov_cli.config import load_config, resolve_target
         cfg = load_config()
 
@@ -79,10 +55,7 @@ class TestR1DefaultFallback(unittest.TestCase):
 
     def test_r1_default_run_without_arguments_attempts_flash(self):
         """Verify: python rov.py run with no arguments defaults cleanly."""
-        res = run_rov_cli(["run", "-t", "0.1"])
-        # Should not crash with missing argument error; will fail at flash step if no board connected
-        self.assertNotIn("the following arguments are required", res.stderr)
-        self.assertNotIn("unrecognized arguments", res.stderr)
+        check_device_dispatch(["run", "-t", "0.1"], "control_board", "g474", timeout=0.1)
 
 
 if __name__ == "__main__":

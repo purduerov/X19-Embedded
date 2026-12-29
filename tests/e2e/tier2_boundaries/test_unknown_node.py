@@ -2,7 +2,6 @@
 
 Tests boundary conditions when invalid node names, typos, or unsupported node/board
 combinations are supplied to the build system.
-Authoritative source: ORIGINAL_REQUEST.md § R1 & R3, PROJECT.md § Boundary Cases.
 """
 
 from __future__ import annotations
@@ -11,7 +10,6 @@ import unittest
 
 from tests.e2e.e2e_context import run_rov_cli
 from tools.rov_cli.build import build_target
-from tools.rov_cli.config import load_config
 
 
 class TestUnknownNode(unittest.TestCase):
@@ -37,22 +35,8 @@ class TestUnknownNode(unittest.TestCase):
 
     def test_node_not_configured_for_board_rejected(self):
         """Verify: Building a node on a board not in its supported_boards list is cleanly rejected."""
-        cfg = load_config()
-        # Find a node and an unconfigured board
-        nodes = cfg.get("nodes", {})
-        boards = cfg.get("boards", {})
-        if not nodes or not boards:
-            self.skipTest("No nodes/boards configured")
-
-        # Pick first node and find an unsupported board if any
-        for node_name, node_cfg in nodes.items():
-            supported = node_cfg.get("supported_boards", [])
-            for b_name in boards.keys():
-                if b_name not in supported:
-                    with self.assertRaises(SystemExit) as cm:
-                        build_target(node_name, b_name)
-                    self.assertIn("not configured", str(cm.exception).lower())
-                    return
+        with self.assertRaisesRegex(SystemExit, "not configured"):
+            build_target("pi_shield", "stm32c5_mx2")
 
     def test_cli_build_node_typo_diagnostics(self):
         """Verify: Common typos like 'pishield' instead of 'pi_shield' produce clear error."""

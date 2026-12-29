@@ -1,31 +1,43 @@
 """Tier 2 Boundary & Corner Cases: Timeout Handling & Resource Boundaries.
 
 Tests timeout handling across serial monitoring, CAN message reception, and socket operations.
-Authoritative source: ORIGINAL_REQUEST.md § R1 & R4, PROJECT.md § Boundary Cases.
 """
 
 from __future__ import annotations
 
 import socket
+import sys
 import time
 import unittest
+from unittest.mock import patch
 
 from tests.e2e.e2e_context import (
     MockSilTcpServer,
-    run_rov_cli,
+    SIL_CAN_PACKET_SIZE,
     unpack_sil_can_frame,
 )
+from tools.rov_cli import cli, monitor
 
 
 class TestTimeoutHandling(unittest.TestCase):
     """Verify precise timeout handling across monitoring and network transports."""
 
     def test_monitor_timeout_exits_cleanly(self):
-        """Verify: rov monitor with -t 0.1 exits cleanly within 2 seconds."""
-        t_start = time.time()
-        res = run_rov_cli(["monitor", "-t", "0.1"], timeout=5.0)
-        t_elapsed = time.time() - t_start
-        self.assertLess(t_elapsed, 4.0, "Monitor should exit promptly after timeout")
+        """The monitor must close the selected serial port when its time budget expires."""
+        with (
+            patch.object(sys, "argv", ["rov", "monitor", "--port", "test-port", "-t", "0.1"]),
+            patch.object(cli, "get_stlink_probes", side_effect=AssertionError("USB discovery")),
+            patch.object(monitor, "time") as clock,
+            patch.object(monitor, "serial") as serial,
+            patch.object(sys, "stdout"),
+        ):
+            clock.monotonic.side_effect = [0, 0.05, 0.1]
+            port = serial.Serial.return_value
+            port.read.return_value = b""
+            cli.main()
+            serial.Serial.assert_called_once_with("test-port", 115200, timeout=0.1)
+            port.read.assert_called_once()
+            port.close.assert_called_once()
 
     def test_can_receive_message_timeout_returns_safely(self):
         """Verify: Socket receiving CAN packet returns None/times out rather than hanging indefinitely."""
@@ -37,10 +49,10 @@ class TestTimeoutHandling(unittest.TestCase):
             client.settimeout(0.2)
 
             # Read from server when no packets are sent
-            t_start = time.time()
+            t_start = time.monotonic()
             with self.assertRaises(socket.timeout):
                 client.recv(1024)
-            t_elapsed = time.time() - t_start
+            t_elapsed = time.monotonic() - t_start
 
             self.assertGreaterEqual(t_elapsed, 0.15)
             self.assertLess(t_elapsed, 0.6)
@@ -81,10 +93,8 @@ class TestTimeoutHandling(unittest.TestCase):
             self.assertTrue(server.wait_for_client(2.0), "Server must accept connection")
 
             # Send 5 frames from server
-            from tests.e2e.e2e_context import pack_sil_can_frame
             for i in range(5):
-                packet = pack_sil_can_frame(0x200 + i, bytes([i] * 8))
-                server.send_frame_to_client(0x200 + i, bytes([i] * 8))
+                self.assertTrue(server.send_frame_to_client(0x200 + i, bytes([i] * 8)))
 
             client.settimeout(1.0)
             received_ids = []
@@ -94,10 +104,10 @@ class TestTimeoutHandling(unittest.TestCase):
                 if not chunk:
                     break
                 buf.extend(chunk)
-                while len(buf) >= 73:
-                    _, arb_id, _, _ = unpack_sil_can_frame(bytes(buf[:73]))
+                while len(buf) >= SIL_CAN_PACKET_SIZE:
+                    _, arb_id, _, _ = unpack_sil_can_frame(bytes(buf[:SIL_CAN_PACKET_SIZE]))
                     received_ids.append(arb_id)
-                    del buf[:73]
+                    del buf[:SIL_CAN_PACKET_SIZE]
 
             self.assertEqual(len(received_ids), 5)
             self.assertEqual(received_ids, [0x200, 0x201, 0x202, 0x203, 0x204])

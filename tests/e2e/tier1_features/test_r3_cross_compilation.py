@@ -1,13 +1,11 @@
 """Tier 1 Feature Coverage: R3 Hardware Target Cross-Compilation.
 
-Tests that all active hardware targets (g474, f411, stm32c5) cross-compile cleanly
+Tests that all active hardware targets (g474, f411, stm32c5_mx2) cross-compile cleanly
 into valid 32-bit ARM ELF binaries.
-Authoritative source: ORIGINAL_REQUEST.md § R3, PROJECT.md § Feature 3.
 """
 
 from __future__ import annotations
 
-import os
 import struct
 import unittest
 from pathlib import Path
@@ -43,16 +41,6 @@ def _verify_arm_elf(path: Path) -> tuple[bool, str]:
     return True, "Valid ARM ELF"
 
 
-def _is_stm32c5_target_ready() -> bool:
-    """Check if Milestone 1 has completed the stm32c5 target."""
-    c5_dir = REPO_ROOT / "boards" / "stm32c5"
-    if not (c5_dir / "CMakeLists.txt").is_file():
-        return False
-    # Check if target is recognized by CMake
-    res = run_rov_cli(["build", "-b", "stm32c5"])
-    return res.returncode == 0
-
-
 class TestR3CrossCompilation(unittest.TestCase):
     """Verify clean cross-compilation for all active vehicle and bench targets."""
 
@@ -81,18 +69,15 @@ class TestR3CrossCompilation(unittest.TestCase):
         self.assertTrue(is_valid, f"G474 binary at {bin_rel} is not valid: {reason}")
 
     def test_r3_cross_compile_stm32c5_produces_valid_elf(self):
-        """Verify: python rov.py build -b stm32c5 compiles production STM32C5 binary."""
-        if not _is_stm32c5_target_ready() and os.environ.get("ROV_E2E_STRICT") != "1":
-            self.skipTest("Pending Milestone M1: STM32C5 Target Decoupling & Scaffolding")
-
-        res = run_rov_cli(["build", "-b", "stm32c5"])
-        self.assertEqual(res.returncode, 0, f"Build stm32c5 failed:\n{res.stderr}\n{res.stdout}")
-        self.assertIn("[SUCCESS]", res.stdout)
-
-        found_elfs = list((REPO_ROOT / "build/arm-c542-debug").glob("**/*stm32c5*.elf"))
-        self.assertGreater(len(found_elfs), 0, "Must generate at least one stm32c5 ELF binary")
-        is_valid, reason = _verify_arm_elf(found_elfs[0])
-        self.assertTrue(is_valid, f"STM32C5 binary is not valid: {reason}")
+        """Build the actual CubeMX2 vehicle project and check its declared image."""
+        project = REPO_ROOT / "boards/stm32c5_mx2"
+        if not all((project / p).is_dir() for p in ("arch/cmsis", "stm32c5xx_dfp", "stm32c5xx_drivers", "utilities/syscalls")):
+            self.skipTest("C542 vendor packs missing. See docs/cubemx2_workflow.md")
+        res = run_rov_cli(["build", "control_board", "-b", "stm32c5_mx2"], timeout=180)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        elf_path = REPO_ROOT / load_config()["nodes"]["control_board"]["binary_stm32c5_mx2"]
+        is_valid, reason = _verify_arm_elf(elf_path)
+        self.assertTrue(is_valid, f"C542 image at {elf_path} failed: {reason}")
 
     def test_r3_cross_compile_release_profile(self):
         """Verify: python rov.py build -b f411 -p release compiles with release profile."""
@@ -102,7 +87,7 @@ class TestR3CrossCompilation(unittest.TestCase):
 
     def test_r3_toolchain_prerequisites_check(self):
         """Verify: check command validates arm-none-eabi-gcc and cmake availability."""
-        res = run_rov_cli(["check"])
+        res = run_rov_cli(["check", "--build-only"])
         self.assertEqual(res.returncode, 0, f"Prerequisites check failed:\n{res.stderr}\n{res.stdout}")
         self.assertIn("arm-none-eabi-gcc", res.stdout)
         self.assertIn("cmake", res.stdout)

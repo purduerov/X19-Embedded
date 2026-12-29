@@ -1,10 +1,9 @@
 """Compare time-sync frames with firmware layouts and run the native bus tests."""
 
 import struct
-import subprocess
 import unittest
 
-from tests.e2e.e2e_context import REPO_ROOT, unpack_sil_can_frame
+from tests.e2e.e2e_context import run_rov_cli, unpack_sil_can_frame
 from tools.rov_can import protocol
 
 
@@ -29,16 +28,7 @@ class TestPingPongWorkflow(unittest.TestCase):
     def test_multi_node_bus_and_timesync_sil_suites_pass(self):
         """Verify: Multi-node bus integration and time-sync unit tests pass 100%."""
         for suite_name in ("test_multi_node_bus", "test_timesync"):
-            cmd = [
-                "ctest",
-                "--test-dir",
-                str(REPO_ROOT / "build-native"),
-                "-R",
-                f"^{suite_name}$",
-                "--output-on-failure",
-                "--no-tests=error",
-            ]
-            res = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
+            res = run_rov_cli(["test", "-R", f"^{suite_name}$"], timeout=180)
             self.assertEqual(res.returncode, 0, f"Suite {suite_name} failed:\n{res.stdout}")
             self.assertIn("Passed", res.stdout)
 

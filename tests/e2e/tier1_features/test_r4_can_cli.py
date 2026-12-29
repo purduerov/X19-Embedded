@@ -5,26 +5,15 @@ from __future__ import annotations
 import io
 import socket
 import struct
-import subprocess
 import sys
-import time
 import unittest
 from contextlib import redirect_stderr
-from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tests.e2e.e2e_context import MockSilTcpServer
+from tests.e2e.e2e_context import MockSilTcpServer, run_sil_cli
 
-REPO = Path(__file__).resolve().parents[3]
 ESTOP = b"\xAA\x55\x01"
 NEUTRAL = struct.pack("<8h", *([0] * 8))
-
-
-def rov_can(port: int, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [sys.executable, "rov.py", "can", "--sil", f"127.0.0.1:{port}", *args],
-        cwd=REPO, capture_output=True, text=True, timeout=30,
-    )
 
 
 class TestPwmTimingValidation(unittest.TestCase):
@@ -64,26 +53,28 @@ class TestRovCan(unittest.TestCase):
         return self.server.received_frames
 
     def test_estop_sends_the_real_signature_frame(self):
-        r = rov_can(self.port, "estop")
+        r = run_sil_cli(self.port, "estop")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self._wait_frames(1), [(0x001, ESTOP)])
 
     def test_pwm_out_of_range_is_refused_and_sends_nothing(self):
-        r = rov_can(self.port, "pwm", "1500")
+        r = run_sil_cli(self.port, "pwm", "1500")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        time.sleep(0.2)
+        self.assertTrue(self.server.disconnected.wait(2.0))
         self.assertEqual(self.server.received_frames, [])
 
     def test_zero_pwm_rate_is_a_usage_error_and_sends_nothing(self):
-        r = rov_can(self.port, "pwm", "0", "--hz", "0")
+        r = run_sil_cli(self.port, "pwm", "0", "--hz", "0")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("--hz", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
+        self.assertTrue(self.server.disconnected.wait(2.0))
         self.assertEqual(self.server.received_frames, [])
 
     def test_pwm_ends_on_neutral(self):
-        r = rov_can(self.port, "pwm", "100", "--hz", "50", "-t", "0.2")
+        r = run_sil_cli(self.port, "pwm", "100", "--hz", "50", "-t", "0.2")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.server.disconnected.wait(2.0))
         frames = self._wait_frames(2)
         self.assertGreaterEqual(len(frames), 2)
         self.assertTrue(all(i == 0x100 for i, _ in frames))
@@ -91,7 +82,7 @@ class TestRovCan(unittest.TestCase):
         self.assertEqual(frames[-1][1], NEUTRAL, "must always return thrusters to neutral")
 
     def test_raw_send(self):
-        r = rov_can(self.port, "send", "0x200", "01 02 03")
+        r = run_sil_cli(self.port, "send", "0x200", "01 02 03")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self._wait_frames(1), [(0x200, b"\x01\x02\x03")])
 
@@ -100,9 +91,7 @@ class TestRovCan(unittest.TestCase):
 
         with SilTcpTransport("127.0.0.1", self.port) as t:
             self.assertIsNone(t.receive_message(0.05), "timeout must return None, not block")
-            deadline = time.monotonic() + 3
-            while self.server._client_socket is None and time.monotonic() < deadline:
-                time.sleep(0.02)
+            self.assertTrue(self.server.wait_for_client())
             self.server.send_frame_to_client(0x210, b"\x07" * 17)
             self.assertEqual(t.receive_message(2.0), (0x210, b"\x07" * 17))
 
@@ -120,7 +109,7 @@ class TestRovCan(unittest.TestCase):
         s.bind(("127.0.0.1", 0))
         free = s.getsockname()[1]
         s.close()
-        r = rov_can(free, "estop")
+        r = run_sil_cli(free, "estop")
         self.assertEqual(r.returncode, 2)
         self.assertNotIn("Traceback", r.stderr)
 

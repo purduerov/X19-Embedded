@@ -1,7 +1,6 @@
 """Tier 2 Boundary & Corner Cases: Non-Existent File Handling.
 
 Tests boundary conditions when invalid or missing files are supplied to build/run/flash.
-Authoritative source: ORIGINAL_REQUEST.md § R1, PROJECT.md § Boundary Cases.
 """
 
 from __future__ import annotations
@@ -48,17 +47,11 @@ class TestNonexistentFile(unittest.TestCase):
             build_target("sandbox", "f411", "debug", custom_file=str(special_path))
 
     def test_cli_target_resolver_nonexistent_file_handling(self):
-        """Contract: If resolve_target exists, passing an invalid path ending in .c raises or resolves safely."""
-        try:
-            from tools.rov_cli.config import load_config, resolve_target
-            cfg = load_config()
-            # If target_arg ends in .c but does not exist, resolve_target or build must reject it
-            node, board, resolved = resolve_target("missing_file.c", "f411", cfg)
-            # When resolved, build_target must fail
-            with self.assertRaises(SystemExit):
-                build_target(node, board, "debug", custom_file=resolved)
-        except (ImportError, AttributeError):
-            self.skipTest("Pending Milestone M2: resolve_target implementation")
+        """An unresolved source must fail before configuration begins."""
+        from tools.rov_cli.config import load_config, resolve_target
+        node, board, resolved = resolve_target("missing_file.c", "f411", load_config())
+        with self.assertRaisesRegex(SystemExit, "does not exist"):
+            build_target(node, board, "debug", custom_file=resolved)
 
 
 if __name__ == "__main__":

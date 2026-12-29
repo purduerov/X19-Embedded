@@ -1,210 +1,57 @@
 #!/usr/bin/env python3
-"""Master Test Runner for X19-Embedded End-to-End (E2E) Test Suite.
+"""Run the E2E suite in a disposable copy of the current sources, including local edits."""
 
-Discovers and executes all E2E tests across Tiers 1-4, producing structured
-summary tables and exiting with code 0 on success or 1 on failure.
-
-Usage:
-    python tests/e2e/run_all.py
-    python tests/e2e/run_all.py --tier 1
-    python tests/e2e/run_all.py --tier 2
-    python tests/e2e/run_all.py --tier 3
-    python tests/e2e/run_all.py --tier 4
-    python tests/e2e/run_all.py --strict
-    python tests/e2e/run_all.py --json
-    python tests/e2e/run_all.py -k <test_name_substring>
-"""
-
-from __future__ import annotations
-
-import argparse
-import json
 import os
-import sys
-import time
-import unittest
 from pathlib import Path
-from typing import Any, Dict, List
+import shutil
+import subprocess
+import sys
+import tempfile
 
-# Ensure repository root is on sys.path
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-TIER_DIRS = {
-    1: REPO_ROOT / "tests" / "e2e" / "tier1_features",
-    2: REPO_ROOT / "tests" / "e2e" / "tier2_boundaries",
-    3: REPO_ROOT / "tests" / "e2e" / "tier3_combinations",
-    4: REPO_ROOT / "tests" / "e2e" / "tier4_real_world",
-}
-
-TIER_NAMES = {
-    1: "Tier 1: Feature Coverage",
-    2: "Tier 2: Boundary & Corner Cases",
-    3: "Tier 3: Cross-Feature Combinations",
-    4: "Tier 4: Real-World Scenarios",
-}
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SOURCE_PATHS = (
+    "CMakeLists.txt", "CMakePresets.json", "rov.py", "rov.toml", "docs/sil_simulation_guide.md",
+    "boards", "bootloader", "cmake", "drivers", "nodes", "sandbox", "services", "shared", "tests", "tools",
+)
 
 
-class StructuredTestResult(unittest.TextTestResult):
-    """Custom test result collector capturing structured counts and errors."""
-
-    def __init__(self, *args: Any, **kwargs: Any):
-        super().__init__(*args, **kwargs)
-        self.success_count = 0
-        self.records: List[Dict[str, Any]] = []
-
-    def addSuccess(self, test: unittest.TestCase) -> None:
-        super().addSuccess(test)
-        self.success_count += 1
-        self.records.append({"name": str(test), "status": "PASSED"})
-
-    def addFailure(self, test: unittest.TestCase, err: Any) -> None:
-        super().addFailure(test, err)
-        self.records.append({"name": str(test), "status": "FAILED", "error": str(err[1])})
-
-    def addError(self, test: unittest.TestCase, err: Any) -> None:
-        super().addError(test, err)
-        self.records.append({"name": str(test), "status": "ERROR", "error": str(err[1])})
-
-    def addSkip(self, test: unittest.TestCase, reason: str) -> None:
-        super().addSkip(test, reason)
-        self.records.append({"name": str(test), "status": "SKIPPED", "reason": reason})
-
-
-def run_tier(
-    tier_num: int,
-    verbose: bool = False,
-    pattern: str = "test_*.py",
-    filter_substr: str | None = None,
-) -> tuple[int, int, int, int, float, List[Dict[str, Any]]]:
-    """Run all tests in a given tier directory.
-
-    Returns:
-        (total_tests, passed, skipped, failed, elapsed_time, records)
-    """
-    tier_path = TIER_DIRS[tier_num]
-    loader = unittest.TestLoader()
-
-    # Discover tests in tier directory
-    suite = loader.discover(start_dir=str(tier_path), pattern=pattern, top_level_dir=str(REPO_ROOT))
-
-    # Apply filter if provided
-    if filter_substr:
-        filtered_suite = unittest.TestSuite()
-        for test in _flatten_suite(suite):
-            if filter_substr.lower() in str(test).lower():
-                filtered_suite.addTest(test)
-        suite = filtered_suite
-
-    stream = open(os.devnull, "w") if not verbose else sys.stderr
-    verbosity = 2 if verbose else 0
-    runner = unittest.TextTestRunner(
-        stream=stream,
-        resultclass=StructuredTestResult,
-        verbosity=verbosity,
+def copy_sources(root: Path, destination: Path) -> None:
+    """Avoid existing build trees, generated binaries and links back into the checkout."""
+    ignore_outputs = shutil.ignore_patterns(
+        "build", "build-*", "CMakeFiles", "CMakeCache.txt", "__pycache__", ".git", ".venv",
+        "*.elf", "*.o", "*.obj", "*.map", "*.pyc",
     )
 
-    t0 = time.time()
-    result = runner.run(suite)
-    elapsed = time.time() - t0
+    def ignored(directory, names):
+        excluded = ignore_outputs(directory, names)
+        return excluded | {name for name in names if (Path(directory) / name).is_symlink()}
 
-    passed = getattr(result, "success_count", 0)
-    skipped = len(result.skipped)
-    failed = len(result.failures) + len(result.errors)
-    total = result.testsRun
-
-    return total, passed, skipped, failed, elapsed, getattr(result, "records", [])
-
-
-def _flatten_suite(suite: unittest.TestSuite):
-    for item in suite:
-        if isinstance(item, unittest.TestSuite):
-            yield from _flatten_suite(item)
+    for name in SOURCE_PATHS:
+        source = root / name
+        if source.resolve() != root.resolve() / name:
+            raise ValueError(f"Expected a local source path: {source}")
+        if source.is_dir():
+            if destination.resolve().is_relative_to(source.resolve()):
+                raise ValueError(f"Choose a temporary directory outside {source}")
+            shutil.copytree(source, destination / name, ignore=ignored)
         else:
-            yield item
+            (destination / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination / name)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Purdue ROV X19-Embedded E2E Master Test Runner")
-    parser.add_argument("--tier", type=int, choices=[1, 2, 3, 4], help="Run only tests from specified tier (1-4)")
-    parser.add_argument("-k", "--filter", help="Only run tests matching substring")
-    parser.add_argument("-v", "--verbose", action="store_true", help="Print verbose test execution progress")
-    parser.add_argument("--strict", action="store_true", help="Enforce strict mode (no milestone skipping)")
-    parser.add_argument("--json", action="store_true", help="Output machine-readable JSON results")
-    args = parser.parse_args()
-
-    if args.strict:
-        os.environ["ROV_E2E_STRICT"] = "1"
-
-    tiers_to_run = [args.tier] if args.tier else [1, 2, 3, 4]
-
-    summary_records = {}
-    overall_total = 0
-    overall_passed = 0
-    overall_skipped = 0
-    overall_failed = 0
-    start_time = time.time()
-
-    if not args.json:
-        print("=" * 78)
-        print(" Purdue ROV X19-Embedded End-to-End (E2E) Test Suite")
-        print("=" * 78)
-
-    for tier_num in tiers_to_run:
-        tier_title = TIER_NAMES[tier_num]
-        total, passed, skipped, failed, elapsed, records = run_tier(
-            tier_num,
-            verbose=args.verbose,
-            filter_substr=args.filter,
-        )
-
-        overall_total += total
-        overall_passed += passed
-        overall_skipped += skipped
-        overall_failed += failed
-
-        summary_records[tier_title] = {
-            "total": total,
-            "passed": passed,
-            "skipped": skipped,
-            "failed": failed,
-            "elapsed_sec": round(elapsed, 3),
-            "records": records,
-        }
-
-        if not args.json:
-            status_indicator = "[PASS]" if failed == 0 else "[FAIL]"
-            print(f"  {status_indicator} {tier_title:<40}  Passed: {passed:>3}  Skipped: {skipped:>2}  Failed: {failed:>2}  ({elapsed:.2f}s)")
-
-    total_elapsed = time.time() - start_time
-
-    if args.json:
-        out = {
-            "overall": {
-                "total": overall_total,
-                "passed": overall_passed,
-                "skipped": overall_skipped,
-                "failed": overall_failed,
-                "elapsed_sec": round(total_elapsed, 3),
-                "status": "PASS" if overall_failed == 0 else "FAIL",
-            },
-            "tiers": summary_records,
-        }
-        print(json.dumps(out, indent=2))
-    else:
-        print("-" * 78)
-        pass_rate = (overall_passed / (overall_total - overall_skipped) * 100) if (overall_total - overall_skipped) > 0 else 100.0
-        print(f" TOTAL: {overall_total} tests | Passed: {overall_passed} | Skipped: {overall_skipped} | Failed: {overall_failed}")
-        print(f" Effective Pass Rate: {pass_rate:.1f}% | Wall Time: {total_elapsed:.2f}s")
-        print("=" * 78)
-        if overall_failed == 0:
-            print("[SUCCESS] All executed end-to-end tests completed without errors.")
-        else:
-            print(f"[FAILURE] {overall_failed} test(s) failed.")
-
-    sys.exit(0 if overall_failed == 0 else 1)
+def main() -> int:
+    # A fresh interpreter resolves all imports, CMake trees and scratch fixtures
+    # relative to the copy even if the launcher was invoked with python -m.
+    with tempfile.TemporaryDirectory(prefix="x19-e2e-") as tmp:
+        root = Path(tmp).resolve()
+        copy_sources(REPO_ROOT, root)
+        env = os.environ.copy()
+        for name in ("PYTHONPATH", "ROV_TEST_FILTER", "ROV_COMPACT", "X19_SIL_SERVER"):
+            env.pop(name, None)
+        return subprocess.run(
+            [sys.executable, "tests/e2e/_suite.py", *sys.argv[1:]], cwd=root, env=env,
+        ).returncode
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -191,9 +191,9 @@ def check_streamlit() -> bool:
         return False
 
 
-def main() -> int:
+def main(*, build_only: bool = False) -> int:
     print()
-    print("X19 Embedded - build and flash prerequisites")
+    print("X19 Embedded - build prerequisites" if build_only else "X19 Embedded - build and flash prerequisites")
     print("=" * 45)
     print()
 
@@ -211,27 +211,16 @@ def main() -> int:
     else:
         rows.append(("arm-none-eabi-gcc", "", False))
 
-    programmer = find_cube_programmer()
-    rows.append(
-        (
-            "STM32_Programmer_CLI",
-            str(programmer) if programmer else "",
-            programmer is not None,
-        )
-    )
-
-    python_ok = True
-    rows.append(("python", sys.version.split()[0], python_ok))
-
-    pyserial_ok = False
-    pyserial_detail = ""
-    try:
-        import serial
-        pyserial_ok = True
-        pyserial_detail = getattr(serial, "__version__", "installed")
-    except ImportError:
-        pass
-    rows.append(("pyserial", pyserial_detail, pyserial_ok))
+    rows.append(("python", sys.version.split()[0], True))
+    if not build_only:
+        programmer = find_cube_programmer()
+        rows.append(("STM32_Programmer_CLI", str(programmer or ""), programmer is not None))
+        try:
+            import serial
+        except ImportError:
+            rows.append(("pyserial", "", False))
+        else:
+            rows.append(("pyserial", getattr(serial, "__version__", "installed"), True))
 
     for name, detail, present in rows:
         if present:
@@ -268,7 +257,6 @@ def main() -> int:
     print()
     if missing_required:
         print(f"{len(missing_required)} REQUIRED tool(s) missing: {', '.join(missing_required)}")
-        print("Until those are installed you can build and test the host SIL side only.")
         print()
         return 1
 
@@ -277,10 +265,15 @@ def main() -> int:
         print(f"{len(missing_optional)} optional item(s) missing: {', '.join(missing_optional)}")
     print()
     print("Next: Terminal > Run Task > Build: Host SIL (Debug), or one of the Build: Node tasks.")
-    print("Before flashing anything, run 'Flash: Read back and verify (no write)' to see what is attached.")
+    if not build_only:
+        print("Before flashing anything, run 'Flash: Read back and verify (no write)' to see what is attached.")
     print()
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Check X19 development prerequisites")
+    parser.add_argument("--build-only", action="store_true", help="Omit programmer and serial monitor checks")
+    raise SystemExit(main(build_only=parser.parse_args().build_only))

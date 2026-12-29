@@ -242,10 +242,16 @@ python rov.py test --target --node control_board -R "^target_startup_node2$"
 python rov.py test --dry-run
 ```
 
+For CLI integration and cross-builds, follow the [offline end-to-end
+guide](TEST_INFRA.md). The launcher runs all four tiers in a temporary copy
+and replaces hardware access with test doubles.
+
 #### 7. `rov check` - Environment & Toolchain Doctor
-Verifies that all required host compilers, CMake, Ninja, STM32CubeProgrammer, clang-format, ccache, and Python dependencies are reachable and ready:
+Use the build-only check for offline work. The full check also looks for
+STM32CubeProgrammer and pyserial. Optional tools are listed separately.
 
 ```bash
+python rov.py check --build-only
 python rov.py check
 ```
 Example output:

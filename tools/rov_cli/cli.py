@@ -120,7 +120,9 @@ Examples:
     )
 
     # 8. Check
-    subparsers.add_parser("check", help="Verify build tools, ARM cross-compiler, flashing CLI, and Python dependencies")
+    check_p = subparsers.add_parser("check", help="Verify build tools, ARM cross-compiler, flashing CLI, and Python dependencies")
+
+    check_p.add_argument("--build-only", action="store_true", help="Omit programmer and serial monitor checks")
 
     # 9. CAN (sniff / estop / pwm / send over SocketCAN or the SIL bridge)
     can_p = subparsers.add_parser("can", help="Sniff and stimulate the vehicle CAN bus (real can0 or --sil)")
@@ -348,7 +350,7 @@ Examples:
     elif args.command == "check":
         sys.path.insert(0, str(REPO_ROOT))
         from tools.check_prereqs import main as run_check_prereqs
-        sys.exit(run_check_prereqs())
+        sys.exit(run_check_prereqs(build_only=args.build_only))
 
     elif args.command == "can":
         from tools.rov_can.cli import run as run_can

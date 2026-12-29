@@ -111,13 +111,16 @@ jobs:
           check_image g4 2 "$root/g474_nucleo/g474_node2_control_board_app.elf"
           check_image g4 2 nodes/node2_control_board/build/Debug/node2_control_board.elf
 
+      - name: Set up Python for C542, end-to-end and SIL checks
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+
       - name: Build and check the C542 vehicle ELF
         run: |
-          python3 -m venv "$RUNNER_TEMP/c542-tools"
-          "$RUNNER_TEMP/c542-tools/bin/python" -m pip install 'cmake>=3.30,<5'
-          export PATH="$RUNNER_TEMP/c542-tools/bin:$PATH"
+          python -m pip install 'cmake>=3.30,<5'
           cmake -P cmake/restore_c542_packs.cmake
-          python3 tools/rov.py build control_board -b stm32c5_mx2
+          python tools/rov.py build control_board -b stm32c5_mx2
 
       - name: Run Embedded Unit Tests (CTest)
         run: |
@@ -128,10 +131,10 @@ jobs:
           # Startup is a required host contract. Electrical gaps are reported below.
           ctest --test-dir build-native -E "^target_bsp_" --no-tests=error --output-on-failure
 
-      - name: Set Up Python for SIL Checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.14'
+      - name: Check offline test boundaries and run all four end-to-end tiers
+        run: |
+          python -m unittest -v tests/test_e2e_runner.py
+          python tests/e2e/run_all.py --strict
 
       - name: Run Python SIL and Dashboard Checks
         shell: bash
@@ -155,16 +158,8 @@ jobs:
           python rov.py can timing
           python -m unittest -v \
             tests/test_agent_harness.py tests/test_can_flash.py tests/test_can_sniffer.py \
-            tests/test_can_timing.py tests/test_rov_build.py tests/test_rov_context.py \
-            tests.e2e.tier2_boundaries.test_missing_ioc
+            tests/test_can_timing.py tests/test_rov_build.py tests/test_rov_context.py
           python tests/test_dbc_fidelity.py
-          python -m unittest -v \
-            tests.e2e.tier1_features.test_r4_can_cli \
-            tests.e2e.tier1_features.test_r4_can_transport \
-            tests.e2e.tier3_combinations.test_can_sil_bridge \
-            tests.e2e.tier4_real_world.test_safety_estop_workflow \
-            tests.e2e.tier4_real_world.test_ping_pong_workflow \
-            tests.e2e.tier4_real_world.test_telemetry_stream_workflow
 
           # Runs after the native build so the engine exists. X19_SIL_SERVER is passed
           # explicitly rather than relying on the build-native/tests default, so a

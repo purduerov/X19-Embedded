@@ -2,36 +2,20 @@
 
 Tests that developers can pass any .c source file directly as the first positional
 argument to build, flash, and run without requiring -f or -n sandbox.
-Authoritative source: ORIGINAL_REQUEST.md § R1, PROJECT.md § Feature 5.
 """
 
 from __future__ import annotations
 
-import os
 import unittest
 from pathlib import Path
 
 from tests.e2e.e2e_context import (
     REPO_ROOT,
     VALID_SCRATCH_C,
+    check_device_dispatch,
     run_rov_cli,
     temp_scratch_file,
 )
-
-
-def _supports_positional_file() -> bool:
-    """Check if the CLI parser has implemented positional target argument (M2)."""
-    try:
-        from tools.rov_cli.config import load_config, resolve_target
-        cfg = load_config()
-        node, board, file_path = resolve_target("dummy.c", "f411", cfg)
-        return node == "sandbox" and file_path is not None
-    except (ImportError, AttributeError):
-        pass
-
-    # Probe CLI --help for positional target argument
-    res = run_rov_cli(["build", "--help"])
-    return "target" in res.stdout or "[target]" in res.stdout
 
 
 class TestR1DirectFileExecution(unittest.TestCase):
@@ -39,9 +23,6 @@ class TestR1DirectFileExecution(unittest.TestCase):
 
     def test_r1_target_resolver_contract(self):
         """Contract: resolve_target('<file>.c', board, config) returns ('sandbox', board, resolved_path)."""
-        if not _supports_positional_file() and os.environ.get("ROV_E2E_STRICT") != "1":
-            self.skipTest("Pending Milestone M2: CLI positional argument resolution")
-
         from tools.rov_cli.config import load_config, resolve_target
         cfg = load_config()
 
@@ -55,9 +36,6 @@ class TestR1DirectFileExecution(unittest.TestCase):
 
     def test_r1_build_direct_c_file_relative_path(self):
         """Verify: python rov.py build <relative_file.c> builds target binary."""
-        if not _supports_positional_file() and os.environ.get("ROV_E2E_STRICT") != "1":
-            self.skipTest("Pending Milestone M2: CLI positional argument resolution")
-
         with temp_scratch_file(VALID_SCRATCH_C, directory=REPO_ROOT) as scratch:
             rel_path = scratch.relative_to(REPO_ROOT).as_posix()
             res = run_rov_cli(["build", rel_path, "-b", "f411"])
@@ -66,9 +44,6 @@ class TestR1DirectFileExecution(unittest.TestCase):
 
     def test_r1_build_direct_c_file_absolute_path(self):
         """Verify: python rov.py build <absolute_path.c> builds target binary."""
-        if not _supports_positional_file() and os.environ.get("ROV_E2E_STRICT") != "1":
-            self.skipTest("Pending Milestone M2: CLI positional argument resolution")
-
         with temp_scratch_file(VALID_SCRATCH_C) as scratch:
             abs_path = str(scratch.resolve())
             res = run_rov_cli(["build", abs_path, "-b", "f411"])
@@ -77,9 +52,6 @@ class TestR1DirectFileExecution(unittest.TestCase):
 
     def test_r1_build_direct_c_file_with_g474_board(self):
         """Verify: python rov.py build <file.c> -b g474 builds for G474 board."""
-        if not _supports_positional_file() and os.environ.get("ROV_E2E_STRICT") != "1":
-            self.skipTest("Pending Milestone M2: CLI positional argument resolution")
-
         with temp_scratch_file(VALID_SCRATCH_C) as scratch:
             res = run_rov_cli(["build", str(scratch), "-b", "g474"])
             self.assertEqual(res.returncode, 0, f"build for g474 failed: {res.stderr}\n{res.stdout}")
@@ -87,24 +59,13 @@ class TestR1DirectFileExecution(unittest.TestCase):
 
     def test_r1_flash_accepts_direct_c_file_without_flag(self):
         """Verify: python rov.py flash <file.c> accepts positional file without -f."""
-        if not _supports_positional_file() and os.environ.get("ROV_E2E_STRICT") != "1":
-            self.skipTest("Pending Milestone M2: CLI positional argument resolution")
-
         with temp_scratch_file(VALID_SCRATCH_C) as scratch:
-            # Running flash without connected board should fail at programmer step, NOT at arg parsing
-            res = run_rov_cli(["flash", str(scratch), "-b", "f411"])
-            self.assertNotIn("unrecognized arguments", res.stderr, "Positional file must not be rejected by parser")
-            self.assertNotIn("unrecognized arguments", res.stdout)
+            check_device_dispatch(["flash", str(scratch), "-b", "f411"], "sandbox", "f411", source=scratch)
 
     def test_r1_run_accepts_direct_c_file_without_flag(self):
         """Verify: python rov.py run <file.c> accepts positional file without -f."""
-        if not _supports_positional_file() and os.environ.get("ROV_E2E_STRICT") != "1":
-            self.skipTest("Pending Milestone M2: CLI positional argument resolution")
-
         with temp_scratch_file(VALID_SCRATCH_C) as scratch:
-            res = run_rov_cli(["run", str(scratch), "-b", "f411", "-t", "0.1"])
-            self.assertNotIn("unrecognized arguments", res.stderr, "Positional file must not be rejected by parser")
-            self.assertNotIn("unrecognized arguments", res.stdout)
+            check_device_dispatch(["run", str(scratch), "-b", "f411", "-t", "0.1"], "sandbox", "f411", source=scratch, timeout=0.1)
 
 
 if __name__ == "__main__":

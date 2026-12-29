@@ -7,6 +7,7 @@ and SIL CAN TCP bridge communication.
 from __future__ import annotations
 
 import contextlib
+import io
 import os
 import shutil
 import socket
@@ -19,6 +20,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Generator, Optional, Tuple
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -86,13 +88,19 @@ def unpack_sil_can_frame(buffer: bytes) -> Tuple[int, int, int, bytes]:
     if len(buffer) < SIL_CAN_PACKET_SIZE:
         raise ValueError(f"Buffer too short for SIL frame: {len(buffer)} < {SIL_CAN_PACKET_SIZE}")
     magic, arb_id, length, raw_data = struct.unpack(SIL_CAN_PACKET_FORMAT, buffer[:SIL_CAN_PACKET_SIZE])
+    if magic not in (SIL_MAGIC_HEADER, SIL_MAGIC_HEADER_LEGACY) or length > 64:
+        raise ValueError(f"Invalid SIL header {magic:#x} or length {length}")
     return magic, arb_id, length, raw_data[:length]
 
 
 def run_rov_cli(args: list[str], timeout: float = 60.0) -> subprocess.CompletedProcess:
-    """Execute python rov.py with the given arguments."""
+    """Only launch offline commands. Device dispatch and generators use mocks below."""
+    if args[:1] not in (["build"], ["test"]) and args not in (["check", "--build-only"], ["--help"], ["format", "--help"]):
+        raise ValueError(f"Not an offline CLI command: {args!r}")
     cmd = [sys.executable, str(REPO_ROOT / "rov.py")] + args
     env = os.environ.copy()
+    for key in ("ROV_TEST_FILTER", "ROV_COMPACT"):
+        env.pop(key, None)
     msys_bin = Path(r"C:\msys64\ucrt64\bin")
     if msys_bin.is_dir() and str(msys_bin) not in env.get("PATH", ""):
         env["PATH"] = f"{msys_bin};{env.get('PATH', '')}"
@@ -105,6 +113,93 @@ def run_rov_cli(args: list[str], timeout: float = 60.0) -> subprocess.CompletedP
         timeout=timeout,
         env=env,
     )
+
+
+def build_scratch(source: Path, board: str, profile: str = "debug") -> Path:
+    """Compile a scratch file and require the exact ELF named in the manifest."""
+    from tools.rov_cli.config import load_config
+
+    result = run_rov_cli(["build", str(source), "-b", board, "-p", profile])
+    if result.returncode:
+        raise AssertionError(result.stderr + result.stdout)
+    binary = load_config()["nodes"]["sandbox"][f"binary_{board}"]
+    elf = REPO_ROOT / binary.replace("-debug/", f"-{profile}/")
+    if not elf.is_file() or str(elf) not in result.stdout:
+        raise AssertionError(f"Expected scratch image {elf}, got {result.stdout}")
+    return elf
+
+
+def run_sil_cli(port: int, *args: str) -> subprocess.CompletedProcess:
+    """Use the real parser and TCP codec. Only the designated loopback peer can be reached."""
+    from tools.rov_can import transport
+    from tools.rov_cli import cli
+
+    argv = ["rov", "can", "--sil", f"127.0.0.1:{port}", *args]
+    connect = socket.create_connection
+
+    def loopback(address, **kwargs):
+        if address != ("127.0.0.1", port):
+            raise AssertionError(f"Unexpected SIL peer: {address}")
+        return connect(address, **kwargs)
+
+    with (
+        patch.object(sys, "argv", argv),
+        patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected subprocess")),
+        patch.object(transport, "SocketCanTransport", side_effect=AssertionError("physical CAN requested")),
+        patch.object(socket, "create_connection", side_effect=loopback),
+        contextlib.redirect_stdout(io.StringIO()) as out,
+        contextlib.redirect_stderr(io.StringIO()) as err,
+    ):
+        try:
+            cli.main()
+        except SystemExit as exc:
+            return subprocess.CompletedProcess(argv, exc.code, out.getvalue(), err.getvalue())
+        raise AssertionError("CAN CLI did not report its result")
+
+
+def check_device_dispatch(args: list[str], node: str, board: str, *, source: Path | None = None,
+                          timeout: float | None = None) -> None:
+    """Exercise argument parsing, probe selection and SWD arguments without executing a program."""
+    from tools.rov_cli import cli, flash
+
+    probes = [{"sn": "test-probe", "board": board.upper()}]
+    with (
+        patch.object(sys, "argv", ["rov", *args]),
+        patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected subprocess")),
+        patch.object(cli, "get_stlink_probes", return_value=probes),
+        patch.object(cli, "build_target", return_value="test.elf") as build,
+        patch.object(flash, "find_stm32programmer_cli", return_value="fake-programmer"),
+        patch.object(flash, "get_stlink_probes", return_value=probes),
+        patch.object(flash, "run_cmd") as program,
+        patch.object(cli, "match_serial_port", return_value="test-port") as match,
+        patch.object(cli, "open_monitor") as monitor,
+        contextlib.redirect_stdout(io.StringIO()),
+    ):
+        cli.main()
+        build.assert_called_once_with(node, board, "debug", source.resolve().as_posix() if source else None)
+        program.assert_called_once_with(["fake-programmer", "-c", "port=SWD", "sn=test-probe",
+                                         "mode=UR", "reset=HWrst", "-d", "test.elf", "-v", "-rst"])
+        if args[0] == "run":
+            match.assert_called_once_with("test-probe")
+            monitor.assert_called_once_with("test-port", 115200, timeout)
+        else:
+            match.assert_not_called()
+            monitor.assert_not_called()
+
+
+def scaffold_offline(board: str) -> str:
+    """Exercise the no-CubeMX generation path even if the developer has CubeMX installed."""
+    from tools.rov_cli import build, cli
+
+    with (
+        patch.object(sys, "argv", ["rov", "generate", board]),
+        patch.object(build, "find_cubemx", return_value=None),
+        patch.object(build, "find_cubemx2_cli", return_value=None),
+        patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected generator")),
+        contextlib.redirect_stdout(io.StringIO()) as output,
+    ):
+        cli.main()
+        return output.getvalue()
 
 
 @contextlib.contextmanager
@@ -185,15 +280,19 @@ class MockSilTcpServer:
     """Lightweight in-process TCP server emulating the SIL CAN bridge for unit tests."""
 
     def __init__(self, host: str = "127.0.0.1", port: int = 0):
+        if host != "127.0.0.1":
+            raise ValueError("Mock SIL requires IPv4 loopback")
         self.host = host
         self.port = port
         self.server_socket: Optional[socket.socket] = None
         self.actual_port: int = port
         self.received_frames: list[Tuple[int, bytes]] = []
         self._frames_ready = threading.Condition()
+        self.disconnected = threading.Event()
         self.running = False
         self.thread: Optional[threading.Thread] = None
         self._client_socket: Optional[socket.socket] = None
+        self._invalid_frame: Optional[ValueError] = None
 
     def start(self) -> int:
         self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -213,7 +312,15 @@ class MockSilTcpServer:
                 client_sock, _ = self.server_socket.accept()
                 client_sock.settimeout(0.5)
                 self._client_socket = client_sock
-                self._handle_client(client_sock)
+                self.disconnected.clear()
+                try:
+                    with client_sock:
+                        self._handle_client(client_sock)
+                except ValueError as exc:
+                    self._invalid_frame = exc
+                finally:
+                    self._client_socket = None
+                    self.disconnected.set()
             except (socket.timeout, OSError):
                 continue
 
@@ -228,18 +335,14 @@ class MockSilTcpServer:
                 while len(buf) >= SIL_CAN_PACKET_SIZE:
                     packet_bytes = bytes(buf[:SIL_CAN_PACKET_SIZE])
                     del buf[:SIL_CAN_PACKET_SIZE]
-                    try:
-                        magic, arb_id, length, payload = unpack_sil_can_frame(packet_bytes)
-                        with self._frames_ready:
-                            self.received_frames.append((arb_id, payload))
-                            self._frames_ready.notify_all()
-                    except Exception:
-                        pass
+                    _, arb_id, _, payload = unpack_sil_can_frame(packet_bytes)
+                    with self._frames_ready:
+                        self.received_frames.append((arb_id, payload))
+                        self._frames_ready.notify_all()
             except socket.timeout:
                 continue
             except OSError:
                 break
-        sock.close()
 
     def wait_for_frames(self, count: int, timeout: float = 2.0) -> bool:
         """Wait for complete frames without relying on the TCP reader's scheduling."""
@@ -248,28 +351,30 @@ class MockSilTcpServer:
 
     def wait_for_client(self, timeout: float = 2.0) -> bool:
         """Wait until a client has connected and been accepted."""
-        t_end = time.time() + timeout
-        while time.time() < t_end:
+        t_end = time.monotonic() + timeout
+        while time.monotonic() < t_end:
             if self._client_socket is not None:
                 return True
             time.sleep(0.01)
         return False
 
     def send_frame_to_client(self, arb_id: int, data: bytes) -> bool:
-        if not self._client_socket:
+        client = self._client_socket
+        if client is None:
             return False
         try:
             packet = pack_sil_can_frame(arb_id, data)
-            self._client_socket.sendall(packet)
+            client.sendall(packet)
             return True
         except OSError:
             return False
 
     def stop(self) -> None:
         self.running = False
-        if self._client_socket:
+        client = self._client_socket
+        if client:
             try:
-                self._client_socket.close()
+                client.close()
             except OSError:
                 pass
         if self.server_socket:
@@ -279,3 +384,7 @@ class MockSilTcpServer:
                 pass
         if self.thread and self.thread.is_alive():
             self.thread.join(timeout=1.0)
+            if self.thread.is_alive():
+                raise RuntimeError("Mock SIL thread did not stop")
+        if self._invalid_frame is not None:
+            raise self._invalid_frame

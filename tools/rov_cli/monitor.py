@@ -54,10 +54,10 @@ def open_monitor(port: str, baud: int, timeout: float | None = None) -> None:
             )
         sys.exit(f"Failed to open port {port}: {e}")
 
-    start_time = time.time()
+    start_time = time.monotonic()
     try:
         while True:
-            if timeout is not None and (time.time() - start_time) >= timeout:
+            if timeout is not None and (time.monotonic() - start_time) >= timeout:
                 break
             data = ser.read(1024)
             if data:
@@ -181,10 +181,10 @@ def open_rtt_monitor(elf_path: str | None = None, probe_sn: str | None = None, t
         desc_file = tmp_dir / "desc.bin"
         buf_file = tmp_dir / "buf.bin"
 
-        start_time = time.time()
+        start_time = time.monotonic()
         try:
             while True:
-                if timeout is not None and (time.time() - start_time) >= timeout:
+                if timeout is not None and (time.monotonic() - start_time) >= timeout:
                     break
 
                 desc_bytes = _swd_read_bytes(cli_path, selected_sn, cb_addr + 24, 24, desc_file)

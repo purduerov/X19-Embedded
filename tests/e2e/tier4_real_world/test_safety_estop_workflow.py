@@ -1,9 +1,8 @@
 """Verify the host stop request and run the firmware's native safety checks."""
 
-import subprocess
 import unittest
 
-from tests.e2e.e2e_context import REPO_ROOT, SIL_MAGIC_HEADER, unpack_sil_can_frame
+from tests.e2e.e2e_context import run_rov_cli, SIL_MAGIC_HEADER, unpack_sil_can_frame
 from tools.rov_can import protocol
 from tools.rov_can.cli import ESTOP_FRAME
 
@@ -16,16 +15,7 @@ class TestSafetyEstopWorkflow(unittest.TestCase):
 
     def test_sil_safety_test_suite_passes(self):
         """Verify: Host SIL safety suite (test_safety and test_sil_safety) pass 100%."""
-        cmd = [
-            "ctest",
-            "--test-dir",
-            str(REPO_ROOT / "build-native"),
-            "-L",
-            "^suite:safety$",
-            "--no-tests=error",
-            "--output-on-failure",
-        ]
-        res = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
+        res = run_rov_cli(["test", "--suite", "safety"], timeout=180)
         self.assertEqual(res.returncode, 0, f"Safety test suite failed: {res.stdout}")
         self.assertIn("100% tests passed", res.stdout)
 
