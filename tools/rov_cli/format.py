@@ -30,6 +30,7 @@ PROJECT_SOURCE_DIRS = [
     "boards",
     "sandbox",
     "tests",
+    "tools/pi_gateway",
 ]
 
 EXCLUDE_SEGMENTS = {
@@ -78,16 +79,25 @@ def is_excluded(path: Path) -> bool:
     return any(part in EXCLUDE_SEGMENTS or part.startswith("build-") for part in relative.parts)
 
 
+def _checkout_path(path: Path) -> Path:
+    """Check resolved parents too, before any in-place formatter can start."""
+    resolved = path.resolve()
+    if not resolved.is_relative_to(REPO_ROOT):
+        raise OSError(f"Format path is outside the checkout: {path}")
+    return resolved
+
+
 def collect_format_files(paths: list[str] | None = None) -> list[Path]:
     """Skip generated trees before walking them. Never follow file symlinks."""
     files: set[Path] = set()
     for name in paths or PROJECT_SOURCE_DIRS:
-        path = REPO_ROOT / name
-        if path.is_symlink() or is_excluded(path):
+        requested = REPO_ROOT / name
+        path = _checkout_path(requested)
+        if requested.is_symlink() or is_excluded(path):
             continue
         if path.is_file():
             if path.suffix.lower() in VALID_EXTENSIONS:
-                files.add(path.resolve())
+                files.add(path)
             continue
         if not path.is_dir():
             if paths:
@@ -95,11 +105,11 @@ def collect_format_files(paths: list[str] | None = None) -> list[Path]:
             continue
         for parent, dirs, names in os.walk(path):
             folder = Path(parent)
-            dirs[:] = [d for d in dirs if not is_excluded(folder / d)]
+            dirs[:] = [d for d in dirs if not is_excluded(folder / d) and not (folder / d).is_symlink()]
             for filename in names:
                 source = folder / filename
                 if source.suffix.lower() in VALID_EXTENSIONS and not source.is_symlink() and source.is_file():
-                    files.add(source.resolve())
+                    files.add(_checkout_path(source))
     return sorted(files)
 
 

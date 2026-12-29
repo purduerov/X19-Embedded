@@ -156,7 +156,7 @@ Examples:
 
     # 10. Format (clang-format)
     fmt_p = subparsers.add_parser("format", help="Format C/C++ source code with clang-format", description="Format C/C++ source code with clang-format.")
-    fmt_p.add_argument("paths", nargs="*", default=None, help="Specific files or directories to format (default: all project sources)")
+    fmt_p.add_argument("paths", nargs="*", default=None, help="Files or directories inside this checkout (default: project sources)")
     fmt_p.add_argument("-c", "--check", action="store_true", help="Check formatting without modifying files (exits 1 if unformatted)")
 
     # 11. Lint (firmware invariants + layer boundaries + optional clang-format)

@@ -89,6 +89,43 @@ class LintTests(unittest.TestCase):
     def test_format_ignores_excluded_parent_outside_checkout(self):
         self.assertEqual(formatting.collect_format_files(), [self.src])
 
+    def test_default_format_covers_the_gateway_and_skips_generated_tools(self):
+        gateway = self.root / "tools/pi_gateway"
+        gateway.mkdir(parents=True)
+        sources = [gateway / name for name in ("main.cpp", "transport.cpp", "transport.hpp")]
+        for source in sources:
+            source.touch()
+        vendor = self.root / "tools/esc_passthrough/Drivers"
+        vendor.mkdir(parents=True)
+        (vendor / "generated.c").touch()
+        self.assertEqual(formatting.collect_format_files(), sorted([self.src, *sources]))
+
+    def test_bad_format_path_cannot_modify_files_outside_the_checkout(self):
+        outside = self.root.parent / "neighbor.c"
+        outside.touch()
+        for name in ("../neighbor.c", str(outside)):
+            with (
+                self.subTest(name=name),
+                patch.object(formatting, "find_clang_format", return_value=Path("clang-format")),
+                patch.object(subprocess, "run") as command,
+            ):
+                result = formatting.format_files(False, ["drivers", name])
+                command.assert_not_called()
+                self.assertNotEqual(result.status, 0)
+                self.assertIn("checkout", result.error)
+
+    def test_format_rejects_a_directory_link_in_an_explicit_path(self):
+        neighbor = self.root.parent / "external"
+        neighbor.mkdir()
+        (neighbor / "outside.c").touch()
+        try:
+            (self.root / "link").symlink_to(neighbor, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"directory symlinks unavailable: {exc}")
+        for path in ("link", "link/outside.c"):
+            with self.subTest(path=path), self.assertRaisesRegex(OSError, "checkout"):
+                formatting.collect_format_files([path])
+
     def test_missing_formatter_or_config_fails_in_json(self):
         with patch.object(formatting, "find_clang_format", return_value=None):
             self.assertEqual(self.report("--format-check")["errorCount"], 1)
