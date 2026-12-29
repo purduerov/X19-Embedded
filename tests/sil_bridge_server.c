@@ -59,6 +59,7 @@ typedef SOCKET socket_t;
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -114,7 +115,9 @@ static void platform_sleep_ms(uint32_t ms) {
 #ifdef _WIN32
     Sleep(ms);
 #else
-    usleep(ms * 1000);
+    /* Darwin can coalesce a 10 ms usleep into most of a 100 ms window.
+     * A timeout with no descriptors also keeps this wait interruptible. */
+    (void)poll(NULL, 0, (int)ms);
 #endif
 }
 

@@ -52,6 +52,26 @@ class TestSoak(unittest.TestCase):
         with self.assertRaisesRegex(soak.SoakFailure, "latch"):
             monitor.read(BytesIO(snapshot(40)), reconnect=True)
 
+    def test_interlock_checks_the_first_fresh_readback_even_with_a_backlog(self):
+        target = [1580] * 8
+        marker = [1581] + [1580] * 7
+        before = soak.Snapshot(target, False, 16, 4000)
+        for coils in (0, 16):
+            # Reproduce the delayed 0x0030 command. A later timeout returning
+            # to neutral must never rescue a missed interlock at the marker.
+            seen = iter([before] * 27 + [soak.Snapshot(marker, False, coils, 4280),
+                                        soak.Snapshot([1500] * 8, False, 0, 4540)])
+            with self.subTest(coils=coils):
+                if coils:
+                    with self.assertRaisesRegex(soak.SoakFailure, "interlock"):
+                        soak.wait_for_marker(seen.__next__, marker, 0)
+                else:
+                    soak.wait_for_marker(seen.__next__, marker, 0)
+
+    def test_lost_marker_cannot_pass_on_a_watchdog_stop(self):
+        with self.assertRaisesRegex(soak.SoakFailure, "marker"):
+            soak.wait_for_marker(lambda: soak.Snapshot([1500] * 8, False, 0, 4410), [1580] * 8, 0)
+
     def test_one_complete_cycle_against_native_firmware(self):
         require_server_executable()
         report = soak.run(0.001, seed=341)

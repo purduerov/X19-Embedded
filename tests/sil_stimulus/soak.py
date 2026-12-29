@@ -24,6 +24,7 @@ from tools.rov_params import (
 
 TICK_MS = 10
 ARMING_MS = 3000
+COMMAND_WAIT_TICKS = 1000 // TICK_MS
 NEUTRAL = [ROV_PWM_STOP_US] * ROV_NUM_THRUSTERS
 UINT32_MASK = 0xFFFFFFFF
 
@@ -130,7 +131,7 @@ def connection(server, monitor):
 def drive(send, read, target, mask):
     """Keep a 20 Hz command stream until all eight ramps and the valve settle."""
     command = thrusters(target) + coils(mask)
-    for attempt in range(100):
+    for attempt in range(COMMAND_WAIT_TICKS):
         if attempt % 5 == 0:
             send(command)
         state = read()
@@ -141,31 +142,37 @@ def drive(send, read, target, mask):
     raise SoakFailure(f"Did not reach {target}, mask {mask:#x}: {state}")
 
 
+def wait_for_marker(read, marker, expected_mask):
+    """Check the first simulation tick that proves an ordered command was consumed."""
+    # This bounds the TCP exchange including already-buffered snapshots.
+    # The separate watchdog assertion starts at the first confirmed tick.
+    for _ in range(COMMAND_WAIT_TICKS):
+        state = read()
+        if state.brake or state.neutral:
+            raise SoakFailure(f"Outputs stopped before the command marker: {state}")
+        if state.pwm == marker:
+            if state.coils != expected_mask:
+                raise SoakFailure(f"Coil interlock expected {expected_mask:#x} on the marker tick: {state}")
+            return
+    raise SoakFailure(f"No command marker in the response window: {state}")
+
+
 def watchdog_cycle(send, read, target, channel):
     mask = 1 << channel
     drive(send, read, target, mask)
-    # Both coils of one valve must release all valves without changing thrust.
-    conflict = mask | (1 << (channel ^ 1))
-    send(coils(conflict))
-    for _ in range(10):
-        state = read()
-        if state.coils == 0 and state.pwm == target:
-            break
-    else:
-        raise SoakFailure(f"Coil interlock failed: {state}")
-    drive(send, read, target, mask)
-
-    # One small step is visible on the very tick the final heartbeat was
-    # accepted. Measure from that readback, independent of host scheduling.
     marker = target.copy()
     marker[0] += 1
+    # TCP preserves order. A queued snapshot can predate the conflicting mask.
+    # A one-us change on a settled channel proves the following heartbeat
+    # arrived. Both coils must already be released on that very snapshot.
+    conflict = mask | (1 << (channel ^ 1))
+    send(coils(conflict) + thrusters(marker))
+    wait_for_marker(read, marker, 0)
+    drive(send, read, target, mask)
+
+    # Anchor expiry to the accepted heartbeat, independent of host scheduling.
     send(thrusters(marker))
-    for _ in range(10):
-        state = read()
-        if state.pwm == marker and state.coils == mask:
-            break
-    else:
-        raise SoakFailure(f"Missing heartbeat marker: {state}")
+    wait_for_marker(read, marker, mask)
     for step in range(1, ROV_HEARTBEAT_TIMEOUT_MS // TICK_MS + 2):
         if step == ROV_HEARTBEAT_TIMEOUT_MS // (2 * TICK_MS):
             send(can.pack_sil_can_frame(can.CAN_ID_THRUSTER_CMD, b"\x00"))
