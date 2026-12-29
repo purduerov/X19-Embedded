@@ -9,9 +9,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
-from tools.rov_cli import build, cli, config, flash
+from tools.rov_cli import build, cli, config, discovery, flash
 from tools.rov_cli import format as formatting
 
 
@@ -56,6 +56,58 @@ class DeveloperEntryPointTests(unittest.TestCase):
 
 
 class FirmwareSelectionTests(unittest.TestCase):
+    def test_default_build_uses_workspace_without_querying_usb(self):
+        with (
+            patch.object(cli, "detect_connected_board", side_effect=AssertionError("USB discovery")),
+            patch.object(cli, "get_stlink_probes", side_effect=AssertionError("probe listing")),
+            patch.object(cli, "build_target", return_value="image") as target,
+            patch.object(sys, "argv", ["rov", "build"]),
+        ):
+            cli.main()
+            workspace = config.load_config()["workspace"]
+            target.assert_called_once_with(workspace["default_node"], workspace["default_board"], "debug", None)
+
+    def test_firmware_build_preserves_parent_project_and_ninja_files(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(build, "REPO_ROOT", Path(tmp)), patch.object(
+            build, "run_cmd"
+        ):
+            parent = Path(tmp) / "build"
+            tree = parent / "arm-m4-debug"
+            expected = tree / "boards/g474_nucleo/g474_node2_control_board.elf"
+            expected.parent.mkdir(parents=True)
+            expected.touch()
+            files = [parent / name for name in ("CMakeCache.txt", "CMakeCache-copy.txt", "CMakeFiles/keep",
+                                                 "Testing/keep", "build.ninja", "compile_commands.json")]
+            files += [tree / ".ninja_lock", tree / ".ninja_log.restat"]
+            for path in files:
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(b"owned by another build")
+            (tree / "CMakeCache.txt").write_text("CMAKE_AR:FILEPATH=/bin/arm-none-eabi-ar\n")
+            self.assertEqual(Path(build.build_target("control_board", "g474")), expected)
+            for path in files:
+                self.assertEqual(path.read_bytes(), b"owned by another build")
+
+    def test_incompatible_preset_cache_stops_before_build_without_removing_anything(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(build, "REPO_ROOT", Path(tmp)), patch.object(
+            build, "run_cmd"
+        ) as run:
+            tree = Path(tmp) / "build/arm-m4-debug"
+            tree.mkdir(parents=True)
+            keep = tree / "local-result.txt"
+            keep.write_bytes(b"important")
+            cache = tree / "CMakeCache.txt"
+            arm = "CMAKE_C_COMPILER:FILEPATH=arm-none-eabi-gcc\n"
+            for content in ("CMAKE_C_COMPILER:FILEPATH=/usr/bin/clang\n//arm-none-eabi\n", "",
+                            arm + "CMAKE_HOME_DIRECTORY:INTERNAL=/other/project\n",
+                            arm + "X19_ARM_CPU:STRING=cortex-m33\n", arm + "CMAKE_BUILD_TYPE:STRING=Release\n"):
+                with self.subTest(content=content):
+                    cache.write_text(content, encoding="utf-8")
+                    with self.assertRaisesRegex(SystemExit, "CMakeCache.txt"):
+                        build.build_target("control_board", "g474")
+                    run.assert_not_called()
+                    self.assertEqual(cache.read_text(encoding="utf-8"), content)
+                    self.assertEqual(keep.read_bytes(), b"important")
+
     def test_discovery_and_config_sync_skip_support_directories(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(config, "REPO_ROOT", Path(tmp)), patch.object(
             config, "CONFIG_PATH", Path(tmp) / "rov.toml"
@@ -190,10 +242,64 @@ class FirmwareSelectionTests(unittest.TestCase):
         ):
             cli.main()
             target.assert_called_once_with("control_board", "g474", "debug", None)
-            program.assert_called_once_with("image", "b")
+        program.assert_called_once_with("image", "b", board="g474")
         self.assertIs(flash.select_probe(probes, "b"), probes[1])
         with self.assertRaisesRegex(SystemExit, "not found"):
             flash.select_probe(probes, "c")
+
+    def test_known_probe_mismatch_stops_before_programming_or_monitoring(self):
+        probes = [{"sn": "dev", "board": "NUCLEO-G474RE"}, {"sn": "vehicle", "board": "STM32C542CCT6"}]
+        with (
+            patch.object(cli, "get_stlink_probes", return_value=probes),
+            patch.object(cli, "build_target", return_value="image"),
+            patch.object(flash, "find_stm32programmer_cli", return_value="fake"),
+            patch.object(flash, "get_stlink_probes", return_value=probes),
+            patch.object(flash, "run_cmd") as program,
+            patch.object(cli, "match_serial_port") as monitor,
+            patch.object(cli, "open_monitor", side_effect=AssertionError("serial port opened")),
+        ):
+            for action in ("flash", "run"):
+                for board, sn in (("g474", "vehicle"), ("stm32c5_mx2", "dev"), ("f411", "dev")):
+                    with self.subTest(action=action, board=board), patch.object(
+                        sys, "argv", ["rov", action, "-b", board, "-s", sn]
+                    ), self.assertRaisesRegex(SystemExit, "does not match"):
+                        cli.main()
+            program.assert_not_called()
+            monitor.assert_not_called()
+
+    def test_probe_selection_never_passes_an_empty_or_duplicate_serial(self):
+        for probes in ([{"sn": ""}], [{"sn": "  "}], [{"sn": "a"}, {"sn": "a"}]):
+            with self.subTest(probes=probes), self.assertRaisesRegex(SystemExit, "serial"):
+                flash.select_probe(probes, probes[0]["sn"])
+
+    def test_other_c5_models_cannot_auto_select_c542(self):
+        for name in ("STM32C5", "NUCLEO-C552ZE-Q", "C5"):
+            self.assertIsNone(discovery.detect_connected_board([{"board": name, "sn": "s"}])[0])
+
+    def test_serial_monitor_does_not_fall_back_to_a_different_probe(self):
+        with patch.object(discovery, "serial") as serial, patch.object(discovery.glob, "glob", return_value=[]) as paths:
+            port = Mock(device="COM7", serial_number="different", vid=0x0483)
+            serial.tools.list_ports.comports.return_value = [port]
+            self.assertIsNone(discovery.match_serial_port("chosen"))
+            self.assertIsNone(discovery.match_serial_port("diff"))
+            self.assertEqual(discovery.match_serial_port("different"), port.device)
+            self.assertEqual(discovery.match_serial_port(), port.device)
+            serial.tools.list_ports.comports.return_value = [port, Mock(device="COM8", serial_number="different")]
+            paths.return_value = ["/dev/cu.usbmodemdifferent"]
+            with patch.object(sys, "platform", "darwin"):
+                self.assertIsNone(discovery.match_serial_port("different"))
+                self.assertIsNone(discovery.match_serial_port("diff"))
+
+    def test_monitor_respects_explicit_serial_number(self):
+        with (
+            patch.object(cli, "get_stlink_probes", side_effect=AssertionError("unnecessary query")),
+            patch.object(cli, "match_serial_port", return_value="COM7") as match,
+            patch.object(cli, "open_monitor") as monitor,
+            patch.object(sys, "argv", ["rov", "monitor", "-s", "chosen"]),
+        ):
+            cli.main()
+            match.assert_called_once_with("chosen")
+            monitor.assert_called_once_with("COM7", 115200, None)
 
     def test_host_and_unidentified_probe_cannot_be_flashed_by_default(self):
         with (

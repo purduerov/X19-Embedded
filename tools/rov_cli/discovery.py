@@ -136,9 +136,10 @@ def get_stlink_probes() -> list[dict]:
             [cli_path, "-l"],
             capture_output=True,
             text=True,
-            check=False,
+            check=True,
+            timeout=15,
         )
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return []
 
     probes = []
@@ -186,27 +187,19 @@ def detect_connected_board(probes: list[dict] | None = None) -> tuple[str | None
         return "f401", sn, raw_name
     elif "G431" in board_str:
         return "g431", sn, raw_name
-    elif "C542" in board_str or "C5" in board_str:
+    elif "C542" in board_str:
         return "stm32c5_mx2", sn, raw_name
     return None, sn, raw_name
 
 
 def match_serial_port(probe_sn: str | None = None) -> str | None:
     """Correlate an ST-Link probe serial number to its CDC-ACM Virtual COM Port."""
-    if sys.platform == "darwin":
+    if sys.platform == "darwin" and not probe_sn:
         cu_ports = sorted(glob.glob("/dev/cu.usbmodem*") + glob.glob("/dev/cu.usbserial*"))
         if cu_ports:
-            if probe_sn:
-                for cp in cu_ports:
-                    if probe_sn.lower() in cp.lower():
-                        return cp
-            if not probe_sn:
-                return cu_ports[0]
+            return cu_ports[0]
 
     if serial is None:
-        if sys.platform == "darwin":
-            cu = glob.glob("/dev/cu.usbmodem*")
-            return cu[0] if cu else None
         return None
 
     ports = list(serial.tools.list_ports.comports())
@@ -218,11 +211,10 @@ def match_serial_port(probe_sn: str | None = None) -> str | None:
             if os.path.exists(cu_candidate):
                 p.device = cu_candidate
 
-    # 1. Match by ST-Link USB Serial Number substring
+    # A requested serial must never silently select somebody else's port.
     if probe_sn:
-        for port in ports:
-            if port.serial_number and (probe_sn.lower() in port.serial_number.lower() or port.serial_number.lower() in probe_sn.lower()):
-                return port.device
+        matches = [p.device for p in ports if p.serial_number and p.serial_number.casefold() == probe_sn.casefold()]
+        return matches[0] if len(matches) == 1 else None
 
     # 2. Match any STMicroelectronics CDC USB device (VID: 0x0483)
     for port in ports:

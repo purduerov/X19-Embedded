@@ -2,7 +2,7 @@
 
 from .build import build_target, generate_cubemx
 from .cli import main
-from .config import CONFIG_PATH, REPO_ROOT, clean_stray_parent_cache, load_config, run_cmd
+from .config import CONFIG_PATH, REPO_ROOT, load_config, run_cmd
 from .discovery import (
     detect_connected_board,
     find_cubemx,
@@ -18,7 +18,6 @@ __all__ = [
     "CONFIG_PATH",
     "REPO_ROOT",
     "build_target",
-    "clean_stray_parent_cache",
     "detect_connected_board",
     "find_cubemx",
     "find_cubemx2_cli",

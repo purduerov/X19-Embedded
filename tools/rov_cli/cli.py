@@ -64,7 +64,7 @@ Examples:
     build_p = subparsers.add_parser("build", help="Build node or target firmware")
     build_p.add_argument("target", nargs="?", default=None, help="Target C source file (e.g. my_code.c) or node name (e.g. control_board). Defaults to board default node if omitted.")
     build_p.add_argument("-n", "--node", default=None, help=f"Target node (auto-selected per board if omitted, default: {default_node})")
-    build_p.add_argument("-b", "--board", default=None, help=f"Target board (auto-detected if omitted, default: {default_board})")
+    build_p.add_argument("-b", "--board", default=None, help=f"Target board (workspace default: {default_board}, no USB discovery)")
     build_p.add_argument("-f", "--file", help="Custom scratch C file containing app_main() to build")
     build_p.add_argument("-p", "--profile", default="debug", choices=["debug", "release"])
 
@@ -84,7 +84,7 @@ Examples:
     mon_p.add_argument("-t", "--timeout", type=float, default=None, help="Monitor timeout in seconds (auto-exits after duration)")
     mon_p.add_argument("--rtt", action="store_true", help="Stream SEGGER RTT output over ST-Link SWD (no UART/VCP needed)")
     mon_p.add_argument("--elf", default=None, help="Optional ELF path for resolving _SEGGER_RTT symbol address")
-    mon_p.add_argument("-s", "--serial-number", default=None, help="Target ST-Link serial number (for --rtt)")
+    mon_p.add_argument("-s", "--serial-number", default=None, help="Target ST-Link serial number")
 
     # 5. Devices
     subparsers.add_parser("devices", help="List connected ST-Link probes and serial COM ports")
@@ -183,15 +183,12 @@ Examples:
             parser.error("Choose either a positional target or --node.")
         if args.command == "flash" and args.board == "host":
             parser.error("Host binaries cannot be programmed via ST-Link.")
-        if args.board is None:
-            if args.command in ("flash", "run"):
-                probe = select_probe(get_stlink_probes(), args.serial_number)
-                args.serial_number = probe["sn"]
-                args.board, _, _ = detect_connected_board([probe])
-                if args.board is None:
-                    parser.error("Could not identify the selected board. Specify --board.")
-            else:
-                args.board, _, _ = detect_connected_board()
+        if args.board is None and args.command in ("flash", "run"):
+            probe = select_probe(get_stlink_probes(), args.serial_number)
+            args.serial_number = probe["sn"]
+            args.board, _, _ = detect_connected_board([probe])
+            if args.board is None:
+                parser.error("Could not identify the selected board. Specify --board.")
         target_input = args.file or args.target or args.node
 
         try:
@@ -213,7 +210,7 @@ Examples:
 
     elif args.command == "flash":
         elf = build_target(args.node, args.board, args.profile, getattr(args, "file", None))
-        flash_binary(elf, args.serial_number)
+        flash_binary(elf, args.serial_number, board=args.board)
         print("\033[1;32m[SUCCESS] Target flashed and verified successfully.\033[0m")
 
     elif args.command == "run":
@@ -223,7 +220,7 @@ Examples:
             run_cmd([elf], cwd=REPO_ROOT)
             return
 
-        sn = flash_binary(elf, args.serial_number)
+        sn = flash_binary(elf, args.serial_number, board=args.board)
         port = args.port or match_serial_port(sn)
         if not port:
             print("\033[1;33mWarning: Could not automatically detect serial port. Listing available ports:\033[0m")
@@ -240,8 +237,10 @@ Examples:
 
         port = args.port
         if not port:
-            probes = get_stlink_probes()
-            sn = probes[0]["sn"] if probes else None
+            sn = args.serial_number
+            if sn is None:
+                probes = get_stlink_probes()
+                sn = select_probe(probes)["sn"] if probes else None
             port = match_serial_port(sn)
 
         if not port:

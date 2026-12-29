@@ -136,7 +136,7 @@ python rov.py run --help
 ```
 
 > [!NOTE]
-> **Intelligent Board Auto-Detection**: When `-b / --board` is omitted, `rov` queries connected ST-Link debug probes to automatically identify the attached board (such as NUCLEO-F411RE or NUCLEO-G474RE) and matches its CDC Virtual COM Port.
+> For `run` and `flash`, omitting `--board` selects the board reported by the chosen ST-Link. A known mismatch between the requested board and the reported model stops the command before programming. Some probes give no board name or identify the debugger board only. Confirm the actual target separately. Use `--serial-number` to select a probe and `--port` if the USB serial port does not report a unique matching serial number.
 
 #### 2. `rov build` - Standalone Firmware Compilation
 Compiles the target ELF binary using CMake and Ninja without connecting to or programming hardware. Supports both positional `.c` files and named nodes:
@@ -157,6 +157,8 @@ python rov.py build control_board -b stm32c5_mx2
 # Build in Release mode (-O2 optimizations, assertions disabled):
 python rov.py build control_board -b g474 -p release
 ```
+
+Without `--board`, `build` uses the workspace defaults in `rov.toml` even if a probe is attached. A separate native build in `build/` can coexist with the per-preset directories. An incompatible preset cache stops the build. Once other builds finish, move only the directory named in the error aside and retry. CMake and Ninja manage their own files and locks.
 
 > [!TIP]
 > **Compiler Caching (`ccache`)**: If `ccache` is installed on your PATH, `rov build` and CMake automatically route compilation through `ccache` to provide instantaneous incremental rebuilds across ARM cross-compiles and host SIL targets.

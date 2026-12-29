@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from .config import REPO_ROOT, clean_stray_parent_cache, load_config, parse_ioc_info, run_cmd
+from .config import REPO_ROOT, load_config, parse_ioc_info, run_cmd
 from .discovery import find_cubemx, find_cubemx2_cli
 
 
@@ -464,6 +463,44 @@ def generate_cubemx(target: str = "all", config: dict | None = None) -> bool:
     return True
 
 
+def _check_build_cache(build_dir: Path, project: Path, preset: str, profile: str, *, arm: bool) -> None:
+    """Check only the selected preset. CMake and Ninja own their files and locks."""
+    cache = build_dir / "CMakeCache.txt"
+    if not cache.exists():
+        return
+    try:
+        lines = cache.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        sys.exit(f"Cannot read {cache}: {exc}")
+    values = {}
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and ":" in key and not line.startswith(("#", "//")):
+            values[key.split(":", 1)[0]] = value
+
+    def incompatible(reason: str) -> None:
+        sys.exit(f"Error: {cache} is incompatible with {preset} ({reason}). "
+                 f"After any active build finishes, move {build_dir} aside and retry.")
+
+    for key, expected in (("CMAKE_HOME_DIRECTORY", project), ("CMAKE_CACHEFILE_DIR", build_dir)):
+        if key in values and Path(values[key]).resolve() != expected.resolve():
+            incompatible(f"{key}={values[key]}")
+
+    # The Arm toolchain files set CMAKE_C_COMPILER outside the cache. CubeMX2
+    # exposes the selected archiver even when no compiler entry is present.
+    tool = values.get("CMAKE_C_COMPILER") or values.get("ARM_GCC_EXECUTABLE") or values.get("CMAKE_AR", "")
+    arm_toolchain = Path(tool).name.lower().startswith("arm-none-eabi-")
+    if not tool or arm_toolchain != arm:
+        incompatible(f"unexpected toolchain {tool or 'unknown'}")
+    cpu = values.get("X19_ARM_CPU")
+    expected_cpu = {"arm-m4": "cortex-m4", "arm-c542": "cortex-m33"}.get(preset.rsplit("-", 1)[0])
+    if expected_cpu and cpu and cpu != expected_cpu:
+        incompatible(f"X19_ARM_CPU={cpu}")
+    build_type = values.get("CMAKE_BUILD_TYPE")
+    if build_type and build_type.casefold() not in (profile, preset.casefold()):
+        incompatible(f"CMAKE_BUILD_TYPE={build_type}")
+
+
 def build_target(node: str, board: str, profile: str = "debug", custom_file: str | None = None) -> str:
     """Configure CMake and build target binary according to profile and board mappings."""
     config = load_config()
@@ -529,43 +566,21 @@ def build_target(node: str, board: str, profile: str = "debug", custom_file: str
         sys.exit(f"Error: Missing target or binary mapping for {node} on {board}.")
     if board_cfg.get("cube_project_dir") and profile == "release" and preset_name.startswith("debug_"):
         sys.exit(f"Error: No release preset configured for {board}.")
-    clean_stray_parent_cache(build_dir)
     if profile == "release" and "debug" in binary_rel:
         binary_rel = binary_rel.replace("debug", "release")
 
     display_source = f" (source: {file_path})" if file_path else ""
     print(f"\033[1;32m=== Configuring & Building Node: {node} for Board: {board} ({profile}){display_source} ===\033[0m")
 
-    # Validate cache: if building for embedded board, ensure cache was generated with ARM cross-compiler
-    cache_file = build_dir / "CMakeCache.txt"
-    if board != "host" and cache_file.exists():
-        try:
-            cache_text = cache_file.read_text(encoding="utf-8", errors="ignore")
-            if "arm-none-eabi" not in cache_text:
-                print(f"\033[1;33mStale or non-ARM CMake cache detected in {build_dir_rel}. Cleaning cache...\033[0m")
-                shutil.rmtree(build_dir, ignore_errors=True)
-        except Exception:
-            pass
-
-    # Clean any stale ninja locks or dirty restat logs from interrupted builds
-    for lock_name in (".ninja_lock", ".ninja_log.restat"):
-        lock_p = build_dir / lock_name
-        if lock_p.exists():
-            for _ in range(10):
-                try:
-                    lock_p.unlink()
-                    break
-                except OSError:
-                    time.sleep(0.05)
-
     # CubeMX2 generates a standalone CMake project. Once its packs are restored,
     # the checked-in sources also build with plain CMake and the Arm toolchain.
     cube_project_rel = board_cfg.get("cube_project_dir")
+    project = REPO_ROOT / cube_project_rel if cube_project_rel else REPO_ROOT
+    _check_build_cache(build_dir, project, preset_name, profile, arm=board != "host")
     if cube_project_rel:
-        cube_dir = REPO_ROOT / cube_project_rel
         cubemx2 = find_cubemx2_cli()
-        cmake = [cubemx2, "--cwd", str(cube_dir), "cmake"] if cubemx2 else ["cmake"]
-        cwd = REPO_ROOT if cubemx2 else cube_dir
+        cmake = [cubemx2, "--cwd", str(project), "cmake"] if cubemx2 else ["cmake"]
+        cwd = REPO_ROOT if cubemx2 else project
         if not (build_dir / "CMakeCache.txt").exists():
             run_cmd([*cmake, "--preset", preset_name], cwd=cwd)
         run_cmd([*cmake, "--build", "--preset", preset_name], cwd=cwd)
