@@ -117,8 +117,21 @@ editor tasks ask for an externally built image. For the F411, select a
 fresh [F411 executable](f4-bench.md) from the root project. Older F4
 images shared F446 device files.
 
-The SWD and USB DFU tasks call `tools/flash_firmware.py`. Their presence
-does not establish that a board can boot or accept USB DFU. See the
+The SWD and USB DFU tasks call `tools/flash_firmware.py`. For SWD the
+editor, CLI and RTT monitor share one probe selector. With several probes
+attached, select a serial number when prompted or use `--serial-number`
+on the command line. A missing or duplicate serial stops selection.
+The tool passes the selected serial to [CubeProgrammer](https://dev.st.com/stm32cube-docs/prog/2.23.0/en/docs/markup/CubeProg_Command_Lines.html).
+
+Named SWD tasks compare the reported chip, package and flash capacity,
+when present, with the configured MCU. The three vehicle tasks share
+the C542CCT6 model check. It cannot distinguish nodes or verify a file's
+contents. External probes may identify only the debugger. Confirm the
+actual board and image independently. The generic file task has no
+expected model. USB DFU has no ST-Link identity check.
+
+The presence of these tasks does not establish that a board can boot or
+accept USB DFU. See the
 [control board pinout](node2_control_board_pinout.md) and
 [hardware review](board_findings.md) for connector and wiring limits.
 

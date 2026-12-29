@@ -14,9 +14,10 @@ from .discovery import (
     detect_connected_board,
     get_stlink_probes,
     match_serial_port,
+    select_probe,
     serial,
 )
-from .flash import flash_binary, select_probe
+from .flash import flash_binary
 from .monitor import open_monitor, open_rtt_monitor
 
 
@@ -338,7 +339,7 @@ Examples:
             probes = get_stlink_probes()
             if probes:
                 for idx, p in enumerate(probes):
-                    print(f"  [{idx}] SN: {p['sn']} | Board: {p.get('board', 'Target')}")
+                    print(f"  [{idx}] SN: {p.get('sn') or 'Missing'} | Board: {p.get('board', 'Target')}")
             else:
                 print("  No ST-Link probes detected.")
         except Exception as e:

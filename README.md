@@ -136,7 +136,7 @@ python rov.py run --help
 ```
 
 > [!NOTE]
-> For `run` and `flash`, omitting `--board` selects the board reported by the chosen ST-Link. A known mismatch between the requested board and the reported model stops the command before programming. Some probes give no board name or identify the debugger board only. Confirm the actual target separately. Use `--serial-number` to select a probe and `--port` if the USB serial port does not report a unique matching serial number.
+> For `run` and `flash`, omitting `--board` uses the chosen ST-Link's board label. A conflicting model, package or capacity stops programming even with an explicit board. Some probes report only the debugger or no name. Confirm the actual target separately. Use `--serial-number` to select a probe and `--port` if the USB serial port does not report a unique matching serial number. The [VS Code SWD tasks](docs/vscode-embedded-workflow.md) use the same probe selector.
 
 #### 2. `rov build` - Standalone Firmware Compilation
 Compiles the target ELF binary using CMake and Ninja without connecting to or programming hardware. Supports both positional `.c` files and named nodes:

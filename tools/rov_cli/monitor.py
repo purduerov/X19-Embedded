@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from .config import REPO_ROOT
-from .discovery import find_stm32programmer_cli, get_stlink_probes
+from .discovery import find_stm32programmer_cli, get_stlink_probes, select_probe
 
 try:
     import serial
@@ -143,24 +143,7 @@ def open_rtt_monitor(elf_path: str | None = None, probe_sn: str | None = None, t
     cli_path = find_stm32programmer_cli()
     assert cli_path is not None
 
-    probes = get_stlink_probes()
-    if not probes:
-        sys.exit("\033[1;31mError: No ST-Link debug probes detected via USB.\033[0m")
-
-    selected_sn = probe_sn
-    if not selected_sn:
-        if len(probes) == 1:
-            selected_sn = probes[0]["sn"]
-        else:
-            print("\nMultiple ST-Link probes detected:")
-            for idx, p in enumerate(probes):
-                print(f"  [{idx}] SN: {p['sn']} ({p.get('board', 'Unknown Target')})")
-            try:
-                choice = int(input("Select probe index: ").strip())
-                selected_sn = probes[choice]["sn"]
-            except (ValueError, IndexError, EOFError, KeyboardInterrupt):
-                sys.exit("\nOperation cancelled by user.")
-
+    selected_sn = select_probe(get_stlink_probes(cli_path), probe_sn)["sn"]
     duration_info = f" (for {timeout}s)" if timeout else " (Ctrl+C to exit)"
     print(f"\033[1;32m=== Opening RTT-over-SWD Monitor via ST-Link ({selected_sn}){duration_info} ===\033[0m")
 

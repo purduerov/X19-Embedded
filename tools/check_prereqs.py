@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -81,6 +82,7 @@ CUBE_PROGRAMMER_PATTERNS = {
         r"C:\Program Files (x86)\STMicroelectronics\STM32Cube\STM32CubeCLT*\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe",
     ],
     "Darwin": [
+        Path("/Applications/STMicroelectronics/STM32Cube/STM32CubeProgrammer/bin/STM32_Programmer_CLI"),
         Path("/Applications/STMicroelectronics/STM32Cube/STM32CubeProgrammer/STM32CubeProgrammer.app/Contents/MacOs/bin/STM32_Programmer_CLI"),
         Path("/Applications/STMicroelectronics/STM32Cube/STM32CubeProgrammer/STM32CubeProgrammer.app/Contents/MacOS/bin/STM32_Programmer_CLI"),
         Path("/Applications/STMicroelectronics/STM32Cube/STM32CubeProgrammer/STM32CubeProgrammer.app/Contents/MacOs/STM32_Programmer_CLI"),
@@ -96,8 +98,11 @@ CUBE_PROGRAMMER_PATTERNS = {
     ],
     "Linux": [
         Path("/opt/STMicroelectronics/STM32Cube/STM32CubeProgrammer/bin/STM32_Programmer_CLI"),
+        Path("/opt/st/stm32cubeprogrammer/bin/STM32_Programmer_CLI"),
+        Path("/usr/local/STMicroelectronics/STM32Cube/STM32CubeProgrammer/bin/STM32_Programmer_CLI"),
         Path("/usr/local/bin/STM32_Programmer_CLI"),
         "/opt/st/stm32cubeclt*/STM32CubeProgrammer/bin/STM32_Programmer_CLI",
+        "/opt/ST/STM32CubeCLT*/STM32CubeProgrammer/bin/STM32_Programmer_CLI",
     ],
 }
 
@@ -118,8 +123,7 @@ INSTALL_HINTS = {
     ),
     "STM32_Programmer_CLI": (
         "REQUIRED to flash physical targets. Install STM32CubeProgrammer or STM32CubeCLT:\n"
-        "           Download from st.com: https://www.st.com/en/development-tools/stm32cubeprog.html\n"
-        "           (macOS: if Gatekeeper blocks installer, run: sudo xattr -cr ~/Downloads/SetupSTM32CubeProgrammer.app)"
+        "           Download from st.com: https://www.st.com/en/development-tools/stm32cubeprog.html"
     ),
     "python": "REQUIRED for the host SIL suites and the declarative rov CLI",
     "pyserial": (
@@ -156,30 +160,28 @@ def tool_version(argv: list[str]) -> str:
     return (out.stdout or out.stderr).strip().splitlines()[0] if (out.stdout or out.stderr) else ""
 
 
+def _find_installed(patterns: list[str | Path]) -> Path | None:
+    """Keep location priority and compare version numbers within each location."""
+    for entry in patterns:
+        matches = [entry] if isinstance(entry, Path) else map(Path, glob.glob(entry))
+        for path in sorted(matches, key=lambda p: tuple(map(int, re.findall(r"\d+", str(p)))), reverse=True):
+            if path.is_file() and os.access(path, os.X_OK):
+                return path
+    return None
+
+
 def find_arm_gcc() -> tuple[Path | None, bool]:
     on_path = shutil.which("arm-none-eabi-gcc")
     if on_path:
         return Path(on_path), True
-    for pattern in ARM_GCC_SEARCH_PATTERNS.get(platform_key(), []):
-        matches = glob.glob(str(pattern))
-        if matches:
-            matches.sort(reverse=True)
-            return Path(matches[0]), False
-    return None, False
+    return _find_installed(ARM_GCC_SEARCH_PATTERNS.get(platform_key(), [])), False
 
 
 def find_cube_programmer() -> Path | None:
-    on_path = shutil.which("STM32_Programmer_CLI")
+    on_path = shutil.which("STM32_Programmer_CLI") or shutil.which("STM32_Programmer_CLI.exe")
     if on_path:
         return Path(on_path)
-    for entry in CUBE_PROGRAMMER_PATTERNS.get(platform_key(), []):
-        if isinstance(entry, Path) and entry.exists():
-            return entry
-        matches = glob.glob(str(entry))
-        if matches:
-            matches.sort(reverse=True)
-            return Path(matches[0])
-    return None
+    return _find_installed(CUBE_PROGRAMMER_PATTERNS.get(platform_key(), []))
 
 
 def check_streamlit() -> bool:

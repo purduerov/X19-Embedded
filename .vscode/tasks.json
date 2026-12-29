@@ -175,7 +175,7 @@
       "label": "Flash: Node 1 Pi Shield (ST-Link SWD)",
       "type": "process",
       "command": "python",
-      "args": ["tools/flash_firmware.py", "--port", "SWD", "--file", "${input:node1Firmware}"],
+      "args": ["tools/flash_firmware.py", "--port", "SWD", "--board", "stm32c5_mx2", "--file", "${input:node1Firmware}"],
       "options": {"cwd": "${workspaceFolder}"},
       "problemMatcher": []
     },
@@ -191,7 +191,7 @@
       "label": "Flash: Node 2 Vehicle Control Board (ST-Link SWD)",
       "type": "process",
       "command": "python",
-      "args": ["tools/flash_firmware.py", "--port", "SWD", "--file", "${input:node2Firmware}"],
+      "args": ["tools/flash_firmware.py", "--port", "SWD", "--board", "stm32c5_mx2", "--file", "${input:node2Firmware}"],
       "options": {"cwd": "${workspaceFolder}"},
       "problemMatcher": []
     },
@@ -207,7 +207,7 @@
       "label": "Flash: Node 3 Power Slab (ST-Link SWD)",
       "type": "process",
       "command": "python",
-      "args": ["tools/flash_firmware.py", "--port", "SWD", "--file", "${input:node3Firmware}"],
+      "args": ["tools/flash_firmware.py", "--port", "SWD", "--board", "stm32c5_mx2", "--file", "${input:node3Firmware}"],
       "options": {"cwd": "${workspaceFolder}"},
       "problemMatcher": []
     },
@@ -216,7 +216,7 @@
       "detail": "The separate bench board, NOT the vehicle C542. Uses the Nucleo's onboard ST-LINK over SWD. Build it first with 'Build: Node 2 Nucleo G474 (Debug)'.",
       "type": "process",
       "command": "python",
-      "args": ["tools/flash_firmware.py", "--port", "SWD", "--file", "${input:g474Firmware}"],
+      "args": ["tools/flash_firmware.py", "--port", "SWD", "--board", "g474", "--file", "${input:g474Firmware}"],
       "options": {"cwd": "${workspaceFolder}"},
       "problemMatcher": []
     },
@@ -225,7 +225,7 @@
       "detail": "Flash the STM32F446 dev board image built from nodes/testing_and_rnd.",
       "type": "process",
       "command": "python",
-      "args": ["tools/flash_firmware.py", "--port", "SWD", "--file", "${input:f446Firmware}"],
+      "args": ["tools/flash_firmware.py", "--port", "SWD", "--board", "f446", "--file", "${input:f446Firmware}"],
       "options": {"cwd": "${workspaceFolder}"},
       "problemMatcher": []
     },
@@ -234,7 +234,7 @@
       "detail": "Flash test firmware image to connected NUCLEO-F411RE via ST-Link.",
       "type": "process",
       "command": "python",
-      "args": ["tools/flash_firmware.py", "--port", "SWD", "--file", "${input:f411Firmware}"],
+      "args": ["tools/flash_firmware.py", "--port", "SWD", "--board", "f411", "--file", "${input:f411Firmware}"],
       "options": {"cwd": "${workspaceFolder}"},
       "problemMatcher": []
     },

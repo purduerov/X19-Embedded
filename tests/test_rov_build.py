@@ -11,11 +11,33 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-from tools.rov_cli import build, cli, config, discovery, flash
+from tools import check_prereqs, flash_firmware
+from tools.rov_cli import build, cli, config, discovery, flash, monitor
 from tools.rov_cli import format as formatting
 
 
 class DeveloperEntryPointTests(unittest.TestCase):
+    def test_programmer_lookup_is_shared_and_uses_the_newest_viable_candidate(self):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(check_prereqs.shutil, "which", return_value=None),
+            patch.object(check_prereqs, "CUBE_PROGRAMMER_PATTERNS",
+                         {check_prereqs.platform_key(): [f"{root}/CubeCLT*/programmer"]}),
+        ):
+            for version in ("1.9", "1.22", "1.100"):
+                binary = Path(root, f"CubeCLT{version}", "programmer")
+                binary.parent.mkdir()
+                if version == "1.100":
+                    binary.mkdir()
+                else:
+                    binary.touch(mode=0o755)
+            expected = Path(root, "CubeCLT1.22", "programmer")
+            self.assertEqual(check_prereqs.find_cube_programmer(), expected)
+            self.assertEqual(discovery.find_stm32programmer_cli(), str(expected))
+            self.assertEqual(flash_firmware.find_cube_programmer(), expected)
+            with patch.object(check_prereqs.shutil, "which", return_value="from-path"):
+                self.assertEqual(discovery.find_stm32programmer_cli(), "from-path")
+
     def test_scaffold_only_borrows_an_explicit_matching_bench_device(self):
         cases = [
             ("STM32F411RETx", "STM32F4", "f411_platform"),
@@ -110,6 +132,22 @@ class DeveloperEntryPointTests(unittest.TestCase):
             self.assertEqual(executables[device], inputs[board]["default"])
         self.assertIn("nodes/testing_and_rnd/Projects/build/Debug/", executables["STM32F446RE"])
         self.assertIn("nodes/node2_control_board/build/Debug/", executables["STM32G474xx"])
+
+    def test_named_editor_swd_tasks_check_the_expected_mcu(self):
+        tasks = json.loads((config.REPO_ROOT / ".vscode/tasks.json").read_text(encoding="utf-8"))["tasks"]
+        named = {}
+        for task in tasks:
+            args = task.get("args", [])
+            if "tools/flash_firmware.py" in args and "SWD" in args:
+                named[args[args.index("--file") + 1]] = args[args.index("--board") + 1]
+        self.assertEqual(named, {
+            "${input:node1Firmware}": "stm32c5_mx2",
+            "${input:node2Firmware}": "stm32c5_mx2",
+            "${input:node3Firmware}": "stm32c5_mx2",
+            "${input:g474Firmware}": "g474",
+            "${input:f446Firmware}": "f446",
+            "${input:f411Firmware}": "f411",
+        })
 
 
 class FirmwareSelectionTests(unittest.TestCase):
@@ -333,6 +371,80 @@ class FirmwareSelectionTests(unittest.TestCase):
         for name in ("STM32C5", "NUCLEO-C552ZE-Q", "C5"):
             self.assertIsNone(discovery.detect_connected_board([{"board": name, "sn": "s"}])[0])
 
+    def test_listing_preserves_individual_probe_and_board_pairs(self):
+        listing = """===== STLink Interface =====
+ ST-LINK Probe 0 :
+    ST-LINK SN  : 001A
+    Board Name : NUCLEO-F411RE
+ ST-Link Probe 1 :
+    ST-Link SN  : 002B
+    Board Name : NUCLEO-G474RE
+ ST-LINK Probe 2 :
+    ST-LINK SN  : 003C
+"""
+        with (
+            patch.object(discovery, "find_stm32programmer_cli", return_value="fake"),
+            patch.object(subprocess, "run", return_value=Mock(stdout=listing)),
+        ):
+            probes = discovery.get_stlink_probes()
+        self.assertEqual(probes, [
+            {"sn": "001A", "board": "NUCLEO-F411RE"},
+            {"sn": "002B", "board": "NUCLEO-G474RE"},
+            {"sn": "003C"},
+        ])
+        self.assertEqual(discovery.detect_connected_board(probes), (None, None, None))
+
+    def test_ambiguous_listings_cannot_fall_back_to_a_single_probe(self):
+        for listing in (
+            "ST-Link Probe 0:\nBoard Name: G474\nST-Link Probe 1:\nST-LINK SN: 123",
+            "ST-Link Probe 0:\nST-LINK SN: 123\nST-LINK SN: 456",
+            "ST-Link Probe 0:\nST-LINK SN: 123\nBoard Name: F411\nBoard Name: G474",
+            "ST-Link Probe 0:\nST-LINK SN: 01AF\nST-LINK Probe 1:\nST-LINK SN: 01af",
+        ):
+            with (
+                self.subTest(listing=listing),
+                patch.object(discovery, "find_stm32programmer_cli", return_value="fake"),
+                patch.object(subprocess, "run", return_value=Mock(stdout=listing)),
+                patch("builtins.input", side_effect=AssertionError("ambiguous list")),
+                self.assertRaises(SystemExit),
+            ):
+                flash.select_probe(discovery.get_stlink_probes())
+
+    def test_probe_model_must_match_the_configured_package_and_capacity(self):
+        for label, expected in (
+            ("NUCLEO-F411RE", "f411"), ("stm32f446ret6", "f446"), ("STM32C542CCT6", "stm32c5_mx2"),
+            ("NUCLEO-G474RE (STM32G474RET6)", "g474"), ("STM32G431RBT6", "g431"), ("F401", "f401"),
+            ("STM32F411RCT6", None), ("NUCLEO-G474VE", None), ("STM32F446REZ6", None),
+            ("G474RE / F411RE", None), ("G474RE-STM32G474VET6", None), ("NOF411", None),
+            ("G474prototype", None), ("NUCLEO-C552ZE-Q", None),
+        ):
+            with self.subTest(label=label):
+                probe = {"sn": "1", "board": label}
+                self.assertEqual(discovery.detect_connected_board([probe]), (expected, "1", label))
+
+    def test_explicit_board_cannot_override_a_different_probe_part(self):
+        boards = config.load_config()["boards"]
+        boards["custom"] = {"mcu": "STM32F411RETx"}
+        with (
+            patch.object(flash, "find_stm32programmer_cli", return_value="fake"),
+            patch.object(flash, "get_stlink_probes") as scan,
+            patch.object(flash, "run_cmd") as program,
+            patch.object(config, "load_config", return_value={"boards": boards}),
+        ):
+            for board, label in (
+                ("stm32c5_mx2", "NUCLEO-C552ZE-Q"), ("f411", "STM32F411RCT6"),
+                ("f411_nucleo", "STM32F446RET6"), ("g474", "NUCLEO-G474VE"),
+                ("zz_can", "G474RE / F411RE"), ("custom", "NUCLEO-G474RE"),
+            ):
+                scan.return_value = [{"sn": "1", "board": label}]
+                with self.subTest(board=board, label=label), self.assertRaisesRegex(SystemExit, "does not match"):
+                    flash.flash_binary("example.elf", board=board)
+            program.assert_not_called()
+            for board, label in (("g474", ""), ("zz", "NUCLEO-G474RE"), ("custom", "STM32F411RET6")):
+                scan.return_value = [{"sn": "1", "board": label}]
+                self.assertEqual(flash.flash_binary("example.elf", board=board), "1")
+            self.assertEqual(program.call_count, 3)
+
     def test_serial_monitor_does_not_fall_back_to_a_different_probe(self):
         with patch.object(discovery, "serial") as serial, patch.object(discovery.glob, "glob", return_value=[]) as paths:
             port = Mock(device="COM7", serial_number="different", vid=0x0483)
@@ -346,6 +458,50 @@ class FirmwareSelectionTests(unittest.TestCase):
             with patch.object(sys, "platform", "darwin"):
                 self.assertIsNone(discovery.match_serial_port("different"))
                 self.assertIsNone(discovery.match_serial_port("diff"))
+
+    def test_rtt_cannot_skip_serial_validation(self):
+        with (
+            patch.object(monitor, "find_stm32programmer_cli", return_value="fake"),
+            patch.object(monitor, "get_stlink_probes") as scan,
+            patch.object(subprocess, "Popen", side_effect=AssertionError("RTT opened")),
+        ):
+            for probes, sn in (([{}], None), ([{"sn": "A"}, {"sn": "A"}], "A"), ([{"sn": "A"}], "B")):
+                scan.return_value = probes
+                with self.subTest(probes=probes, sn=sn), self.assertRaises(SystemExit):
+                    monitor.open_rtt_monitor(probe_sn=sn)
+
+    def test_manual_editor_path_pins_swd_to_one_serial(self):
+        probes = [{"sn": "01A", "board": "F411"}, {"sn": "02B", "board": "G474"}]
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(flash_firmware, "find_cube_programmer", return_value="fake"),
+            patch.object(flash_firmware, "get_stlink_probes", return_value=probes) as scan,
+            patch.object(subprocess, "run", return_value=Mock(returncode=0)) as invoke,
+        ):
+            image = Path(root, "sample.elf").resolve()
+            image.touch()
+            write = ["--file", str(image), "--board", "f411"]
+            for args in ([*write, "-s", "02B"], [*write, "-s", "03C"], ["--read-only", "-s", "03C"]):
+                with patch.object(sys, "argv", ["editor", *args]), self.assertRaises(SystemExit):
+                    flash_firmware.main()
+            invoke.assert_not_called()
+            for args, expected in ((write, ["-w", str(image), "-v", "-rst"]),
+                                   (["--read-only"], ["-r32", "0x08000000", "16"])):
+                with patch.object(sys, "argv", ["editor", *args, "-s", "01a"]):
+                    self.assertEqual(flash_firmware.main(), 0)
+                scan.assert_called_with("fake")
+                invoke.assert_called_once_with(["fake", "-c", "port=SWD", "sn=01A", *expected])
+                invoke.reset_mock()
+            scan.reset_mock()
+            with patch.object(sys, "argv", ["editor", "--port", "USB1", "--read-only"]):
+                self.assertEqual(flash_firmware.main(), 0)
+            scan.assert_not_called()
+            invoke.assert_called_once_with(["fake", "-c", "port=USB1", "-r32", "0x08000000", "16"])
+            invoke.reset_mock()
+            with patch.object(sys, "argv", ["editor", "--port", "USB1", "--read-only", "-s", "01A"]):
+                with self.assertRaises(SystemExit):
+                    flash_firmware.main()
+            invoke.assert_not_called()
 
     def test_monitor_respects_explicit_serial_number(self):
         with (
