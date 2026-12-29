@@ -37,10 +37,27 @@ static void test_emergency_break_trigger(void) {
     TEST_ASSERT_TRUE(state.emergency_break_active);
 }
 
+static void test_heartbeat_deadline_across_tick_wrap(void) {
+    rov_safety_state_t state;
+    rov_safety_init(&state);
+    const uint32_t start = UINT32_MAX - 100U;
+    const uint32_t deadline = start + ROV_HEARTBEAT_TIMEOUT_MS;
+    rov_safety_feed_heartbeat(&state, start);
+    TEST_ASSERT_FALSE(rov_safety_is_heartbeat_lost(&state, deadline));
+    TEST_ASSERT_TRUE(rov_safety_is_heartbeat_lost(&state, deadline + 1U));
+
+    /* The application recorded a timeout. Repeating the old tick cannot clear it. */
+    state.watchdog_expired = true;
+    TEST_ASSERT_TRUE(rov_safety_is_heartbeat_lost(&state, start));
+    rov_safety_feed_heartbeat(&state, start);
+    TEST_ASSERT_FALSE(rov_safety_is_heartbeat_lost(&state, start));
+}
+
 ROV_TEST_MAIN() {
     UNITY_BEGIN();
     ROV_RUN_TEST(test_safety_initialization);
     ROV_RUN_TEST(test_heartbeat_watchdog);
+    ROV_RUN_TEST(test_heartbeat_deadline_across_tick_wrap);
     ROV_RUN_TEST(test_emergency_break_trigger);
     return UNITY_END();
 }

@@ -501,6 +501,38 @@ void test_node2_dshot_init_fails_closed(void) {
     printf("[PASS] test_node2_dshot_init_fails_closed\n");
 }
 
+static void test_expired_heartbeat_cannot_reopen_valves_after_tick_wrap(void) {
+    setup();
+    node2_app_init();
+    complete_esc_arming();
+    uint8_t neutral[sizeof(rov_thruster_cmd_t)] = {0};
+    uint8_t valve[sizeof(rov_solenoid_cmd_t)] = {1};
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, neutral, sizeof(neutral)));
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 1U);
+
+    mock_bsp_advance_time_ms(ROV_HEARTBEAT_TIMEOUT_MS + 1U);
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 0U);
+
+    /* The mock clock keeps advancing, but the 32-bit HAL tick repeats after 2^32 ms. */
+    mock_bsp_advance_time_ms(UINT32_MAX - ROV_HEARTBEAT_TIMEOUT_MS - 1U);
+    node2_app_step();
+    for (unsigned i = 0; i <= ROV_HEARTBEAT_TIMEOUT_MS; ++i) {
+        mock_bsp_advance_time_ms(1U);
+        assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, neutral, sizeof(neutral) - 1U));
+        assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+        node2_app_step();
+        assert(mock_bsp_get_solenoid_mask() == 0U);
+    }
+
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, neutral, sizeof(neutral)));
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 1U);
+}
+
 static void test_node2_dshot_runtime_failure_latches(void) {
     setup();
     node2_app_init();
@@ -579,6 +611,7 @@ int main(void) {
     test_node2_thruster_ramping();
     test_node2_1ms_slew_accumulator_and_reverse();
     test_node2_heartbeat_timeout_failsafe();
+    test_expired_heartbeat_cannot_reopen_valves_after_tick_wrap();
     test_node2_emergency_break_cutoff();
     test_node2_solenoid_command();
     test_node2_nav_telemetry_stream();

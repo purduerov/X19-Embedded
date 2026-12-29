@@ -29,8 +29,10 @@ void rov_safety_feed_heartbeat(rov_safety_state_t *state, uint32_t current_time_
 bool rov_safety_is_heartbeat_lost(const rov_safety_state_t *state, uint32_t current_time_ms) {
     if (!state)
         return true;
-    if (!state->heartbeat_initialized)
-        return true; /* Fail safe until the first heartbeat establishes a deadline */
+    /* Once a timeout was observed, a repeating tick after 2^32 ms cannot
+     * restore the heartbeat. Only a fresh feed clears watchdog_expired. */
+    if (!state->heartbeat_initialized || state->watchdog_expired)
+        return true;
     return (current_time_ms - state->last_heartbeat_timestamp_ms) > ROV_HEARTBEAT_TIMEOUT_MS;
 }
 
