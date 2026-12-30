@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -752,6 +753,31 @@ class TestCTestSelection(unittest.TestCase):
         self.discovery.assert_not_called()
         self.assertIn("--show-only=json-v1", out.getvalue())
         self.assertIn("--target", out.getvalue())
+
+    def test_dry_run_preserves_spaced_interpreter_and_ctest_arguments(self):
+        executable = "/tmp/user's projects/venv/bin/python"
+        pattern = "^foo (bar|baz)$"
+        with (
+            patch.object(sys, "platform", "darwin"),
+            patch.object(sys, "executable", executable),
+            patch.object(sys, "argv", ["rov", "test", "--dry-run", "-R", pattern]),
+            patch.object(cli, "run_cmd") as run, redirect_stdout(io.StringIO()) as out,
+        ):
+            cli.main()
+        run.assert_not_called()
+        commands = [shlex.split(line) for line in out.getvalue().splitlines()]
+        configure = next(cmd for cmd in commands if cmd[0] == "cmake")
+        self.assertIn(f"-DPYTHON3_EXECUTABLE:FILEPATH={executable}", configure)
+        matches = [cmd[cmd.index("-R") + 1] for cmd in commands if cmd[0] == "ctest"]
+        self.assertEqual(matches, [pattern, pattern])
+
+    def test_powershell_previews_keep_special_characters_literal(self):
+        with patch.object(sys, "platform", "win32"):
+            self.assertEqual(
+                config.command_text(["ctest", "-R", "^(one|two)$", "owner's dir"]),
+                "ctest -R '^(one|two)$' 'owner''s dir'",
+            )
+            self.assertEqual(config.command_text(["path with spaces/tool.exe", "arg"]), "& 'path with spaces/tool.exe' arg")
 
     def test_native_build_respects_an_existing_cmake_generator(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(cli, "REPO_ROOT", Path(tmp)), patch.object(

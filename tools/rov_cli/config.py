@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -381,6 +382,22 @@ default_baud = 115200
     print(f"\033[1;32m[SUCCESS] Synced {len(new_boards_found)} new board(s) into rov.toml.\033[0m")
 
 
+def command_text(cmd: list[str]) -> str:
+    """Quote command previews for the documented POSIX and PowerShell launchers."""
+    if sys.platform != "win32":
+        return shlex.join(cmd)
+    words = [word if re.fullmatch(r"[-\w./\\:=]+", word) else "'" + word.replace("'", "''") + "'"
+             for word in cmd]
+    return ("& " if words[0].startswith("'") else "") + " ".join(words)
+
+
+def show_checkout(root: Path) -> None:
+    """Make relative commands usable when rov was launched elsewhere."""
+    if Path.cwd().resolve() != root:
+        change = ["Set-Location", "-LiteralPath"] if sys.platform == "win32" else ["cd"]
+        print(command_text([*change, str(root)]))
+
+
 def _run_compact(cmd: list[str], cwd: Path, env: dict[str, str]) -> None:
     """Keep verbose builds off the terminal and preserve failed CTest assertions."""
     progress = re.compile(r"^(?:\[\d+/\d+\] |\s*Start +\d+:|\s*\d+/\d+ Test +#\d+:.*\sPassed\s)")
@@ -394,7 +411,7 @@ def _run_compact(cmd: list[str], cwd: Path, env: dict[str, str]) -> None:
                         print(line.strip())
             return
 
-        print(f"{' '.join(cmd)} failed (exit {result.returncode})", file=sys.stderr)
+        print(f"{command_text(cmd)} failed (exit {result.returncode})", file=sys.stderr)
         tail = deque(maxlen=6)
         count = 0
         for line in log:
@@ -426,7 +443,7 @@ def run_cmd(cmd: list[str], cwd: Path = REPO_ROOT, *, compact: bool = False,
         env["PATH"] = str(msys_bin) + os.pathsep + env.get("PATH", "")
     if compact:
         return _run_compact(cmd, cwd, env)
-    print(f"\033[1;34m>>> Running:\033[0m {' '.join(cmd)}")
+    print(f"\033[1;34m>>> Running:\033[0m {command_text(cmd)}")
     result = subprocess.run(cmd, cwd=cwd, env=env)
     if result.returncode != 0:
         sys.exit(f"\033[1;31mCommand failed with exit code {result.returncode}\033[0m")

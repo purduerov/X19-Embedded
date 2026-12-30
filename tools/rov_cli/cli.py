@@ -12,7 +12,7 @@ from tools import check_prereqs
 
 from . import ctest, python_tests, sil_tests
 from .build import build_target, generate_cubemx
-from .config import REPO_ROOT, TEST_NODES, TEST_SUITES, load_config, resolve_target, run_cmd
+from .config import REPO_ROOT, TEST_NODES, TEST_SUITES, command_text, load_config, resolve_target, run_cmd, show_checkout
 from .discovery import (
     detect_connected_board,
     get_stlink_probes,
@@ -336,7 +336,8 @@ Examples:
         # the dependencies of the environment that launched this command.
         configure.append(f"-DPYTHON3_EXECUTABLE:FILEPATH={sys.executable}")
         if args.dry_run:
-            print(" ".join(configure))
+            show_checkout(REPO_ROOT)
+            print(command_text(configure))
         else:
             run_cmd(configure, cwd=REPO_ROOT, compact=compact or timed)
 
@@ -350,7 +351,7 @@ Examples:
             if args.filter or args.regex or args.target or args.suite or args.node not in (None, "all"):
                 query = [*cmd, "--show-only=json-v1"]
                 if args.dry_run:
-                    print(" ".join(query))
+                    print(command_text(query))
                     targets = ["<selected test targets after configuration>"]
                 else:
                     targets = ctest.build_targets(query, REPO_ROOT)
@@ -358,7 +359,7 @@ Examples:
         if targets:
             build += ["--target", *targets]
         if args.dry_run:
-            print(" ".join(build))
+            print(command_text(build))
         elif targets != []:
             run_cmd(build, cwd=REPO_ROOT, compact=compact or timed)
 
@@ -381,9 +382,9 @@ Examples:
             return
 
         if args.dry_run:
-            print(" ".join(cmd))
+            print(command_text(cmd))
             if args.filter:
-                print(f"(env ROV_TEST_FILTER={args.filter})")
+                print(f"(env ROV_TEST_FILTER={args.filter!r})")
             return
 
         run_cmd(cmd, cwd=REPO_ROOT, compact=compact, env_overrides={"ROV_TEST_FILTER": args.filter})

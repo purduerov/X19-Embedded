@@ -6,7 +6,7 @@ import os
 import re
 import subprocess
 
-from .config import REPO_ROOT, TEST_NODES, TEST_SUITES
+from .config import REPO_ROOT, TEST_NODES, TEST_SUITES, show_checkout
 from .memory import _parse_lessons
 
 
@@ -163,6 +163,7 @@ def show_context(topic: str) -> None:
     else:
         hits = []
         print("Use context <symbol or topic> for source locations. See docs/INDEX.md for guides.")
+    show_checkout(REPO_ROOT)
     launcher = r".\rov.bat" if os.name == "nt" else "./rov"
     python = "python" if os.name == "nt" else "python3"
     if query == "check_prereqs":

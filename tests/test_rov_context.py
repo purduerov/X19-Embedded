@@ -2,6 +2,7 @@
 
 import io
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -88,6 +89,17 @@ class ContextTests(unittest.TestCase):
                 if topic == "CAN":
                     self.assertIn("shared/include/can_interface.h", result)
                     self.assertIn("test --suite shared --compact", result)
+
+    def test_show_checkout_before_suggesting_local_commands_from_elsewhere(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "person's worktree"
+            root.mkdir()
+            result = self.render(root)
+            local = result.splitlines()[-3]
+            if os.name == "nt":
+                self.assertEqual(local, "Set-Location -LiteralPath '" + str(root).replace("'", "''") + "'")
+            else:
+                self.assertEqual(shlex.split(local), ["cd", str(root)])
 
     def test_exact_node_and_suite_names_take_priority_over_incidental_hits(self):
         for topic, selector in [("Safety", "--suite safety"), ("power_slab", "--node power_slab"),
