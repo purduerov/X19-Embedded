@@ -215,8 +215,11 @@ Example output:
 For a quick start, run `./rov context` on macOS and Linux or `.\rov.bat context`
 on Windows. Add an optional topic such as
 `G474`, `CAN`, `C542`, `bootloader` or `bsp_dshot_init`. It reads local Git status, lists matching
-source and test locations, and suggests a host check. It works offline and
-doesn't read hardware or change files. A suggested suite is a starting point.
+source and test locations, and suggests a host check. For example,
+`./rov context dshot` finds the matching driver test, while
+`./rov context decode_signed_field` finds the private register header and
+suggests the driver suite. Lookup works offline and leaves hardware and files
+alone. A suggested test is a starting point.
 Run the full host suite before handing off a firmware change.
 
 To check a linked image, see [offline firmware checks](bootloader/README.md).

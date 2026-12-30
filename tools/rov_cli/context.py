@@ -39,42 +39,51 @@ def _matches(query: str, patterns: tuple[str, ...], limit: int) -> list[str]:
     # A live lookup includes edits since the last generated API map.
     # A filename token such as can_protocol is more useful for "CAN" than
     # an incidental mention in a comment or a substring such as "scan".
-    token = re.compile(r"(?<![a-z0-9])" + re.escape(query) + r"(?![a-z0-9])")
-    definition = re.compile(r"^\s*(?:class|(?:async\s+)?def)\s+" + re.escape(query) + r"\s*[(\[:]")
+    symbol = re.escape(query)
+    token = re.compile(r"(?<![a-z0-9])" + symbol + r"(?![a-z0-9])")
+    python_def = re.compile(r"\s*(?:class|(?:async +)?def) +" + symbol + r"\s*[(\[:]")
+    # Handwritten C places definitions at column zero. Skip forward declarations
+    # ending in a semicolon and keep multiline parameter lists.
+    function = r"(?:[a-z_]\w*[ \t]+)+\**" + symbol + r"[ \t]*\("
+    macro = r"#\s*define[ \t]+" + symbol + r"\b"
+    c_def = re.compile(macro + "|" + function + r"[^;{]*(?:\{|$)")
+    header_def = re.compile(macro + "|" + function + r"|}[ \t]*" + symbol + r"[ \t]*;")
+    definitions = {".py": python_def, ".c": c_def, ".h": header_def}
     matches = []
     for pattern in patterns:
-        for path in sorted(REPO_ROOT.glob(pattern)):
+        for path in REPO_ROOT.glob(pattern):
             if not path.is_file() or path.is_symlink():
                 continue
             name = path.relative_to(REPO_ROOT).as_posix()
-            rank = 0 if token.search(path.stem.casefold()) else 1 if token.search(name.casefold()) else 2
-            path_rank = rank
+            # A topic mentioned in the search tests is not coverage of that topic.
+            if name == "tests/test_rov_context.py" and "context" not in query:
+                continue
+            source = path.read_text(encoding="utf-8", errors="replace").casefold()
             location = name if query in name.casefold() else None
-            python = path.suffix == ".py"
-            with path.open(encoding="utf-8", errors="replace") as source:
-                first_token = True
-                for number, line in enumerate(source, 1):
-                    folded = line.casefold()
-                    if query not in folded:
-                        continue
-                    if python and definition.match(folded):
-                        location = f"{name}:{number}"
-                        # Test fixtures named after MCUs must stay behind
-                        # firmware test filenames for those boards.
-                        rank = 0 if path.name.startswith("test_") else -1
+            if not location and query not in source:
+                continue
+            definition = definitions.get(path.suffix) if query.isidentifier() else None
+            path_rank = 0 if token.search(path.stem.casefold()) else 1 if token.search(name.casefold()) else 2
+            rank = path_rank if location else 3
+            found_token = False
+            for number, line in enumerate(source.splitlines(), 1):
+                if query not in line:
+                    continue
+                if definition and definition.match(line):
+                    location = f"{name}:{number}"
+                    rank = 0 if path.name.startswith("test_") else -1
+                    break
+                if not found_token and token.search(line):
+                    location = f"{name}:{number}"
+                    rank = path_rank
+                    found_token = True
+                    if definition is None:
                         break
-                    if first_token and token.search(folded):
-                        location = f"{name}:{number}"
-                        rank = path_rank
-                        first_token = False
-                        if not python:
-                            break
-                    elif location is None:
-                        location = f"{name}:{number}"
-                        rank = 3
+                elif location is None:
+                    location = f"{name}:{number}"
             if location:
-                # Put firmware and its tests ahead of sample symbol names in CLI help.
-                matches.append((rank, path.suffix == ".py", name.count("/"), location))
+                # Prefer vehicle code over incidental mentions in bench examples and CLI help.
+                matches.append((rank, name.startswith("sandbox/"), path.suffix == ".py", name.count("/"), location))
     return [match[-1] for match in sorted(matches)[:limit]]
 
 
@@ -83,9 +92,10 @@ def _lookup(query: str) -> list[str]:
     source_query = {"c542": "stm32c5_mx2", "loopback": "sil_tests"}.get(query, query)
     test_query = "safety" if query == "rov_safety" else query
     groups = [
-        (query, 2, ("*/include/*.h", "boards/*/platform/*.h")),
+        (query, 2, ("*/include/*.h", "*/src/*.h", "boards/*/platform/*.h",
+                    "boards/platform_systick.h", "sandbox/*.h")),
         (source_query, 3, ("*/src/*.c", "boards/*/platform/*.c", "nodes/*/Core/Src/app.c",
-                           "nodes/*/Core/Src/bsp.c", "tools/rov_cli/*.py", "tools/rov_can/*.py",
+                           "nodes/*/Core/Src/bsp.c", "sandbox/*.c", "tools/rov_cli/*.py", "tools/rov_can/*.py",
                            "tools/can_stimulus_pkg/*.py", "tools/*.py", "bootloader/tools/*.py",
                            "tools/pi_gateway/*.cpp", "tools/pi_gateway/*.hpp", "tests/sil_dashboard/*.py",
                            "tests/hardware/check_*.py", "tests/sil_bridge_server.c", "tests/sil_stimulus/soak.py",
@@ -133,6 +143,15 @@ def _selection(query: str, hits: list[str]) -> str:
                               ("tools/can_stimulus_pkg/", "stimulus"), ("tests/sil_stimulus/soak.py", "soak")):
             if hits[0].startswith(prefix):
                 return f" --python-sil {group}"
+    if hits and hits[0].startswith("sandbox/spin_"):
+        return " --suite safety"
+    if hits and (driver := re.fullmatch(r"drivers/(?:include|src)/([a-z0-9_]+)\.[ch](?::\d+)?", hits[0])):
+        stem = driver[1]
+        target = f"test_driver_{stem}"
+        if (query == stem or query.startswith(stem + "_")) and any(
+            name.partition(":")[0] == f"tests/{target}.c" for name in hits
+        ):
+            return f' -R "^{target}$"'
     if any(name.startswith("boards/") and query in name.split("/")[1] for name in hits):
         return " --suite bsp"
     for name in hits:

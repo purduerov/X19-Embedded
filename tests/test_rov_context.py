@@ -233,3 +233,37 @@ class ContextTests(unittest.TestCase):
             owner.parent.mkdir(parents=True)
             owner.write_text("# choose_valve\ndef choose_valve(mask):\n    pass\n", encoding="utf-8")
             self.assertIn("tools/rov_can/protocol.py:2", self.render(root, "choose_valve"))
+
+    def test_c_definitions_beat_comments_declarations_and_earlier_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "drivers/src"
+            folder.mkdir(parents=True)
+            for name in ("a", "b", "c", "d"):
+                (folder / f"{name}.c").write_text(
+                    "int read_probe(void) {\n    return probe_sample();\n}\n", encoding="utf-8"
+                )
+            (folder / "probe.c").write_text(
+                "/* probe_sample */\nstatic int probe_sample(void);\nstatic int probe_sample(void) {\n"
+                "    return decode_sample(1);\n}\n", encoding="utf-8",
+            )
+            (folder / "bits.h").write_text(
+                "/* decode_sample */\nstatic inline int decode_sample(int x) { return x; }\n", encoding="utf-8",
+            )
+            self.assertIn("drivers/src/probe.c:3", self.render(root, "probe_sample"))
+            self.assertIn("drivers/src/bits.h:2", self.render(root, "decode_sample"))
+
+    def test_firmware_topics_point_to_focused_offline_checks(self):
+        for topic, location, selection in (
+            ("DShot", "drivers/src/dshot.c:", '-R "^test_driver_dshot$"'),
+            ("ina237_read_power", "drivers/src/ina237.c:", '-R "^test_driver_ina237$"'),
+            ("decode_signed_field", "drivers/src/register_decode.h:", "--suite driver"),
+            ("pmbus_read_word", "drivers/src/pmbus_read.h:", "--suite driver"),
+            ("spin_step", "sandbox/spin_guard.h:", "--suite safety"),
+        ):
+            with self.subTest(topic=topic):
+                result = self.render(context.REPO_ROOT, topic)
+                self.assertIn(location, result)
+                self.assertIn(f"test {selection} --compact", result)
+                self.assertNotIn("  tests/test_rov_context.py:", result)
+                self.assertLessEqual(len(result.splitlines()), 22)
