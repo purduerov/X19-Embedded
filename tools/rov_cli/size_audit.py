@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-from .config import REPO_ROOT
+from .config import REPO_ROOT, project_build_roots
 
 
 def _find_arm_size() -> str | None:
@@ -25,9 +25,7 @@ def _outputs(build_dir: str | None) -> tuple[list[Path], list[Path]]:
     if build_dir is not None:
         roots = [REPO_ROOT / build_dir]
     else:
-        # CubeMX2 and the standalone bench projects build outside the root tree.
-        roots = [REPO_ROOT / "build", *REPO_ROOT.glob("boards/*/build"), *REPO_ROOT.glob("nodes/*/build"),
-                 REPO_ROOT / "nodes/testing_and_rnd/Projects/build"]
+        roots = project_build_roots(REPO_ROOT)
     roots = [root for root in roots if root.is_dir()]
     images = sorted(path for root in roots for path in root.rglob("*.elf") if path.is_file())
     if not images:

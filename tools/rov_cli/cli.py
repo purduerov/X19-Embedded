@@ -164,6 +164,7 @@ Examples:
     lint_p.add_argument("--files", nargs="*", default=None, help="Files or directories to check, relative to the checkout")
     lint_p.add_argument("--format-check", action="store_true", help="Also verify clang-format compliance")
     lint_p.add_argument("--tidy", action="store_true", help="Analyze --files C/C++ sources with a matching compile_commands.json")
+    lint_p.add_argument("--build-dir", help="Use only this directory's compile_commands.json for --tidy")
     lint_p.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
     lint_p.add_argument("--compact", action="store_true", help="Cap output to 20 violation lines (also enabled by ROV_COMPACT=1)")
     lint_p.add_argument("--strict", action="store_true", help="Treat warnings (e.g., instruction bloat) as errors")

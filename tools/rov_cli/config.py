@@ -33,6 +33,12 @@ TEST_SUITES = ("app", "driver", "shared", "integration", "safety", "power",
                "fuzz", "burnin", "bsp", "services", "gateway")
 
 
+def project_build_roots(root: Path) -> list[Path]:
+    """Root builds and standalone CubeMX and bench builds, in search order."""
+    return [root / "build", *sorted(root.glob("boards/*/build")), *sorted(root.glob("nodes/*/build")),
+            root / "nodes/testing_and_rnd/Projects/build"]
+
+
 def parse_ioc_info(ioc_file: Path | str) -> dict[str, str]:
     """Extract MCU model, family, architecture, and compile flags from an .ioc file.
 

@@ -359,6 +359,7 @@ expand to individual files. Missing paths and empty selections fail the check.
 ./rov lint --format-check --compact
 ./rov lint --json --format-check --files drivers/src
 ./rov lint --json --tidy --files drivers/src/ms5837.c
+./rov lint --tidy --build-dir build/arm-m4-debug --files shared/src/rov_can_protocol.c
 ```
 
 `--json` writes one report with `passed`, `errorCount`, `warningCount` and
@@ -366,7 +367,11 @@ expand to individual files. Missing paths and empty selections fail the check.
 `--strict` also fails on warnings. `--compact` only limits human-readable
 output. For `--tidy`, install clang-tidy and configure the matching CMake
 build first. For example, `./rov test --compact` prepares the native database
-for host-tested drivers. Missing tools or compile commands fail the request.
+for host-tested drivers. The CLI searches native builds first, then Arm and
+standalone board builds. Each source uses the first matching compile command
+database. The `tidyBuilds` field in JSON groups the files by build directory.
+Use `--build-dir` to check a shared file with one specific build's compiler
+flags. Missing commands, skipped sources and fallback flags fail the check.
 
 #### 10. `rov generate` - STM32CubeMX Code Generation & Board Discovery
 Regenerates peripheral HAL drivers from STM32CubeMX `.ioc` files and auto-scaffolds build configurations for custom development boards:

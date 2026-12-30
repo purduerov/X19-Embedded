@@ -12,6 +12,7 @@ from pathlib import Path
 
 from tools.check_invariants import Violation, _is_ignored, scan_invariants
 
+from .config import project_build_roots
 from .format import find_llvm_tool, format_files
 
 
@@ -52,24 +53,56 @@ def _relative(root: Path, name: str) -> str:
     return name
 
 
-def _compile_groups(root: Path, sources: set[Path]) -> dict[Path, list[Path]]:
-    """Use real translation units. clang-tidy silently assumes fallback flags otherwise."""
+def _build_dirs(root: Path, selected: str | None) -> list[Path]:
+    if selected is not None:
+        directory = (root / selected).resolve()
+        if not selected.strip() or not (directory / "compile_commands.json").is_file():
+            raise ValueError(f"--build-dir requires a directory containing compile_commands.json: {selected!r}")
+        return [directory]
+
     build = root / "build"
-    candidates = [root / "build-native", build / "sil-debug", build / "sil-sanitize", build]
-    candidates.extend(sorted(db.parent for db in build.glob("*/compile_commands.json")))
+    candidates = [root / "build-native", build / "sil-debug", build / "sil-sanitize"]
+    for base in project_build_roots(root):
+        candidates.append(base)
+        candidates.extend(sorted(db.parent for db in base.glob("*/compile_commands.json")))
+    return list(dict.fromkeys(candidates))
+
+
+def _translation_units(db: Path) -> set[Path]:
+    entries = json.loads(db.read_text(encoding="utf-8"))
+    if not isinstance(entries, list):
+        raise ValueError("Expected a list of compile commands")
+    files = set()
+    for index, item in enumerate(entries):
+        if not isinstance(item, dict) or not all(
+            isinstance(item.get(key), str) and item[key].strip() for key in ("directory", "file")
+        ):
+            raise ValueError(f"Missing directory or file in entry {index}")
+        if "command" not in item and "arguments" not in item:
+            raise ValueError(f"Missing compile command in entry {index}")
+        if "command" in item:
+            command = item["command"]
+            if not isinstance(command, str) or not command.strip():
+                raise ValueError(f"Invalid command in entry {index}")
+        if "arguments" in item:
+            argv = item["arguments"]
+            if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv) or not argv[0].strip():
+                raise ValueError(f"Invalid argument array in entry {index}")
+        files.add((db.parent / item["directory"] / item["file"]).resolve())
+    return files
+
+
+def _compile_groups(root: Path, sources: set[Path], build_dir: str | None) -> dict[Path, list[Path]]:
+    """Use real translation units. clang-tidy silently assumes fallback flags otherwise."""
     groups = {}
     remaining = sources.copy()
-    for directory in dict.fromkeys(candidates):
+    for directory in _build_dirs(root, build_dir):
         db = directory / "compile_commands.json"
         if not db.is_file():
             continue
         try:
-            entries = json.loads(db.read_text(encoding="utf-8"))
-            files = {
-                (directory / item["directory"] / item["file"]).resolve()
-                for item in entries if "command" in item or "arguments" in item
-            }
-        except (KeyError, ValueError, TypeError, OSError) as exc:
+            files = _translation_units(db)
+        except (ValueError, OSError) as exc:
             raise ValueError(f"Cannot read {db}: {exc}") from exc
         if selected := remaining & files:
             groups[directory] = sorted(selected)
@@ -77,22 +110,27 @@ def _compile_groups(root: Path, sources: set[Path]) -> dict[Path, list[Path]]:
         if not remaining:
             return groups
     missing = ", ".join(_relative(root, str(p)) for p in sorted(remaining))
-    raise ValueError(f"No compile_commands.json entry for {missing}. Configure the matching CMake build first.")
+    where = f" in {build_dir}" if build_dir else ""
+    raise ValueError(f"No compile_commands.json entry{where} for {missing}. Configure the matching CMake build first.")
 
 
 _DIAGNOSTIC = re.compile(r"^(.+):(\d+):\d+: (warning|error|fatal error): (.+)$", re.M)
+_FALLBACK = re.compile(r"^(?:Error while trying to load a compilation database|Running without flags|"
+                       r"Skipping .+\. Compile command not found)", re.M)
 
 
-def _tidy(root: Path, targets: list[str] | None) -> list[Violation]:
+def _tidy(root: Path, targets: list[str] | None, build_dir: str | None) -> tuple[list[Violation], dict[str, list[str]]]:
     findings = []
+    builds = {}
     sources = {root / name for name in targets or () if Path(name).suffix.lower() in {".c", ".cpp", ".cc", ".cxx"}}
     if not sources:
-        return [Violation("--files", 1, "clang-tidy", "error", "Pass --files with at least one C or C++ source.")]
+        return [Violation("--files", 1, "clang-tidy", "error", "Pass --files with at least one C or C++ source.")], builds
     tool = find_llvm_tool("clang-tidy")
     if not tool:
-        return [Violation("clang-tidy", 1, "clang-tidy", "error", "clang-tidy executable not found.")]
+        return [Violation("clang-tidy", 1, "clang-tidy", "error", "clang-tidy executable not found.")], builds
     try:
-        for directory, files in _compile_groups(root, sources).items():
+        for directory, files in _compile_groups(root, sources, build_dir).items():
+            builds[_relative(root, str(directory))] = [path.relative_to(root).as_posix() for path in files]
             for start in range(0, len(files), 50):
                 batch = files[start : start + 50]
                 result = subprocess.run(
@@ -105,18 +143,21 @@ def _tidy(root: Path, targets: list[str] | None) -> list[Violation]:
                     severity = "warning" if kind == "warning" else "error"
                     errors |= severity == "error"
                     findings.append(Violation(_relative(root, path), int(line), "clang-tidy", severity, message))
-                if result.returncode and not errors:
+                if (result.returncode or _FALLBACK.search(output)) and not errors:
                     detail = result.stderr.strip() or result.stdout.strip() or f"Exit code {result.returncode}"
                     findings.append(Violation("clang-tidy", 1, "clang-tidy", "error", detail[:2000]))
     except (ValueError, OSError) as exc:
         findings.append(Violation("clang-tidy", 1, "clang-tidy", "error", str(exc)))
-    return findings
+    return findings, builds
 
 
 def run_lint(args: Namespace, root: Path) -> int:
     """Only the reporting step writes to stdout, even with multiple checkers."""
     format_count = 0
+    tidy_builds = {}
     try:
+        if args.build_dir is not None and not args.tidy:
+            raise ValueError("--build-dir requires --tidy.")
         targets = _expand(root, args.files) if args.files is not None else None
         # The invariant checker only runs its root-level .ioc guard on full scans.
         if targets and any("/" not in f and f.endswith(".ioc") for f in targets):
@@ -135,7 +176,8 @@ def run_lint(args: Namespace, root: Path) -> int:
             if result.error:
                 findings.append(Violation("clang-format", 1, "clang-format", "error", result.error))
         if args.tidy:
-            findings.extend(_tidy(root, targets))
+            tidy_findings, tidy_builds = _tidy(root, targets, args.build_dir)
+            findings.extend(tidy_findings)
 
     errors = sum(v.severity == "error" for v in findings)
     warnings = sum(v.severity == "warning" for v in findings)
@@ -144,8 +186,11 @@ def run_lint(args: Namespace, root: Path) -> int:
         print(json.dumps({
             "passed": passed, "errorCount": errors, "warningCount": warnings,
             "violations": [asdict(v) for v in findings],
+            **({"tidyBuilds": tidy_builds} if args.tidy else {}),
         }, indent=2))
     else:
+        for build, sources in tidy_builds.items():
+            print(f"clang-tidy used {build} for {len(sources)} source(s).")
         limit = 20 if args.compact or os.environ.get("ROV_COMPACT") == "1" else len(findings)
         for v in findings[:limit]:
             print(f"{v.file}:{v.line}: {v.severity}: [{v.rule}] {v.message}")

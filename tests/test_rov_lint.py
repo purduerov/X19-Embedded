@@ -194,6 +194,75 @@ class LintTests(unittest.TestCase):
         self.assertEqual(report["violations"][0]["line"], 7)
         self.assertEqual(report["violations"][0]["file"], "drivers/src/fixture 1.c")
 
+    def test_tidy_discovers_board_node_and_standalone_bench_builds(self):
+        sources = [
+            ("boards/stm32c5_mx2/build/debug_GCC_STM32C542CCT6", "boards/stm32c5_mx2/platform/platform_can.c"),
+            ("nodes/node2_control_board/build", "nodes/node2_control_board/Core/Src/app.c"),
+            ("nodes/testing_and_rnd/Projects/build/Debug", "nodes/testing_and_rnd/Src/bench.c"),
+        ]
+        for directory, name in sources:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("int sample;\n", encoding="utf-8")
+            self.database(directory, str(path))
+        with patch("shutil.which", return_value="clang-tidy"), patch.object(
+            subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")
+        ) as run:
+            report = self.report("--tidy", "--files", *(f for _, f in sources))
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["tidyBuilds"], {d: [f] for d, f in sources})
+        self.assertEqual(run.call_count, len(sources))
+        for invocation in run.call_args_list:
+            args = invocation.args[0]
+            db = Path(args[args.index("-p") + 1]).relative_to(self.root).as_posix()
+            self.assertEqual(args[-1], str(self.root / dict(sources)[db]))
+
+    def test_tidy_can_select_arm_over_native_and_does_not_fall_back(self):
+        self.database("build-native", str(self.src))
+        selected = "build/arm-m4-debug"
+        db = self.database(selected, str(self.src))
+        self.database("build/other", "not_the_requested_file.c")
+        with patch("shutil.which", return_value="clang-tidy"), patch.object(
+            subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")
+        ) as run:
+            report = self.report("--tidy", "--build-dir", selected, "--files", "drivers")
+            self.assertTrue(report["passed"], report)
+            self.assertEqual(report["tidyBuilds"], {selected: ["drivers/src/fixture 1.c"]})
+            self.assertIn(str(db), run.call_args.args[0])
+            for wrong in ("build/missing", "build/other", ""):
+                self.assertFalse(self.report("--tidy", "--build-dir", wrong, "--files", "drivers")["passed"])
+            self.assertFalse(self.report("--build-dir", selected, "--files", "drivers")["passed"])
+            run.assert_called_once()
+
+    def test_tidy_rejects_malformed_rows_and_accepts_argument_arrays(self):
+        db = self.database("build-native", str(self.src))
+        file = db / "compile_commands.json"
+        base = dict(directory=str(db), file=str(self.src))
+        with patch("shutil.which", return_value="clang-tidy"), patch.object(
+            subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")
+        ) as run:
+            for commands in ({"command": {}}, {"command": "  "}, {"arguments": []}, {"arguments": ["cc", 0]}):
+                file.write_text(json.dumps([{**base, **commands}]), encoding="utf-8")
+                result = self.report("--tidy", "--files", "drivers")
+                self.assertFalse(result["passed"], commands)
+                self.assertIn("compile_commands.json", result["violations"][0]["message"])
+            run.assert_not_called()
+            file.write_text(json.dumps([{**base, "arguments": ["cc", "-c", str(self.src)]}]), encoding="utf-8")
+            self.assertTrue(self.report("--tidy", "--files", "drivers")["passed"])
+            run.assert_called_once()
+
+    def test_tidy_treats_silent_fallback_or_skipped_sources_as_failure(self):
+        self.database("build-native", str(self.src))
+        for message in ("Error while trying to load a compilation database:\nRunning without flags.",
+                        f"Skipping {self.src}. Compile command not found."):
+            with self.subTest(message=message), patch("shutil.which", return_value="clang-tidy"), patch.object(
+                subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", message)
+            ):
+                report = self.report("--tidy", "--files", "drivers")
+                self.assertFalse(report["passed"])
+                self.assertEqual(report["violations"][0]["rule"], "clang-tidy")
+                self.assertIn(message.splitlines()[-1], report["violations"][0]["message"])
+
     def test_tidy_handles_windows_paths_and_unrecognized_tool_errors(self):
         self.database("build-native", str(self.src))
         msg = r"C:\dev\foo bar.h:13:2: error: invalid expression [clang-diagnostic-error]"
