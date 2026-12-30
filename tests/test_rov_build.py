@@ -312,6 +312,20 @@ class DeveloperEntryPointTests(unittest.TestCase):
 
 
 class FirmwareSelectionTests(unittest.TestCase):
+    def test_cached_arm_build_checks_flags_before_reusing_the_elf(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(build, "REPO_ROOT", Path(tmp)), patch.object(
+            build, "run_cmd", side_effect=SystemExit(1)
+        ) as run:
+            tree = Path(tmp) / "build/arm-m4-debug"
+            tree.mkdir(parents=True)
+            (tree / "CMakeCache.txt").write_text(
+                "CMAKE_AR:FILEPATH=/bin/arm-none-eabi-ar\nX19_ARM_CPU:STRING=cortex-m4\n"
+                "CMAKE_C_FLAGS:STRING=-mcpu=cortex-m33\n"
+            )
+            with self.assertRaises(SystemExit):
+                build.build_target("control_board", "g474")
+            run.assert_called_once_with(["cmake", "--preset", "arm-m4-debug"], cwd=Path(tmp))
+
     def test_default_build_uses_workspace_without_querying_usb(self):
         with (
             patch.object(cli, "detect_connected_board", side_effect=AssertionError("USB discovery")),

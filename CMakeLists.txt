@@ -74,6 +74,13 @@ add_subdirectory(services)
 # The STM32 toolchains use Generic. A Windows cross-build produces
 # desktop binaries and must never select the board or node images.
 if(CMAKE_CROSSCOMPILING AND NOT WIN32)
+    if(COMMAND x19_check_arm_flags)
+        x19_check_arm_flags()
+    endif()
+    if((X19_BUILD_NODE1_ROOT OR X19_BUILD_NODE3_ROOT) AND NOT X19_ARM_CPU STREQUAL "cortex-m33")
+        message(FATAL_ERROR "X19_BUILD_NODE1_ROOT and X19_BUILD_NODE3_ROOT require a C542 build. "
+                            "See docs/target-integration-blockers.md.")
+    endif()
     # A toolchain preset selects the architecture of all shared libraries.
     # Never mix M33 archives with the M4 bench executables.
     if(X19_ARM_CPU STREQUAL "cortex-m4")

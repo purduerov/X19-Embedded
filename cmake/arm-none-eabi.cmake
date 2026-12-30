@@ -63,16 +63,41 @@ endif()
 set(X19_ARM_CPU "cortex-m33" CACHE STRING "Target ARM Cortex-M CPU for arm-none-eabi-gcc")
 set(X19_ARM_FPU "fpv5-sp-d16" CACHE STRING "Target ARM FPU (leave empty for soft-float cores)")
 
+set(X19_ARM_FLAGS "-mcpu=${X19_ARM_CPU} -mthumb")
 if(X19_ARM_FPU)
-    set(COMMON_FLAGS "-mcpu=${X19_ARM_CPU} -mthumb -mfpu=${X19_ARM_FPU} -mfloat-abi=hard")
-else()
-    set(COMMON_FLAGS "-mcpu=${X19_ARM_CPU} -mthumb")
+    string(APPEND X19_ARM_FLAGS " -mfpu=${X19_ARM_FPU} -mfloat-abi=hard")
 endif()
 
-set(CMAKE_C_FLAGS_INIT "${COMMON_FLAGS} -fdata-sections -ffunction-sections")
-set(CMAKE_CXX_FLAGS_INIT "${COMMON_FLAGS} -fdata-sections -ffunction-sections -fno-exceptions -fno-rtti")
-set(CMAKE_ASM_FLAGS_INIT "${COMMON_FLAGS} -x assembler-with-cpp")
-set(CMAKE_EXE_LINKER_FLAGS_INIT "${COMMON_FLAGS} -Wl,--gc-sections --specs=nano.specs --specs=nosys.specs")
+set(CMAKE_C_FLAGS_INIT "${X19_ARM_FLAGS} -fdata-sections -ffunction-sections")
+set(CMAKE_CXX_FLAGS_INIT "${X19_ARM_FLAGS} -fdata-sections -ffunction-sections -fno-exceptions -fno-rtti")
+set(CMAKE_ASM_FLAGS_INIT "${X19_ARM_FLAGS} -x assembler-with-cpp")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "${X19_ARM_FLAGS} -Wl,--gc-sections --specs=nano.specs --specs=nosys.specs")
+
+# Run after project(). The *_INIT defaults only seed a new cache. Changing
+# presets in the same directory can otherwise mix M33 libraries with M4 code.
+function(x19_check_arm_flags)
+    if(X19_ARM_CPU STREQUAL "cortex-m4" AND NOT X19_ARM_FPU STREQUAL "fpv4-sp-d16")
+        message(FATAL_ERROR "The F4 and G4 bench images require X19_ARM_FPU=fpv4-sp-d16. Use an arm-m4 preset.")
+    endif()
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" config)
+    separate_arguments(expected NATIVE_COMMAND "${X19_ARM_FLAGS}")
+    list(SORT expected)
+    foreach(key CMAKE_C_FLAGS CMAKE_ASM_FLAGS CMAKE_EXE_LINKER_FLAGS)
+        separate_arguments(flags NATIVE_COMMAND "${${key}} ${${key}_${config}}")
+        list(FILTER flags INCLUDE REGEX "^-m(cpu=|arch=|fpu=|float-abi=|thumb$|arm$)")
+        if(key STREQUAL "CMAKE_EXE_LINKER_FLAGS")
+            # The C compiler driver also passes its architecture at link time.
+            list(APPEND flags ${expected})
+        endif()
+        list(REMOVE_DUPLICATES flags)
+        list(SORT flags)
+        if(NOT flags STREQUAL expected)
+            message(FATAL_ERROR
+                "${key} or ${key}_${config} in ${CMAKE_BINARY_DIR} has incompatible target flags [${flags}]. "
+                "Expected ${X19_ARM_FLAGS}. Select a fresh build directory for this preset.")
+        endif()
+    endforeach()
+endfunction()
 
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 

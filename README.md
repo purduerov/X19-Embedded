@@ -174,7 +174,14 @@ python rov.py build control_board -b stm32c5_mx2
 python rov.py build control_board -b g474 -p release
 ```
 
-Without `--board`, `build` uses the workspace defaults in `rov.toml` even if a probe is attached. A separate native build in `build/` can coexist with the per-preset directories. An incompatible preset cache stops the build. Once other builds finish, move only the directory named in the error aside and retry. CMake and Ninja manage their own files and locks.
+Without `--board`, `build` uses the workspace defaults in `rov.toml` even if a
+probe is attached. A native build in `build/` can coexist with the per-preset
+directories. Keep separate directories for `arm-m4-*` and `arm-c542-*`.
+Reusing a directory with `cmake -B` can leave the old CPU and floating-point
+flags in the cache. The root Arm configure step checks C, assembly and
+linker flags, including on repeat `rov build` calls. If the cache conflicts,
+let other builds finish, move only the directory named in the error aside
+and retry. Rebuild any images from a mixed directory.
 
 > [!TIP]
 > **Compiler Caching (`ccache`)**: If `ccache` is installed on your PATH, `rov build` and CMake automatically route compilation through `ccache` to provide instantaneous incremental rebuilds across ARM cross-compiles and host SIL targets.

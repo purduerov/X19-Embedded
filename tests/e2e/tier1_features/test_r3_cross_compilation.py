@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import struct
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -45,6 +47,45 @@ def _verify_arm_elf(path: Path) -> tuple[bool, str]:
 class TestR3CrossCompilation(unittest.TestCase):
     """Verify clean cross-compilation for all active vehicle and bench targets."""
 
+    @staticmethod
+    def _configure(preset: str, directory: str, *options: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["cmake", "--preset", preset, "-B", directory, *options],
+            cwd=REPO_ROOT, capture_output=True, text=True, timeout=60,
+        )
+
+    def test_r3_reusing_an_arm_build_tree_cannot_switch_processors(self):
+        for first, second in (("arm-m4-debug", "arm-c542-debug"), ("arm-c542-release", "arm-m4-release")):
+            with self.subTest(first=first), tempfile.TemporaryDirectory(prefix="arm build ") as tmp:
+                initial = self._configure(first, tmp)
+                self.assertEqual(initial.returncode, 0, initial.stderr)
+                keep = Path(tmp) / "previous-result"
+                keep.write_bytes(b"preserve")
+                changed = self._configure(second, tmp)
+                self.assertNotEqual(changed.returncode, 0, changed.stdout)
+                self.assertIn("CMAKE_C_FLAGS", changed.stderr)
+                self.assertIn("fresh build directory", " ".join(changed.stderr.split()))
+                self.assertEqual(keep.read_bytes(), b"preserve")
+                restored = self._configure(first, tmp)
+                self.assertEqual(restored.returncode, 0, restored.stderr)
+
+    def test_r3_reject_conflicting_flags_and_misplaced_vehicle_images(self):
+        for option, marker in (
+            ("-DCMAKE_ASM_FLAGS_DEBUG=-mcpu=cortex-m33", "CMAKE_ASM_FLAGS"),
+            ("-DCMAKE_EXE_LINKER_FLAGS=-mfpu=fpv5-sp-d16", "CMAKE_EXE_LINKER_FLAGS"),
+            ("-DCMAKE_C_FLAGS_DEBUG=-mfloat-abi=softfp", "CMAKE_C_FLAGS"),
+            ("-DX19_ARM_FPU=fpv5-sp-d16", "fpv4-sp-d16"),
+            ("-DX19_BUILD_NODE1_ROOT=ON", "C542"),
+            ("-DX19_BUILD_NODE3_ROOT=ON", "C542"),
+        ):
+            with self.subTest(option=option), tempfile.TemporaryDirectory() as tmp:
+                # Prime CMake's toolchain probes before disturbing a cached flag.
+                initial = self._configure("arm-m4-debug", tmp)
+                self.assertEqual(initial.returncode, 0, initial.stderr)
+                result = self._configure("arm-m4-debug", tmp, option)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(marker, result.stderr)
+
     def _check_bench(self, board: str, node: str, profile: str = "debug") -> None:
         res = run_rov_cli(["build", "-b", board, "-p", profile])
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
@@ -64,6 +105,14 @@ class TestR3CrossCompilation(unittest.TestCase):
 
     def test_r3_cross_compile_g474_produces_valid_elf(self):
         self._check_bench("g474", "control_board")
+        elf = REPO_ROOT / load_config()["nodes"]["control_board"]["binary_g474"]
+        wrong_core = subprocess.run(
+            ["cmake", "-DPROFILE=c542", "-DNODE=2", f"-DIMAGE={elf}",
+             "-P", str(REPO_ROOT / "cmake/check_firmware_symbols.cmake")],
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertNotEqual(wrong_core.returncode, 0)
+        self.assertIn("armv8-m.main", wrong_core.stderr)
 
     def test_r3_cross_compile_stm32c5_produces_valid_elf(self):
         """Build the actual CubeMX2 vehicle project and check its declared image."""

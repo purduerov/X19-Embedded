@@ -7,6 +7,19 @@ if(NOT PROFILE MATCHES "^(f411|f446|g4|c542)$" OR NOT NODE MATCHES "^[123]$" OR
    (PROFILE STREQUAL "c542" AND NOT NODE STREQUAL "2"))
     message(FATAL_ERROR "Expected PROFILE=f411/f446/g4 with NODE=1/2/3 or PROFILE=c542 with NODE=2")
 endif()
+# A library built for a different core can provide every expected symbol.
+get_filename_component(tool_dir "${NM}" DIRECTORY)
+find_program(objdump arm-none-eabi-objdump HINTS "${tool_dir}" REQUIRED)
+set(ENV{LC_ALL} C)
+execute_process(COMMAND "${objdump}" -f "${IMAGE}" OUTPUT_VARIABLE header COMMAND_ERROR_IS_FATAL ANY)
+set(arch "armv7e-m")
+if(PROFILE STREQUAL "c542")
+    set(arch "armv8-m.main")
+endif()
+string(FIND "${header}" "architecture: ${arch}," arch_position)
+if(arch_position LESS 0 OR NOT header MATCHES "file format elf32-littlearm")
+    message(FATAL_ERROR "${IMAGE} needs a little-endian ${arch} ELF for ${PROFILE}")
+endif()
 execute_process(COMMAND "${NM}" --print-size --defined-only --extern-only "${IMAGE}"
     OUTPUT_VARIABLE symbols COMMAND_ERROR_IS_FATAL ANY)
 

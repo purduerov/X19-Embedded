@@ -568,7 +568,9 @@ def build_target(node: str, board: str, profile: str = "debug", custom_file: str
     elif node == "sandbox" and file_path:
         cmake_cfg = ["cmake", "--preset", preset_name, f"-DSANDBOX_FILE={file_path}"]
         run_cmd(cmake_cfg, cwd=REPO_ROOT)
-    elif not (build_dir / "CMakeCache.txt").exists():
+    elif preset_name.startswith("arm-") or not (build_dir / "CMakeCache.txt").exists():
+        # Recheck the actual compiler and linker flags even on a warm Arm
+        # build. A cache can name the right CPU while retaining another's flags.
         run_cmd(["cmake", "--preset", preset_name], cwd=REPO_ROOT)
 
     # Build target (non-CubeMX2 boards)
