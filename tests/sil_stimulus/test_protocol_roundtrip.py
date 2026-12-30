@@ -108,6 +108,24 @@ class TestSilProtocolRoundtrip(unittest.TestCase):
             [1500, 1600, 1400, 1500, 1500, 1500, 1500, 1500],
         )
 
+    def test_control_feedback_rejects_impossible_outputs_but_raw_inspection_still_works(self):
+        from tools.rov_can.protocol import SIL_OUTPUT_STATUS_STRUCT, sil_tick_advanced
+
+        def packet(pwm=1500, brake=0, coils=0):
+            return SIL_OUTPUT_STATUS_STRUCT.pack(*([pwm] * 8), brake, coils, 20)
+
+        for raw in (packet(999), packet(2001), packet(brake=2), packet(coils=1024), packet(coils=3),
+                    packet(pwm=1501, brake=1), packet(brake=1, coils=1), packet() + b"extra"):
+            with self.subTest(raw=raw):
+                self.assertEqual(unpack_sil_output_status(raw)[3], 20)
+                with self.assertRaises(ValueError):
+                    unpack_sil_output_status(raw, validate=True)
+        self.assertEqual(unpack_sil_output_status(packet(brake=1), validate=True), (NEUTRAL_PWMS, True, 0, 20))
+        self.assertTrue(sil_tick_advanced(0xFFFFFFFA, 4))
+        self.assertFalse(sil_tick_advanced(30, 30))
+        with self.assertRaises(ValueError):
+            sil_tick_advanced(30, 20)
+
     def test_output_status_roundtrip(self):
         payload = struct.pack("<8H", 1500, 1600, 1400, 1500, 1500, 1500, 1500, 1500) + struct.pack(
             "<BHI", 1, 0x0123, 4321

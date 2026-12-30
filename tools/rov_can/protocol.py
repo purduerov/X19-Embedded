@@ -83,14 +83,32 @@ _STRUCT_SIL_PACKET = struct.Struct(SIL_PACKET_FMT)
 _SIL_HEADERS = tuple(struct.pack('<I', magic) for magic in (SIL_MAGIC_HEADER, SIL_MAGIC_HEADER_LEGACY))
 SIL_OUTPUT_STATUS_STRUCT = struct.Struct("<8HBHI")
 
-def unpack_sil_output_status(data: bytes) -> Tuple[List[int], bool, int, int]:
-    """Decode the SIL-only mock BSP snapshot and virtual simulation time."""
+def unpack_sil_output_status(data: bytes, *, validate: bool = False) -> Tuple[List[int], bool, int, int]:
+    """Decode a raw capture. Control clients require a consistent snapshot."""
     if len(data) < SIL_OUTPUT_STATUS_STRUCT.size:
         raise ValueError(f"SIL output status requires {SIL_OUTPUT_STATUS_STRUCT.size} bytes, got {len(data)}")
     *pwms, brake_active, solenoids, sim_time_ms = SIL_OUTPUT_STATUS_STRUCT.unpack(
         data[:SIL_OUTPUT_STATUS_STRUCT.size]
     )
+    if validate:
+        if len(data) != SIL_OUTPUT_STATUS_STRUCT.size or brake_active not in (0, 1):
+            raise ValueError("Invalid SIL output size or brake flag")
+        if any(not ROV_PWM_MIN_US <= value <= ROV_PWM_MAX_US for value in pwms):
+            raise ValueError("Invalid SIL output pulse width")
+        if not valid_solenoid_mask(solenoids) or conflicting_solenoid_valve(solenoids) is not None:
+            raise ValueError("Invalid SIL output solenoid mask")
+        if brake_active and (solenoids or any(value != ROV_PWM_STOP_US for value in pwms)):
+            raise ValueError("SIL outputs remain active with the simulated brake engaged")
     return list(pwms), bool(brake_active), solenoids, sim_time_ms
+
+
+def sil_tick_advanced(previous: int, current: int) -> bool:
+    """Accept 32-bit clock wrap. A duplicate cannot renew feedback freshness."""
+    delta = (current - previous) & 0xFFFFFFFF
+    if delta >= 0x80000000:
+        raise ValueError("SIL output clock moved backwards")
+    return delta != 0
+
 
 @dataclass
 class TimeSyncMaster:

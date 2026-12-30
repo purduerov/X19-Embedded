@@ -32,6 +32,7 @@ from sil_dashboard_client import (
     ControlState,
     SilDashboardClient,
     environment_available,
+    output_status_is_current,
     stream_age_label,
 )
 from tools.rov_can.protocol import SOLENOID_VALVES, ThrusterCommand, solenoid_channel_label
@@ -377,7 +378,7 @@ def ensure_transport(client) -> bool:
     """
     if client.connected:
         return True
-    if client.estop_latched or client.engine_stopped:
+    if client.estop_latched or client.engine_stopped or client.feedback_error:
         return False
     return bool(client.start_server_process(automatic=True) and client.connect())
 
@@ -441,6 +442,11 @@ def main():
                 )
             elif client.engine_stopped:
                 st.info("SIL engine stopped. Choose **Restart Engine** to run a fresh simulation.")
+            elif client.feedback_error:
+                st.error(
+                    f"{client.feedback_error} The dashboard stopped sending commands. "
+                    "Output state is unknown. Choose **Restart Engine** to start a fresh simulation."
+                )
             else:
                 st.error(
                     "No fresh SIL output on 127.0.0.1:8765. Check the simulator build "
@@ -499,14 +505,15 @@ def main():
         st.divider()
         st.subheader("Fault & Safety Injection")
         if st.button("TRIP EMERGENCY BREAK (0x001)", type="primary", width="stretch", disabled=not client.connected):
-            trip_emergency_break(client)
-            st.warning("Emergency-break command sent. Waiting for the simulated board readback to confirm the latch.")
+            if not trip_emergency_break(client):
+                st.error("The dashboard could not confirm delivery of the stop sequence. Check the SIL output state.")
 
-        if client.emergency_break_tripped:
+        output_current = output_status_is_current(client)
+        if output_current and client.emergency_break_tripped:
             st.error("SIL board readback: emergency brake latched")
             st.caption("Restart the SIL engine to clear its latch. This display cannot reset target hardware.")
         elif client.emergency_break_requested:
-            st.warning("Emergency break sent; waiting for the board output snapshot.")
+            st.warning("Emergency break requested. Waiting for a fresh snapshot to confirm the simulated latch.")
 
         st.divider()
         st.markdown("### Subsea Nodes")
@@ -674,12 +681,15 @@ UPLINK (mock sensors to dashboard views):
                 "updates mocked PWM state. The host SIL does not emulate STM32 timers, BDTR hardware, or rail behavior."
             )
 
-            e_status = "SIL brake latch observed" if client.emergency_break_tripped else "No brake latch observed"
+            e_status = pwm_readback = "Unavailable"
+            if output_current:
+                e_status = "SIL brake latch observed" if client.emergency_break_tripped else "No brake latch observed"
+                pwm_readback = f"T0={client.actual_pwms[0]} us, T1={client.actual_pwms[1]} us"
             st.dataframe(
                 [
                     {"Parameter": "Safety State", "Status": e_status, "Detail": "Emergency Break / Leak Interlock"},
                     {"Parameter": "PWM target", "Status": f"T0={pwms[0]} us, T1={pwms[1]} us", "Detail": "Dashboard-generated command"},
-                    {"Parameter": "Mock PWM readback", "Status": f"T0={client.actual_pwms[0]} us, T1={client.actual_pwms[1]} us", "Detail": "Latest SIL output snapshot"},
+                    {"Parameter": "Mock PWM readback", "Status": pwm_readback, "Detail": "Latest SIL output snapshot"},
                     {"Parameter": "Output snapshot", "Status": stream_age_label(client, CAN_ID_SIL_OUTPUT_STATUS), "Detail": f"Virtual time {client.sim_time_ms} ms"},
                     {"Parameter": "Build type", "Status": "Native host SIL", "Detail": "No STM32 HAL or physical I/O"},
                 ],
@@ -758,11 +768,12 @@ UPLINK (mock sensors to dashboard views):
         st.markdown("#### Native Control Board output readback")
         st.caption(f"{stream_age_label(client, CAN_ID_SIL_OUTPUT_STATUS)} · virtual time {client.sim_time_ms} ms")
         output_cols = st.columns(8)
+        output_current = output_status_is_current(client)
         for channel, column in enumerate(output_cols):
             column.metric(
                 f"T{channel} actual",
-                f"{client.actual_pwms[channel]} µs",
-                delta=f"{client.actual_pwms[channel] - client.pwms[channel]:+d} µs vs target",
+                f"{client.actual_pwms[channel]} µs" if output_current else "Unavailable",
+                delta=f"{client.actual_pwms[channel] - client.pwms[channel]:+d} µs vs target" if output_current else None,
             )
 
         col_all1, col_all2, col_all3 = st.columns([1, 1, 2])
@@ -833,8 +844,9 @@ UPLINK (mock sensors to dashboard views):
         if new_mask != client.solenoid_mask:
             # Keep the last valid target until the operator resolves a conflict.
             client.send_solenoids(new_mask)
+        readback = f"0x{client.actual_solenoid_mask:03X}" if output_status_is_current(client) else "unavailable"
         st.caption(
-            f"Command target 0x{client.solenoid_mask:03X} · mock readback 0x{client.actual_solenoid_mask:03X} · "
+            f"Command target 0x{client.solenoid_mask:03X} · mock readback {readback} · "
             f"{stream_age_label(client, CAN_ID_SIL_OUTPUT_STATUS)}"
         )
         refusal = getattr(client, "last_solenoid_refusal", None)

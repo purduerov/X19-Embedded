@@ -62,6 +62,7 @@ from tests.sil_stimulus.sil_test_support import (
 from tools.rov_can.protocol import (
     CAN_ID_EMERGENCY_BREAK,
     CAN_ID_ENV_TELEMETRY,
+    CAN_ID_SIL_OUTPUT_STATUS,
     CAN_ID_THRUSTER_CMD,
     SIL_MAGIC_HEADER_LEGACY,
     EnvTelemetry,
@@ -188,6 +189,7 @@ class _RecordingClient:
                  connected: bool = True, estop_latched: bool = False) -> None:
         self.connected = connected
         self.engine_stopped = False
+        self.feedback_error = None
         self.control_state = control_state
         self.estop_latched = estop_latched
         self.pwms: List[int] = list(NEUTRAL_PWMS)
@@ -1014,6 +1016,15 @@ class TestDashboardHandlerWiring(unittest.TestCase):
         self.assertIn("stop_server_process", [name for name, _ in client.calls])
         self.assertNotIn("start_server_process", [name for name, _ in client.calls])
         self.assertNotIn("connect", [name for name, _ in client.calls])
+
+    def test_feedback_fault_cannot_reconnect_on_an_automatic_refresh(self):
+        client = SilDashboardClient()
+        client.feedback_error = "Output feedback stopped"
+        with patch.object(client, "start_server_process", return_value=True) as start, \
+                patch.object(client, "connect", return_value=True) as connect:
+            self.assertFalse(dashboard_app.ensure_transport(client))
+            start.assert_not_called()
+            connect.assert_not_called()
 
     def test_stop_engine_survives_automatic_refresh_without_an_estop(self):
         client = SilDashboardClient()
@@ -2257,16 +2268,19 @@ class TestDashboardClientStreamResync(unittest.TestCase):
         )
 
     def test_bad_payload_cannot_renew_the_previous_sample(self):
+        # A genuinely expired output stream closes the session immediately.
+        # Inject bad frames while the previous snapshot is still current.
         old = time.monotonic() - 10
-        for can_id in (0x200, 0x210, 0x300, 0x7FE):
-            self.client.last_rx_monotonic[can_id] = old
+        previous = {0x200: old, 0x210: old, 0x300: old, CAN_ID_SIL_OUTPUT_STATUS: time.monotonic() - 0.01}
+        self.client.last_rx_monotonic.update(previous)
+        for can_id in previous:
             self.board_side.sendall(pack_sil_can_frame(can_id, b"\x00"))
         self.board_side.sendall(pack_sil_can_frame(CAN_ID_ENV_TELEMETRY, bytes(19)))
         self.board_side.shutdown(socket.SHUT_WR)
         self.rx.join(timeout=2)
         self.assertFalse(self.rx.is_alive())
         self.assertEqual(self.client.frame_count, 5)
-        self.assertTrue(all(t == old for t in self.client.last_rx_monotonic.values()))
+        self.assertEqual(self.client.last_rx_monotonic, previous)
 
     def test_an_undecodable_payload_is_dropped_and_the_next_frame_survives(self) -> None:
         """
@@ -2527,8 +2541,13 @@ class _StreamlitFakeClient(_RecordingClient):
     def reset(self) -> None:
         self.calls.clear()
         self.connected = False
+        self.feedback_error = None
         self.connected_after_start = False
         self.started_server = False
+        self.last_rx_monotonic.clear()
+        self.emergency_break_tripped = self.emergency_break_requested = False
+        self.actual_pwms = list(NEUTRAL_PWMS)
+        self.actual_solenoid_mask = 0
         self.pwms = list(NEUTRAL_PWMS)
         self.solenoid_mask = 0
         self.last_solenoid_refusal = None
@@ -2885,6 +2904,57 @@ class TestDashboardUiThroughStreamlit(unittest.TestCase):
             "the emergency button must not put a thruster command on the wire",
         )
         self.assertIs(self.client.control_state, ControlState.ESTOP)
+
+    def test_failed_emergency_write_does_not_claim_transmission(self):
+        self._run()
+        self._disable_auto_refresh()
+        self.client.engage(ControlState.RUNNING)
+        self._run()
+        self._button(self.at, "TRIP EMERGENCY BREAK (0x001)").click()
+        with patch.object(self.client, "request_emergency_break", return_value=False):
+            self._run()
+        self.assertIn("could not confirm delivery", " ".join(msg.value for msg in self.at.error))
+        self.assertNotIn("command sent", " ".join(msg.value for msg in self.at.warning))
+
+    def test_only_current_snapshots_show_output_values_and_brake_confirmation(self):
+        def check_output(pwm, mask, brake):
+            actual = [m for m in self.at.metric if m.label.endswith(" actual")]
+            self.assertEqual([m.value for m in actual], [pwm] * 8)
+            if pwm == "Unavailable":
+                self.assertFalse(any(m.delta for m in actual))
+            captions = " ".join(msg.value for msg in self.at.caption)
+            self.assertIn(f"mock readback {mask}", captions)
+            errors = " ".join(msg.value for msg in self.at.error)
+            self.assertEqual("SIL board readback: emergency brake latched" in errors, brake)
+
+        self._run()
+        check_output("Unavailable", "unavailable", False)
+        self._disable_auto_refresh()
+        self.client.last_rx_monotonic[CAN_ID_SIL_OUTPUT_STATUS] = 100.0
+        self.client.emergency_break_tripped = True
+        with patch("sil_dashboard_client.time") as clock:
+            for age in (0.01, HEARTBEAT_TIMEOUT_S + 0.01):
+                self.client.engage(ControlState.ESTOP)
+                clock.monotonic.return_value = 100.0 + age
+                self._run()
+                if age < HEARTBEAT_TIMEOUT_S:
+                    check_output("1500 µs", "0x000", True)
+                else:
+                    check_output("Unavailable", "unavailable", False)
+            self.client.connected = False
+            clock.monotonic.return_value = 100.02
+            self._run()
+            check_output("Unavailable", "unavailable", False)
+
+    def test_silent_output_stream_shows_recovery_without_restarting(self):
+        self.client.feedback_error = "SIL output clock stopped advancing for 250 ms."
+        self._run()
+        messages = " ".join(element.value for element in self.at.error)
+        self.assertIn(self.client.feedback_error, messages)
+        self.assertIn("Output state is unknown", messages)
+        self.assertIn("Restart Engine", messages)
+        self.assertFalse(self.client.started_server)
+        self.assertFalse(self.client.connected_after_start)
 
     def test_emergency_button_is_disabled_without_a_transport(self):
         """

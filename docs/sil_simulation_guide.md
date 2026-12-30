@@ -478,6 +478,14 @@ On macOS, short control waits use a cancelable one-shot timer to reduce timer co
 
 The [dashboard worker](../tests/sil_dashboard/sil_dashboard_client.py) resends the last accepted thrust command every **50 ms (20 Hz)**. On the first firmware step more than **250 ms** after the last valid command, Node 2 forces neutral and clears the solenoids. The [timeout constant](../shared/include/rov_parameters.h) also drives the Python checks. After the initial arming period, a fresh valid throttle command resumes ramping from neutral. An emergency break stays latched.
 
+The dashboard also stops transmitting if **250 ms** pass on the host without
+an advancing `0x7FE` output snapshot. Repeated timestamps and unrelated CAN
+traffic cannot extend that deadline. A backward clock jump or an impossible
+output value ends the session immediately. The dashboard marks missing or
+stale readbacks unavailable. A local stop request alone cannot confirm a
+simulated brake. Choose **Restart Engine** to start a new session after a
+feedback fault.
+
 | Operator action | Control state | 20 Hz worker |
 | :--- | :--- | :--- |
 | Non-neutral thruster or pilot command | `RUNNING` | running; the heartbeat stays refreshed |

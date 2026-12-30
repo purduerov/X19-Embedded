@@ -44,6 +44,7 @@ from tools.rov_can.protocol import (
     PowerTelemetry,
     pack_sil_can_frame,
     read_sil_frames,
+    sil_tick_advanced,
     unpack_sil_output_status,
 )
 
@@ -274,12 +275,12 @@ class PiCoreSilBridge:
     def _process_can_frame(self, can_id: int, payload: bytes):
         if can_id == CAN_ID_SIL_OUTPUT_STATUS:
             try:
-                pwms, brake_active, solenoids, sim_time_ms = unpack_sil_output_status(payload)
+                pwms, brake_active, solenoids, sim_time_ms = unpack_sil_output_status(payload, validate=True)
+                if self._status_time is None or sil_tick_advanced(self.sim_time_ms, sim_time_ms):
+                    self._status_time = time.monotonic()
             except ValueError:
                 self._status_time = None
                 return
-            if self._status_time is None or sim_time_ms != self.sim_time_ms:
-                self._status_time = time.monotonic()
             self.latest_node_pwms = pwms
             self.node_emergency_brake_active = brake_active
             if brake_active:

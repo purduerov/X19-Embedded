@@ -49,6 +49,7 @@ from tools.rov_can.protocol import (
     CAN_ID_ENV_TELEMETRY,
     CAN_ID_POWER_TELEMETRY,
     CAN_ID_SIL_OUTPUT_STATUS,
+    SIL_OUTPUT_STATUS_STRUCT,
     SIL_PACKET_SIZE,
     ThrusterCommand,
     SolenoidCommand,
@@ -57,6 +58,7 @@ from tools.rov_can.protocol import (
     PowerTelemetry,
     pack_sil_can_frame,
     read_sil_frames,
+    sil_tick_advanced,
     unpack_sil_output_status,
 )
 from tools.rov_can.pacing import ControlStop
@@ -74,6 +76,7 @@ NEUTRAL_PWMS = [NEUTRAL_PWM_US] * ROV_NUM_THRUSTERS
 # The control worker resends the last accepted command every 50 ms so Node 2's
 # heartbeat watchdog never expires while the operator holds a command.
 CONTROL_PERIOD_S = 0.050
+FEEDBACK_TIMEOUT = f"SIL output clock stopped advancing for {HEARTBEAT_TIMEOUT_S * 1000:g} ms."
 CONTROL_JOIN_TIMEOUT_S = 1.0
 # The 20 Hz worker's thread name. Exposed as a constant because it is the only
 # handle on a worker whose ``_control_thread`` reference has been dropped: a
@@ -143,17 +146,22 @@ def _stale_after(can_id: int) -> float:
         CAN_ID_NAV_TELEMETRY: 0.5,
         CAN_ID_ENV_TELEMETRY: 2.5,
         CAN_ID_POWER_TELEMETRY: 2.5,
-        CAN_ID_SIL_OUTPUT_STATUS: 0.5,
+        CAN_ID_SIL_OUTPUT_STATUS: HEARTBEAT_TIMEOUT_S,
     }.get(can_id, 2.0)
 
 
 def stream_age_label(client: "SilDashboardClient", can_id: int) -> str:
-    """Time since the last successfully decoded sample on this connection."""
+    """Age of the latest sample. Output time advances only with the SIL clock."""
     age = _stream_age(client, can_id)
     if age is None:
         return "waiting"
     stale = age > _stale_after(can_id) or not client.connected
     return f"{'STALE' if stale else 'LIVE'} · {age:.2f}s"
+
+
+def output_status_is_current(client: "SilDashboardClient") -> bool:
+    age = _stream_age(client, CAN_ID_SIL_OUTPUT_STATUS)
+    return age is not None and age <= HEARTBEAT_TIMEOUT_S and client.connected
 
 
 def environment_available(client: "SilDashboardClient", env: Optional[EnvTelemetry]) -> bool:
@@ -209,6 +217,7 @@ class SilDashboardClient:
         self.sock: Optional[socket.socket] = None
         self.server_proc: Optional[subprocess.Popen] = None
         self.engine_stopped = False
+        self.feedback_error: Optional[str] = None
         self.connected = False
         self.running = False
         self.lock = threading.Lock()
@@ -245,7 +254,6 @@ class SilDashboardClient:
         # last request was accepted (or never made).
         self.last_solenoid_refusal: Optional[str] = None
         self.sim_time_ms = 0
-        self.output_status_received_monotonic: Optional[float] = None
         self.last_rx_monotonic: Dict[int, float] = {}
         self.nav_data: Optional[NavTelemetry] = None
         self.env_data: Optional[EnvTelemetry] = None
@@ -294,7 +302,7 @@ class SilDashboardClient:
     def _start_server_process(self, reset_generation: Optional[int]) -> bool:
         with self._lifecycle_lock:
             # Recheck here in case another tab stopped while we waited.
-            if self.engine_stopped and reset_generation is None:
+            if (self.engine_stopped or self.feedback_error) and reset_generation is None:
                 return False
             with self.lock:
                 if self._estop_latched and reset_generation != self._stop_generation:
@@ -354,7 +362,6 @@ class SilDashboardClient:
             with self.lock:
                 self.sock = sock
                 self.last_rx_monotonic.clear()
-                self.output_status_received_monotonic = None
                 self.nav_data = self.env_data = self.power_data = None
                 self.history_depth.clear()
                 self.history_time.clear()
@@ -439,12 +446,40 @@ class SilDashboardClient:
     # Transport primitives
     # ------------------------------------------------------------------
 
+    @property
+    def output_status_received_monotonic(self) -> Optional[float]:
+        """Timestamp shared by the transmitter deadline and the UI readback."""
+        return self.last_rx_monotonic.get(CAN_ID_SIL_OUTPUT_STATUS)
+
+    def _feedback_expired(self) -> bool:
+        last = self.output_status_received_monotonic
+        return last is not None and time.monotonic() - last > HEARTBEAT_TIMEOUT_S
+
+    def _retire_session(self, sock, reason: Optional[str] = None) -> None:
+        """Stop refreshing commands on a failed connection without claiming a brake."""
+        with self.lock:
+            if sock is None or self.sock is not sock:
+                return
+            self.connected = self.running = False
+            self.sock = None
+            self.feedback_error = reason
+            self.control_state = ControlState.ESTOP if self._estop_latched else ControlState.DISCONNECTED
+            self._last_command = list(NEUTRAL_PWMS)
+            self.pwms = list(NEUTRAL_PWMS)
+            self.solenoid_mask = 0
+            stop = self._control_stop
+        stop.set()
+        try:
+            sock.close()
+        except OSError:
+            pass
+
     def _send_frame(self, direction: str, can_id: int, payload: bytes, summary: str) -> None:
         """
         Push one complete SIL frame down the wire.
 
-        The state lock is never held here: a blocking or contended send must not
-        be able to stall _rx_loop. Only _send_lock is taken, so a 73-byte write
+        A blocking or contended send must not stall _rx_loop. Only _send_lock
+        is held during sendall, so a 73-byte write
         from the UI thread cannot interleave with a worker write and corrupt the
         framing. Raises OSError if the transport is gone.
         """
@@ -453,9 +488,16 @@ class SilDashboardClient:
             raise OSError("SIL transport is not connected")
         frame = pack_sil_can_frame(can_id, payload)
         with self._send_lock:
-            # A command may have been queued before the stop was observed.
-            if self._estop_latched and can_id in (CAN_ID_THRUSTER_CMD, CAN_ID_SOLENOID_CMD) and any(payload):
-                return
+            # Recheck after waiting behind a writer. The session or feedback
+            # may have changed since the user issued the command.
+            if self.sock is not sock or not self.connected:
+                raise OSError("SIL transport changed before transmission")
+            if can_id in (CAN_ID_THRUSTER_CMD, CAN_ID_SOLENOID_CMD) and any(payload):
+                if self._estop_latched:
+                    return
+                if self._feedback_expired():
+                    self._retire_session(sock, FEEDBACK_TIMEOUT)
+                    raise OSError(FEEDBACK_TIMEOUT)
             sock.sendall(frame)
         self._record_packet(direction, can_id, payload, summary)
 
@@ -822,9 +864,13 @@ class SilDashboardClient:
         sock = self.sock if sock is None else sock
         buf = bytearray()
         starting = ready is not None
+        feedback_error = None
         while self.running and (starting or self.connected) and sock is not None and self.sock is sock:
             try:
                 rlist, _, _ = select.select([sock], [], [], 0.05)
+                if self._feedback_expired():
+                    feedback_error = FEEDBACK_TIMEOUT
+                    break
                 if not rlist:
                     continue
                 chunk = sock.recv(SIL_PACKET_SIZE * 4)
@@ -835,10 +881,19 @@ class SilDashboardClient:
                     summary = ""
 
                     if can_id == CAN_ID_SIL_OUTPUT_STATUS:
-                        try:
-                            actual_pwms, brake_active, actual_solenoids, sim_time_ms = unpack_sil_output_status(payload)
-                        except ValueError:
+                        # A truncated capture supplies no new evidence. Keep
+                        # reading without extending the last valid deadline.
+                        if len(payload) < SIL_OUTPUT_STATUS_STRUCT.size:
                             continue
+                        try:
+                            actual_pwms, brake_active, actual_solenoids, sim_time_ms = unpack_sil_output_status(
+                                payload, validate=True
+                            )
+                            advanced = (self.output_status_received_monotonic is None
+                                        or sil_tick_advanced(self.sim_time_ms, sim_time_ms))
+                        except ValueError as exc:
+                            feedback_error = str(exc)
+                            break
                         self.actual_pwms = actual_pwms
                         self.emergency_break_tripped = brake_active
                         self.emergency_break_requested = self.emergency_break_requested and not brake_active
@@ -846,7 +901,8 @@ class SilDashboardClient:
                             self._latch_estop()
                         self.actual_solenoid_mask = actual_solenoids
                         self.sim_time_ms = sim_time_ms
-                        self.output_status_received_monotonic = time.monotonic()
+                        if advanced:
+                            self.last_rx_monotonic[can_id] = time.monotonic()
                         summary = (
                             f"Actual PWM: {actual_pwms}; brake={brake_active}; "
                             f"solenoids=0x{actual_solenoids:03X}; sim={sim_time_ms} ms"
@@ -927,23 +983,25 @@ class SilDashboardClient:
                         else:
                             summary = "Invalid stop signature"
 
-                    self.last_rx_monotonic[can_id] = time.monotonic()
+                    if can_id != CAN_ID_SIL_OUTPUT_STATUS:
+                        self.last_rx_monotonic[can_id] = time.monotonic()
                     self._record_packet("STM32 -> Core", can_id, payload, summary)
 
                 # Process the whole batch, including any stop alert following
                 # the first snapshot, before publishing the connection.
+                if feedback_error:
+                    break
                 if starting and self.output_status_received_monotonic is not None:
                     with self.lock:
                         if not self.running or self.sock is not sock:
                             break
                         self.control_state = ControlState.ESTOP if self._estop_latched else ControlState.ARMED
+                        self.feedback_error = None
                         self.connected = True
                         starting = False
                     ready.set()
             except Exception:
                 break
-        with self.lock:
-            if self.sock is sock:
-                self.connected = False
+        self._retire_session(sock, feedback_error)
         if ready is not None:
             ready.set()

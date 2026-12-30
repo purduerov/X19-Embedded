@@ -41,7 +41,9 @@ from tests.sil_stimulus.sil_test_support import (
 )
 from tools.rov_can.protocol import (
     CAN_ID_SIL_OUTPUT_STATUS,
+    SIL_OUTPUT_STATUS_STRUCT,
     SIL_PACKET_SIZE,
+    pack_sil_can_frame,
     unpack_sil_output_status,
 )
 from tools.rov_can.sil import recv_frames
@@ -178,7 +180,8 @@ class TestDashboardControlStateMachine(unittest.TestCase):
                 client.control_state = ControlState.RUNNING
                 client._last_command = [1700] * 8
                 client.solenoid_mask = 1
-                client.sock.recv.side_effect = [pack_sil_can_frame(can_id, payload), b""]
+                peer = client.sock
+                peer.recv.side_effect = [pack_sil_can_frame(can_id, payload), b""]
                 with patch("sil_dashboard_client.select.select", return_value=([client.sock], [], [])):
                     client._rx_loop()
                 self.assertTrue(client.estop_latched)
@@ -191,7 +194,8 @@ class TestDashboardControlStateMachine(unittest.TestCase):
                 client.connected = True
                 self.assertFalse(client.send_pwms([1700] * 8))
                 self.assertFalse(client.send_solenoids(1))
-                client.sock.sendall.assert_not_called()
+                peer.sendall.assert_not_called()
+                peer.close.assert_called_once()
 
     def test_local_stop_refuses_valves_and_queued_commands(self):
         client = self.client
@@ -235,7 +239,7 @@ class TestDashboardControlStateMachine(unittest.TestCase):
         from tools.rov_can.protocol import pack_sil_can_frame
 
         self.client.last_rx_monotonic[0x210] = time.monotonic()
-        self.client.output_status_received_monotonic = time.monotonic()
+        self.client.last_rx_monotonic[CAN_ID_SIL_OUTPUT_STATUS] = time.monotonic()
         self.client.env_data = self.client.nav_data = self.client.power_data = object()
         self.client.history_depth.append(7.0)
         self.client.history_time.append(0.5)
@@ -430,6 +434,95 @@ class TestDashboardControlStateMachine(unittest.TestCase):
         self.assertFalse(self.client.request_emergency_break())
         self.assertIs(self.client.control_state, ControlState.ESTOP)
         self.assertIsNone(self.client._control_thread)
+
+
+class TestDashboardFeedback(unittest.TestCase):
+    """A live TCP socket cannot stand in for advancing simulated output."""
+
+    def setUp(self):
+        self.client = SilDashboardClient()
+        local, self.peer = socket.socketpair()
+        self.addCleanup(self.peer.close)
+        self.addCleanup(local.close)
+        self.addCleanup(self.client.disconnect)
+        self.transport = Mock(wraps=local)
+        self.transport.connect = Mock()
+
+    @staticmethod
+    def status(tick=3400, pwm=1500, brake=0, mask=0):
+        data = SIL_OUTPUT_STATUS_STRUCT.pack(*([pwm] * 8), brake, mask, tick)
+        return pack_sil_can_frame(CAN_ID_SIL_OUTPUT_STATUS, data)
+
+    def connect(self, initial):
+        self.peer.sendall(initial)
+        with (
+            patch("sil_dashboard_client.socket.socket", return_value=self.transport),
+            patch("sil_dashboard_client.SERVER_START_TIMEOUT_S", 0.75),
+        ):
+            return self.client.connect()
+
+    def test_impossible_initial_snapshot_cannot_arm_the_worker(self):
+        self.assertFalse(self.connect(self.status(pwm=0)))
+        self.assertFalse(self.client.send_pwms([1700] * 8))
+        self.transport.sendall.assert_not_called()
+        self.assertIn("output", self.client.feedback_error.lower())
+
+    def test_idle_socket_stops_the_worker_and_retires_the_connection(self):
+        self.assertTrue(self.connect(self.status()))
+        self.assertTrue(self.client.send_pwms([1700] * 8))
+        self.assertTrue(self.client.send_solenoids(1))
+        self.client.worker_thread.join(1.5)
+        self.assertFalse(self.client.connected)
+        self.assertFalse(self.client.worker_thread.is_alive())
+        self.client._control_thread.join(1.0)
+        self.assertFalse(self.client._control_thread.is_alive())
+        self.transport.close.assert_called_once()
+        self.assertEqual(self.client._last_command, NEUTRAL_PWMS)
+        self.assertEqual(self.client.solenoid_mask, 0)
+        self.assertFalse(self.client.estop_latched)
+        self.assertFalse(self.client.emergency_break_tripped)
+        self.assertFalse(self.client.send_solenoids(1))
+        self.assertIn("output", self.client.feedback_error.lower())
+
+    def test_duplicate_ticks_and_other_can_traffic_do_not_prolong_thrust(self):
+        status = self.status()
+        self.assertTrue(self.connect(status))
+        first = self.client.output_status_received_monotonic
+        self.assertTrue(self.client.send_pwms([1700] * 8))
+        start = time.monotonic()
+        while self.client.connected and time.monotonic() - start < 1.0:
+            try:
+                self.peer.sendall(status + pack_sil_can_frame(0x210, bytes(24)))
+            except OSError:
+                break
+            time.sleep(0.02)
+        self.client.worker_thread.join(0.15)
+        self.assertFalse(self.client.connected)
+        self.assertEqual(self.client.output_status_received_monotonic, first)
+        self.assertIs(self.client.control_state, ControlState.DISCONNECTED)
+        self.assertTrue(self.client.feedback_error)
+        self.assertFalse(self.client.send_pwms([1700] * 8))
+
+    def test_write_lock_rechecks_output_age_before_sending(self):
+        self.client.sock = self.transport
+        self.client.connected = True
+        self.client.last_rx_monotonic[CAN_ID_SIL_OUTPUT_STATUS] = time.monotonic() - 2 * HEARTBEAT_TIMEOUT_S
+        self.assertFalse(self.client.send_solenoids(1))
+        self.transport.sendall.assert_not_called()
+        self.assertFalse(self.client.connected)
+        self.assertEqual(self.client.solenoid_mask, 0)
+
+    def test_tick_wrap_is_progress_but_a_backward_jump_ends_the_session(self):
+        self.assertTrue(self.connect(self.status(0xFFFFFFFA)))
+        self.peer.sendall(self.status(4))
+        deadline = time.monotonic() + HEARTBEAT_TIMEOUT_S
+        while self.client.sim_time_ms != 4 and self.client.connected and time.monotonic() < deadline:
+            time.sleep(0.001)
+        self.assertEqual(self.client.sim_time_ms, 4)
+        self.peer.sendall(self.status(2))
+        self.client.worker_thread.join(0.75)
+        self.assertFalse(self.client.connected)
+        self.assertIn("clock", self.client.feedback_error.lower())
 
 
 class TestSolenoidInterlock(unittest.TestCase):

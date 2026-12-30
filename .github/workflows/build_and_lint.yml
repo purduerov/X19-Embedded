@@ -246,6 +246,7 @@ jobs:
             tests.sil_stimulus.test_protocol_roundtrip.TestSilServerProcess `
             tests.sil_stimulus.test_stimulus_flows.TestEngineOwnership `
             tests.sil_stimulus.test_dashboard_control.TestDashboardEngineRestart `
+            tests.sil_stimulus.test_dashboard_control.TestDashboardFeedback `
             tests.sil_stimulus.test_dashboard_control.TestDashboardControlAgainstServer.test_busy_port_keeps_the_existing_session_and_the_new_clients_stop `
             tests.sil_stimulus.test_dashboard_control.TestDashboardControlAgainstServer.test_an_offline_stop_survives_a_clear_brake_readback_on_reconnect `
             tests.sil_stimulus.test_dashboard_control.TestDashboardControlAgainstServer.test_emergency_break_latches_and_blocks_further_commands

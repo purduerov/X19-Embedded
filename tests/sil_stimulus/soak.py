@@ -19,7 +19,7 @@ from tools.rov_can import protocol as can
 from tools.rov_can.sil import listener_banner
 from tools.rov_params import (
     ROV_HEARTBEAT_TIMEOUT_MS, ROV_NUM_SOLENOID_CHANNELS, ROV_NUM_THRUSTERS,
-    ROV_PWM_MAX_US, ROV_PWM_MIN_US, ROV_PWM_STOP_US,
+    ROV_PWM_STOP_US,
     ROV_THRUSTER_SLEW_UNITS_PER_SEC,
 )
 
@@ -88,7 +88,10 @@ class Monitor:
         else:
             raise SoakFailure("Missing SIL output snapshots")
 
-        state = Snapshot(*can.unpack_sil_output_status(payload))
+        try:
+            state = Snapshot(*can.unpack_sil_output_status(payload, validate=True))
+        except ValueError as exc:
+            raise SoakFailure(f"Invalid simulated outputs: {exc}") from exc
         if self.last is not None:
             delta = (state.tick - self.last.tick) & UINT32_MASK
             if delta != TICK_MS and not (reconnect and 0 < delta <= 2000 and delta % TICK_MS == 0):
@@ -103,11 +106,6 @@ class Monitor:
                 raise SoakFailure(f"Excessive throttle step: {self.last} -> {state}")
         self.last = state
         self.counts["snapshots"] += 1
-        if (not all(ROV_PWM_MIN_US <= value <= ROV_PWM_MAX_US for value in state.pwm)
-                or not can.valid_solenoid_mask(state.coils)
-                or can.conflicting_solenoid_valve(state.coils) is not None
-                or (state.brake and not state.neutral)):
-            raise SoakFailure(f"Invalid simulated outputs: {state}")
         for channel, last in self.last_seen.items():
             if self.elapsed_ms - last > (200 if channel == "nav" else 2200):
                 raise SoakFailure(f"Stale {channel} telemetry at {state.tick} ms")
