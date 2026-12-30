@@ -4,6 +4,7 @@ import struct
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from tools import can_stimulus
@@ -12,6 +13,43 @@ from tools.rov_can import cli, pacing, transport
 
 
 class TestTransportSelection(unittest.TestCase):
+    @staticmethod
+    def message(**fields):
+        values = dict(arbitration_id=1, data=b"\xaa\x55", is_extended_id=False,
+                      is_error_frame=False, is_remote_frame=False, timestamp=0.0)
+        return SimpleNamespace(**{**values, **fields})
+
+    def test_receive_rejects_flagged_traffic_and_still_returns_the_next_standard_frame(self):
+        socketcan = transport.SocketCanTransport.__new__(transport.SocketCanTransport)
+        stimulus = PythonCanBackend()
+        for backend, read in ((socketcan, socketcan.receive_message), (stimulus, stimulus.recv_frame)):
+            backend._bus = Mock()
+            backend._bus.recv.side_effect = [
+                self.message(is_error_frame=True), self.message(is_remote_frame=True),
+                self.message(is_extended_id=True), self.message(arbitration_id=0x800),
+                self.message(arbitration_id=0x7FF, data=b"valid"),
+            ]
+            with self.subTest(backend=backend):
+                self.assertEqual(read(1.0), (0x7FF, b"valid"))
+
+    def test_filtered_frames_do_not_restart_the_timeout_or_count_as_traffic(self):
+        socketcan = transport.SocketCanTransport.__new__(transport.SocketCanTransport)
+        socketcan._bus = Mock()
+        socketcan._bus.recv.return_value = self.message(is_error_frame=True)
+        with patch.object(transport.time, "monotonic", side_effect=[0.0, 0.75, 1.25]):
+            self.assertIsNone(socketcan.receive_message(1.0))
+        self.assertEqual(socketcan._bus.recv.call_args_list, [call(timeout=1.0), call(timeout=0.25)])
+
+    def test_sniff_shows_error_diagnostics_without_counting_a_vehicle_frame(self):
+        socketcan = transport.SocketCanTransport.__new__(transport.SocketCanTransport)
+        socketcan._bus = Mock()
+        socketcan._bus.recv.side_effect = [self.message(is_error_frame=True), KeyboardInterrupt()]
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.cmd_sniff(socketcan, 1.0), 1)
+        self.assertIn("error frame", out.getvalue().lower())
+        self.assertNotIn("EMERGENCY", out.getvalue())
+        self.assertIn("0 frame(s)", out.getvalue())
+
     def test_bad_sil_address_never_selects_the_physical_bus(self):
         parser = cli.build_parser()
         for address in ("", " ", "host:", "host:x", "host:0", "host:65536", "tcp://localhost:8765", "host:1:2"):
@@ -101,6 +139,34 @@ class TestTransportSelection(unittest.TestCase):
             data = connect.return_value.sendall.call_args.args[0]
             self.assertEqual(data[8], 15)
             self.assertEqual(data[9:24], b"\xab" * 15)
+
+    def test_invalid_late_frame_is_refused_before_opening_any_stimulus_backend(self):
+        for mode in ("sil", "can", "uart"):
+            invalid = ["0x001:AA56", "0x005:EF00", "0x20000000:00"]
+            if mode == "sil":
+                invalid.append("0x800:00")
+            for frame in invalid:
+                factory = Mock()
+                with self.subTest(mode=mode, frame=frame), redirect_stdout(io.StringIO()) as out:
+                    status = can_stimulus.main(
+                        ["--mode", mode, "--raw-send", "0x300:00", "--raw-send", frame],
+                        backend_factory=factory,
+                    )
+                    self.assertEqual(status, 2, out.getvalue())
+                    self.assertIn("--raw-send", out.getvalue())
+                    factory.assert_not_called()
+
+    def test_valid_raw_batch_preserves_order_and_backend_specific_identifiers(self):
+        for mode, can_id in (("sil", 0x7FF), ("can", 0x1FFFFFFF)):
+            factory = Mock()
+            with self.subTest(mode=mode), redirect_stdout(io.StringIO()) as out:
+                status = can_stimulus.main(
+                    ["--mode", mode, "--raw-send", f"{can_id}:00", "--raw-send", "0x001:AA5501"],
+                    backend_factory=factory,
+                )
+                self.assertEqual(status, 0, out.getvalue())
+                self.assertEqual(factory.return_value.send_frame.call_args_list,
+                                 [call(can_id, b"\x00"), call(1, b"\xaa\x55\x01")])
 
 
 class TestCanTiming(unittest.TestCase):

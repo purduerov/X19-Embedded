@@ -45,7 +45,6 @@ from .constants import (
     ramp_seconds,
     RAMP_TIMEOUT_S,
     READ_POLL_S,
-    SAFETY_SIGNATURES,
     SIM_MS_PER_WALL_S,
     SIM_WALL_SLACK_S,
     SMOKE_ALL_PWM_US,
@@ -60,6 +59,7 @@ from .protocol import (
     _validate_channel,
     _validate_pulse_us,
     describe_can_id,
+    raw_send_error,
     validate_can_id,
     validate_payload,
 )
@@ -1372,16 +1372,8 @@ class VehicleStimulusTester:
         can_id = validate_can_id(can_id)
         name = f"raw_send_0x{can_id:03X}"
         shown = payload.hex(" ").upper() or "<empty>"
-        required = SAFETY_SIGNATURES.get(can_id)
-        if required is not None and not payload.startswith(required):
-            return CheckResult(
-                name,
-                False,
-                f"{describe_can_id(can_id)} is only acted on when the payload starts with the "
-                f"authorization signature {required.hex(' ').upper()} (node2 app.c:112/:121), so "
-                f"the {len(payload)}-byte payload {shown} would have been ignored. Nothing was "
-                "written; add the signature or pick a different CAN id.",
-            )
+        if error := raw_send_error(can_id, payload):
+            return CheckResult(name, False, error)
         self.backend.send_frame(can_id, payload)
         return CheckResult(
             name,

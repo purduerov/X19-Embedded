@@ -339,6 +339,8 @@ python rov.py can --sil localhost:8765 estop
 host or `:PORT` for loopback. An empty `--sil` value is an error. Choose
 either `--sil` or `--interface`. Physical raw writes require an
 [exact CAN FD length](docs/sil_simulation_guide.md#exact-can-fd-lengths).
+The sniffer displays error, remote and extended frames separately. Only
+standard data frames count toward the `rov can sniff` result.
 
 The `pwm` command sends signed throttle in the range −1000 to +1000. One value applies to all eight channels. Zero requests stop. The CLI attempts a final zero frame, which also refreshes the thrust heartbeat. This does not immediately clear a solenoid mask or prove that a motor has stopped.
 
@@ -451,7 +453,8 @@ The host SIL now rejects solenoid commands that energize both coils of a double-
 - The CAN mock models bounded receive FIFOs, broadcast, bus-off, TX failure, and frame drops. It does not model bit timing, arbitration latency, ACK errors, retransmission, or hardware error confinement; add these before using SIL to make bus timing claims.
 - Mock physics and sensor injection check application responses to chosen values. They do not model hull leakage, real pressure transients, electrical brownouts, EMI, or analog sensor noise. Add calibrated plant scenarios as hardware data becomes available.
 - Fake-HAL target checks verify that firmware requests expected startup and I/O operations. They do not emulate STM32 registers, Cube HAL state, interrupts, or pin electrical behavior; bench tests remain necessary.
-- Add command sequence/property tests for heartbeat expiry while pneumatics are active, CAN RX FIFO saturation, sensor disconnect/stale samples, timer wraparound, and recovery after brownout. Record expected safety behavior for each scenario before treating it as a pass criterion.
+- [Node 2 tests](tests/test_node2_control_board.c) cover a full command queue, heartbeat expiry with active valves and timer wraparound. The [bus fault tests](tests/test_sil_fuzz.c) check that a failed read preserves a queued stop. A full three-entry safety queue can still drop another frame. Measure the real bus load and verify the independent cutoff before relying on physical stop behavior.
+- Extend sequence tests for sensor disconnects, stale readings and recovery from brownouts as the board owners define the expected responses.
 
 Test the Pi Core bridge with the local simulator. The second command also
 exercises the real X19-Core and X19-Surface messaging modules and needs

@@ -10,7 +10,7 @@ from typing import List, Optional
 
 from . import protocol as P
 from .pacing import command_sleep
-from .transport import checked_payload, open_transport
+from .transport import SocketCanTransport, checked_payload, open_transport
 from tools.rov_params import (
     ROV_NUM_THRUSTERS,
     ROV_THROTTLE_MAX,
@@ -47,7 +47,7 @@ def _error(message: str) -> int:
 
 
 def cmd_sniff(t, seconds: float) -> int:
-    from tools.can_sniffer import decode_frame
+    from tools.can_sniffer import decode_frame, decode_msg
 
     if error := _seconds_error(seconds):
         return _error(error)
@@ -59,7 +59,10 @@ def cmd_sniff(t, seconds: float) -> int:
             timeout = 0.5 if end is None else min(0.5, end - time.monotonic())
             if timeout <= 0:
                 break
-            frame = t.receive_message(timeout)
+            if isinstance(t, SocketCanTransport):
+                frame = t.receive_message(timeout, on_filtered=decode_msg)
+            else:
+                frame = t.receive_message(timeout)
             if frame is None:
                 continue
             n += 1

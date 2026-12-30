@@ -19,8 +19,8 @@ from tools.rov_params import (
 )
 
 from . import protocol
+from .protocol import checked_payload
 
-MAX_FD_PAYLOAD = 64
 DEFAULT_SIL_PORT = 8765
 
 Frame = Tuple[int, bytes]
@@ -46,19 +46,21 @@ class CanTransport(ABC):
         self.close()
 
 
-def checked_payload(can_id: int, payload: bytes, *, physical: bool) -> bytes:
-    if not isinstance(can_id, int) or isinstance(can_id, bool):
-        raise TypeError("CAN id must be an integer")
-    if not 0 <= can_id <= 0x7FF:
-        raise ValueError(f"CAN id 0x{can_id:X} outside 11-bit range")
-    if not isinstance(payload, (bytes, bytearray, memoryview)):
-        raise TypeError("CAN payload must be bytes")
-    payload = bytes(payload)
-    if len(payload) > MAX_FD_PAYLOAD:
-        raise ValueError(f"payload {len(payload)} B exceeds CAN FD max {MAX_FD_PAYLOAD} B")
-    if physical:
-        protocol.require_can_fd_length(payload)
-    return payload
+def receive_standard_frame(bus, timeout_s: float, *, on_filtered=None) -> Optional[Frame]:
+    """Read one standard data frame within the original timeout, even on a busy bus."""
+    remaining = max(0.0, timeout_s)
+    deadline = time.monotonic() + remaining
+    while True:
+        msg = bus.recv(timeout=remaining)
+        if msg is None:
+            return None
+        if protocol.non_vehicle_frame(msg) is None:
+            return int(msg.arbitration_id), bytes(msg.data)
+        if on_filtered is not None:
+            on_filtered(msg)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
 
 
 class SocketCanTransport(CanTransport):
@@ -97,9 +99,8 @@ class SocketCanTransport(CanTransport):
             )
         )
 
-    def receive_message(self, timeout_s: float = 1.0) -> Optional[Frame]:
-        msg = self._bus.recv(timeout=max(0.0, timeout_s))
-        return None if msg is None else (int(msg.arbitration_id), bytes(msg.data))
+    def receive_message(self, timeout_s: float = 1.0, *, on_filtered=None) -> Optional[Frame]:
+        return receive_standard_frame(self._bus, timeout_s, on_filtered=on_filtered)
 
     def close(self) -> None:
         try:
@@ -119,7 +120,6 @@ class SilTcpTransport(CanTransport):
             raise RuntimeError(f"no SIL bridge listening on {host}:{port} ({exc})") from exc
 
     def send_message(self, can_id: int, payload: bytes) -> None:
-        payload = checked_payload(can_id, payload, physical=False)
         self._sock.sendall(protocol.pack_sil_can_frame(can_id, payload))
 
     def receive_message(self, timeout_s: float = 1.0) -> Optional[Frame]:

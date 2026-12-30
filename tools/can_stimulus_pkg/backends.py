@@ -13,6 +13,7 @@ import time
 from typing import Callable, Iterator, List, Optional, Tuple
 
 from tools.rov_can.protocol import CAN_ID_SIL_OUTPUT_STATUS, pack_sil_can_frame, require_can_fd_length
+from tools.rov_can.transport import receive_standard_frame
 from tools.rov_can.sil import (
     SERVER_START_TIMEOUT_S,
     SERVER_STEM,
@@ -207,11 +208,10 @@ class SilSocketBackend(_BaseBackend):
         return previous
 
     def send_frame(self, can_id: int, payload: bytes) -> None:
-        payload = validate_payload(payload)
-        can_id = validate_can_id(can_id)
+        packet = pack_sil_can_frame(can_id, payload)
         if self._sock is None:
             raise ConnectionError("the SIL transport is not connected; call connect() first")
-        self._sock.sendall(pack_sil_can_frame(can_id, payload))
+        self._sock.sendall(packet)
 
     def recv_frame(self, timeout_s: float = DEFAULT_RECV_TIMEOUT_S) -> Optional[Tuple[int, bytes]]:
         """
@@ -435,10 +435,7 @@ class PythonCanBackend(_BaseBackend):
             raise ConnectionError(
                 f"the CAN transport is not open on {self.interface}; call connect() first"
             )
-        message = self._bus.recv(timeout=max(0.0, timeout_s))
-        if message is None:
-            return None
-        return int(message.arbitration_id), bytes(message.data)
+        return receive_standard_frame(self._bus, timeout_s)
 
     def latest_outputs(self) -> Optional[OutputStatus]:
         return None

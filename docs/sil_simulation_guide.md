@@ -348,7 +348,7 @@ with all eight channels neutral and the solenoid mask clear.
 | `--node3-power` | `0x300` power telemetry decodes, with status flags clear |
 | `--emergency-break` | the authorized `AA 55 01` frame latches the brake, an unauthorized `AA 56 01` is ignored, and a later 1800 us command does not resume thrust |
 | `--raw-send ID:HEX` | the write reached the transport; asserts nothing about the vehicle |
-| `--sniff S` | decodes every non-`0x7FE` frame for `S` seconds |
+| `--sniff S` | decodes standard data frames for `S` seconds and excludes the SIL-only `0x7FE` channel |
 
 ### Migrating Node 2 commands
 
@@ -556,6 +556,17 @@ A nonzero exit means a required SIL observation was **missing, malformed, stale,
 On CAN and UART, checks that require the simulator's `0x7FE` readback
 refuse before writing. **The explicit `--raw-send` action can write to a
 physical transport.** Its result says only whether the write succeeded.
+
+The vehicle uses 11-bit identifiers. Both `rov can sniff` and the standalone
+sniffer display [python-can error, remote and extended frames](https://python-can.readthedocs.io/en/stable/message.html)
+separately. These frames cannot confirm a stop request or count toward
+telemetry checks, even when their numeric ID and bytes match a vehicle frame.
+
+The stimulus CLI validates all selected `--raw-send` identifiers and the
+required prefixes on `0x001` and `0x005` before connecting. SIL rejects
+IDs above `0x7FF`. The explicit Python CAN backend retains extended raw
+writes. A transport failure during a valid batch can still leave earlier
+frames submitted.
 
 #### Exact CAN FD lengths
 

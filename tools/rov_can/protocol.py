@@ -26,6 +26,8 @@ EMERGENCY_FRAME = EMERGENCY_SIGNATURE + b"\x01"
 EFUSE_SIGNATURE = b"\xEF\x01"
 
 # Arbitration CAN IDs
+STANDARD_ID_MAX = 0x7FF
+MAX_FD_PAYLOAD = 64
 CAN_ID_EMERGENCY_BREAK   = 0x001
 CAN_ID_EFUSE_FAULT_ALERT = 0x005
 CAN_ID_TIME_SYNC_MASTER  = 0x010
@@ -51,6 +53,18 @@ def is_stop_request(can_id: int, payload: bytes) -> bool:
     return prefix is not None and payload.startswith(prefix)
 
 
+def non_vehicle_frame(msg) -> str | None:
+    """Classify python-can frames before losing the identifier and frame type flags."""
+    if msg.is_error_frame:
+        return "error frame"
+    if msg.is_remote_frame:
+        return "remote request"
+    if msg.is_extended_id:
+        return "extended frame"
+    if not 0 <= msg.arbitration_id <= STANDARD_ID_MAX:
+        return "invalid standard ID"
+    return None
+
 
 SIL_MAGIC_HEADER = 0x524F5643  # "ROVC"
 SIL_MAGIC_HEADER_LEGACY = 0x58313943  # "X19C"
@@ -68,6 +82,22 @@ def require_can_fd_length(payload: bytes) -> None:
             f"CAN FD cannot send exactly {len(payload)} bytes. "
             "Use 0-8, 12, 16, 20, 24, 32, 48 or 64 bytes."
         )
+
+
+def checked_payload(can_id: int, payload: bytes, *, physical: bool) -> bytes:
+    """Validate a standard X19 data frame before opening or writing to a transport."""
+    if not isinstance(can_id, int) or isinstance(can_id, bool):
+        raise TypeError("CAN id must be an integer")
+    if not 0 <= can_id <= STANDARD_ID_MAX:
+        raise ValueError(f"CAN id 0x{can_id:X} outside 11-bit range")
+    if not isinstance(payload, (bytes, bytearray, memoryview)):
+        raise TypeError("CAN payload must be bytes")
+    payload = bytes(payload)
+    if len(payload) > MAX_FD_PAYLOAD:
+        raise ValueError(f"payload {len(payload)} B exceeds CAN FD max {MAX_FD_PAYLOAD} B")
+    if physical:
+        require_can_fd_length(payload)
+    return payload
 
 
 _STRUCT_TIME_SYNC_MASTER = struct.Struct("<QIB3x")
@@ -397,9 +427,8 @@ class PowerTelemetry:
 
 def pack_sil_can_frame(can_id: int, payload: bytes) -> bytes:
     """Wraps a CAN FD frame into the SIL TCP stream format."""
-    if len(payload) > 64:
-        raise ValueError(f"CAN FD payload exceeds 64 bytes: {len(payload)}")
-    padded = payload.ljust(64, b"\x00")
+    payload = checked_payload(can_id, payload, physical=False)
+    padded = payload.ljust(MAX_FD_PAYLOAD, b"\x00")
     return _STRUCT_SIL_PACKET.pack(SIL_MAGIC_HEADER, can_id, len(payload), padded)
 
 def unpack_sil_can_frame(chunk: bytes) -> Tuple[int, bytes]:
@@ -409,8 +438,10 @@ def unpack_sil_can_frame(chunk: bytes) -> Tuple[int, bytes]:
     magic, can_id, length, data = _STRUCT_SIL_PACKET.unpack(chunk[:SIL_PACKET_SIZE])
     if magic != SIL_MAGIC_HEADER and magic != SIL_MAGIC_HEADER_LEGACY:
         raise ValueError(f"Invalid magic header: {hex(magic)}")
-    if length > 64:
+    if length > MAX_FD_PAYLOAD:
         raise ValueError(f"Invalid payload length: {length} (exceeds 64)")
+    if can_id > STANDARD_ID_MAX:
+        raise ValueError(f"CAN id 0x{can_id:X} outside 11-bit range")
     return can_id, data[:length]
 
 
@@ -431,10 +462,11 @@ def read_sil_frames(buffer: bytearray, chunk: bytes) -> List[Tuple[int, bytes]]:
         if len(buffer) - offset < SIL_PACKET_SIZE:
             break
         _, can_id, length, payload = _STRUCT_SIL_PACKET.unpack_from(buffer, offset)
-        if length > 64:
+        if length > MAX_FD_PAYLOAD:
             offset += 1
             continue
-        frames.append((can_id, payload[:length]))
+        if can_id <= STANDARD_ID_MAX:
+            frames.append((can_id, payload[:length]))
         offset += SIL_PACKET_SIZE
     del buffer[:offset]
     return frames

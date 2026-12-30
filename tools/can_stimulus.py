@@ -21,9 +21,9 @@ from tools.can_stimulus_pkg.cli import (
     target_label,
 )
 from tools.can_stimulus_pkg.models import format_result
-from tools.can_stimulus_pkg.protocol import describe_can_id, validate_can_id
+from tools.can_stimulus_pkg.protocol import describe_can_id, raw_send_error, validate_can_id
 from tools.can_stimulus_pkg.tester import VehicleStimulusTester
-from tools.rov_can.protocol import CAN_ID_SIL_OUTPUT_STATUS, require_can_fd_length
+from tools.rov_can.protocol import CAN_ID_SIL_OUTPUT_STATUS, checked_payload, require_can_fd_length
 
 
 def main(
@@ -73,12 +73,18 @@ def main(
         )
         return 2
 
-    # Validate the entire batch before the first raw write can reach a bus.
-    if args.mode == "can":
+    # A malformed last request must not leave a partially submitted batch.
+    if not args.auto:
         try:
             for can_id, payload in args.raw_send or []:
-                validate_can_id(can_id)
-                require_can_fd_length(payload)
+                if args.mode == "sil":
+                    checked_payload(can_id, payload, physical=False)
+                else:
+                    validate_can_id(can_id)
+                    if args.mode == "can":
+                        require_can_fd_length(payload)
+                if error := raw_send_error(can_id, payload):
+                    raise ValueError(error)
         except ValueError as exc:
             print(f"[FAIL] --raw-send {exc}")
             return 2

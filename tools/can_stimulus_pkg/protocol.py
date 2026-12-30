@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from typing import Tuple
 
-from .constants import MAX_SIL_PAYLOAD, NUM_THRUSTERS, PWM_MAX_US, PWM_MIN_US
+from .constants import MAX_SIL_PAYLOAD, NUM_THRUSTERS, PWM_MAX_US, PWM_MIN_US, SAFETY_SIGNATURES
 
 
 def validate_payload(payload: bytes) -> bytes:
@@ -33,6 +33,15 @@ def validate_can_id(can_id: int) -> int:
 def describe_can_id(can_id: int) -> str:
     """Render an arbitration id the way every message in this tool does."""
     return f"CAN 0x{can_id:03X}"
+
+
+def raw_send_error(can_id: int, payload: bytes) -> str | None:
+    """Apply the same safety-frame prefix check to batches and individual requests."""
+    required = SAFETY_SIGNATURES.get(can_id)
+    if required is not None and not payload.startswith(required):
+        return (f"{describe_can_id(can_id)} requires the authorization signature "
+                f"{required.hex(' ').upper()} at the start of the payload. Nothing was written.")
+    return None
 
 
 def _validate_pulse_us(pulse_us: object) -> int:

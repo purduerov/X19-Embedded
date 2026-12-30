@@ -70,6 +70,7 @@ class TestCanSniffer(unittest.TestCase):
         # Test decoding messages without exception
         msg_nav = can.Message(
             arbitration_id=sniffer.CAN_ID_NAV_TELEMETRY,
+            is_extended_id=False, is_fd=True,
             data=bytes(33),
             timestamp=1700000010.500,
         )
@@ -77,6 +78,7 @@ class TestCanSniffer(unittest.TestCase):
 
         msg_emergency = can.Message(
             arbitration_id=sniffer.CAN_ID_EMERGENCY_BREAK,
+            is_extended_id=False,
             data=bytes(8),
             timestamp=1700000010.600,
         )
@@ -85,6 +87,7 @@ class TestCanSniffer(unittest.TestCase):
         buf = io.StringIO()
         msg_thr = can.Message(
             arbitration_id=sniffer.CAN_ID_THRUSTER_CMD,
+            is_extended_id=False, is_fd=True,
             data=struct.pack("<8h", 0, 200, -200, 1000, -1000, 0, 0, 0),
             timestamp=1700000010.700,
         )
@@ -94,6 +97,24 @@ class TestCanSniffer(unittest.TestCase):
         self.assertIn("T2:+200", out)
         self.assertIn("T3:-200", out)
         self.assertIn("T5:-1000", out)
+
+    def test_flagged_messages_are_diagnostics_even_when_the_bytes_match_a_stop(self):
+        for flags, diagnostic in (
+            ({"is_error_frame": True}, "error frame"),
+            ({"is_extended_id": True}, "extended frame"),
+            ({"is_remote_frame": True}, "remote request"),
+        ):
+            for arb_id, data in ((1, b"\xaa\x55"), (5, b"\xef\x01\xff")):
+                args = {"is_extended_id": False, "arbitration_id": arb_id, "data": data, **flags}
+                with self.subTest(args=args), redirect_stdout(io.StringIO()) as output:
+                    sniffer.decode_msg(can.Message(**args))
+                    text = output.getvalue()
+                    self.assertIn(diagnostic, text.lower())
+                    self.assertNotIn("EMERGENCY", text)
+                    self.assertNotIn("EFUSE", text)
+        with redirect_stdout(io.StringIO()) as output:
+            sniffer.decode_msg(can.Message(arbitration_id=1, data=b"\xaa\x55", is_extended_id=False))
+            self.assertIn("EMERGENCY BREAK REQUEST", output.getvalue())
 
 
     def test_can_fd_padding_preserves_nav_timestamp_and_rail_values(self):
@@ -111,7 +132,7 @@ class TestCanSniffer(unittest.TestCase):
             (env[:19], 0x210, "Malformed"),
         ):
             with self.subTest(length=len(packet)), redirect_stdout(io.StringIO()) as out:
-                sniffer.decode_msg(can.Message(arbitration_id=arb_id, data=packet))
+                sniffer.decode_msg(can.Message(arbitration_id=arb_id, data=packet, is_extended_id=False, is_fd=True))
                 self.assertIn(text, out.getvalue())
 
     def test_enclosure_distinguishes_invalid_readings_from_freezing_temperature(self):

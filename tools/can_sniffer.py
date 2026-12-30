@@ -17,6 +17,7 @@ from tools.rov_can.protocol import (
     CAN_ID_EMERGENCY_BREAK,
     CAN_ID_EFUSE_FAULT_ALERT,
     is_stop_request,
+    non_vehicle_frame,
     CAN_ID_TIME_SYNC_MASTER,
     CAN_ID_TIME_SYNC_REQ,
     CAN_ID_TIME_SYNC_RESP,
@@ -53,6 +54,9 @@ def _format_timestamp(timestamp: float) -> str:
 
 
 def decode_msg(msg):
+    if reason := non_vehicle_frame(msg):
+        print(f"[{_format_timestamp(msg.timestamp)}] CAN {reason} 0x{msg.arbitration_id:X} {msg.data.hex(' ')}")
+        return
     decode_frame(msg.arbitration_id, msg.data, msg.timestamp)
 
 

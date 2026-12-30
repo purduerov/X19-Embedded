@@ -186,6 +186,32 @@ class TestSilProtocolRoundtrip(unittest.TestCase):
         with self.assertRaises(ValueError):
             unpack_sil_can_frame(bytes(corrupted))
 
+    def test_sil_frames_require_standard_ids_and_byte_payloads(self):
+        for can_id in (True, False, 1.0, "1"):
+            with self.subTest(can_id=can_id), self.assertRaises(TypeError):
+                pack_sil_can_frame(can_id, b"\xaa\x55")
+        for can_id in (-1, 0x800, 0x1FFFFFFF):
+            with self.subTest(can_id=can_id), self.assertRaises(ValueError):
+                pack_sil_can_frame(can_id, b"")
+        for payload in (16, "stop", [0, 1]):
+            with self.subTest(payload=payload), self.assertRaises(TypeError):
+                pack_sil_can_frame(1, payload)
+        for can_id, payload in ((0, b""), (0x7FF, bytes(64)), (0x100, bytes(15))):
+            self.assertEqual(unpack_sil_can_frame(pack_sil_can_frame(can_id, memoryview(payload))), (can_id, payload))
+
+    def test_bad_identifier_drops_only_its_own_packet(self):
+        good = pack_sil_can_frame(0x100, bytes(16))
+        # A complete bad packet has a known boundary, even if its payload
+        # happens to contain the start of another packet.
+        bad = bytearray(pack_sil_can_frame(0, good[:64]))
+        struct.pack_into("<I", bad, 4, 0x800)
+        with self.assertRaises(ValueError):
+            unpack_sil_can_frame(bad)
+        buffer = bytearray()
+        self.assertEqual(read_sil_frames(buffer, bad[:8]), [])
+        self.assertEqual(read_sil_frames(buffer, bad[8:] + good), [(0x100, bytes(16))])
+        self.assertFalse(buffer)
+
 
 class TestFrameIoHelpers(unittest.TestCase):
     """send_raw_frame / recv_frames must survive split TCP reads."""
