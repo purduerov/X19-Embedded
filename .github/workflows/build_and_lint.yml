@@ -209,16 +209,24 @@ jobs:
           python rov.py can timing
           python -m unittest -v \
             tests/test_agent_harness.py tests/test_can_flash.py tests/test_firmware_image.py tests/test_can_sniffer.py \
-            tests/test_can_timing.py tests/test_rov_build.py tests/test_rov_context.py tests/test_rov_lint.py tests/test_rov_size.py tests/test_rov_sil.py
+            tests/test_can_timing.py tests/test_readiness_report.py tests/test_rov_build.py tests/test_rov_context.py \
+            tests/test_rov_lint.py tests/test_rov_size.py tests/test_rov_sil.py
           python tests/test_dbc_fidelity.py
 
           # The local runner also checks discovery, skipped modules and empty selections.
           python rov.py test --python-sil --preset sil-sanitize
 
       - name: Check Target Hardware Readiness (Acceptance Contracts)
+        id: readiness
         continue-on-error: true
         run: |
-          ctest --test-dir build-native -R "^target_bsp_" --no-tests=error --output-on-failure
+          ctest --test-dir build-native -R "^target_bsp_" --no-tests=error --output-on-failure \
+            --output-junit "$RUNNER_TEMP/board-readiness.xml"
+
+      - name: Fail on new or missing board test results
+        run: |
+          python tests/hardware/check_readiness.py "$RUNNER_TEMP/board-readiness.xml" \
+            --outcome "${{ steps.readiness.outcome }}"
 
   windows-sil:
     name: Windows simulator startup and reconnects

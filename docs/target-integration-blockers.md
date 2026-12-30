@@ -167,6 +167,10 @@ local CAN backend cannot prove delivery, motion or cutoff.
 
 The [startup checks](sil_simulation_guide.md#78-startup-and-hardware-readiness)
 run in the required host suite. Each `target_bsp_*` test still reports a
-board integration gap. A fake HAL cannot prove electrical behavior.
+board integration gap. CI keeps the failing CTest output visible. A separate
+[required check](../tests/hardware/check_readiness.py) reads the JUnit report
+and rejects missing tests, crashes, skipped tests and unrecognized failures,
+including new assertions in an already failing test. The check accepts
+individual fixes and fully passing tests. A fake HAL cannot prove electrical behavior.
 The C542 cross build also requires the vendor packs described in the
 [CubeMX2 workflow](cubemx2_workflow.md).
