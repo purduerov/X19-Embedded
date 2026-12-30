@@ -182,6 +182,48 @@ class ContextTests(unittest.TestCase):
                 self.assertIn(f"-m unittest tests.test_rov_{module}", info)
                 self.assertNotIn("test --suite shared", info)
 
+    def test_compact_and_simulator_helpers_find_the_implementation(self):
+        for topic, source, command in (
+            ("compact", "tools/rov_cli/config.py:", "test --tools -k CompactOutputTests"),
+            ("sil_vehicle_step_all", "tests/harness/sil_vehicle.c:", 'test -R "^test_sil_(vehicle|burnin)$"'),
+            ("mock_bsp_get_solenoid_history", "tests/mocks/mock_bsp.c:", 'test -R "^test_node2_control_board$"'),
+        ):
+            with self.subTest(topic=topic):
+                result = self.render(context.REPO_ROOT, topic)
+                self.assertIn(source, result)
+                self.assertIn(command + " --compact", result)
+
+    def test_test_names_suggest_a_registered_case_or_its_owning_program(self):
+        for topic, command in (
+            ("TEST_BURNIN_DRIVE_AND_STOP", "-k test_burnin_drive_and_stop"),
+            ("test_sil_burnin", '-R "^test_sil_burnin$"'),
+            ("test_g474_passive", '-R "^test_g474_passive$"'),
+            ("test_g474_outputs", '-R "^test_g474_outputs$"'),
+            ("test_suite_manifest", '-R "^test_suite_manifest$"'),
+            ("test_valve_writes_wait_for_the_receive_batch", '-R "^test_node2_control_board$"'),
+            ("test_compensation", '-R "^(test_driver_bme280|test_driver_ms5837)$"'),
+            ("test_rov_build", "--tools -k test_rov_build"),
+            ("test_compact_retains_diagnostics_buried_in_long_logs",
+             "--tools -k test_compact_retains_diagnostics_buried_in_long_logs"),
+            ("test_invalid_duration_does_not_start_a_simulator",
+             "--python-sil soak -k test_invalid_duration_does_not_start_a_simulator"),
+        ):
+            with self.subTest(topic=topic):
+                result = self.render(context.REPO_ROOT, topic)
+                self.assertIn(f"test {command} --compact", result)
+
+    def test_a_mention_is_not_a_registered_case_or_a_safe_selector(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests").mkdir()
+            (root / "tests" / "test_unregistered.c").write_text(
+                "/* ROV_RUN_TEST(test_something); */\nvoid test_unknown(void) {}\n", encoding="utf-8")
+            for topic in ("test_something", "test_unknown", "test_unregistered", "test_input && touch example"):
+                with self.subTest(topic=topic):
+                    result = self.render(root, topic)
+                    self.assertIn("test --compact", result)
+                    self.assertNotIn("touch example", result)
+
     def test_simulator_topics_find_the_owner_and_focused_python_suite(self):
         cases = (
             ("dashboard", "tests/sil_dashboard/dashboard_app.py", "dashboard"),

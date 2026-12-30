@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import subprocess
@@ -62,10 +63,11 @@ def _matches(query: str, patterns: tuple[str, ...], limit: int) -> list[str]:
                 # startup files and generated peripheral pairs such as gpio.c/h.
                 if classify(path, REPO_ROOT) != "app" or path.with_suffix(".h").name in BOARD_HEADERS:
                     continue
-            # A topic mentioned in the search tests is not coverage of that topic.
-            if name == "tests/test_rov_context.py" and "context" not in query:
-                continue
             source = path.read_text(encoding="utf-8", errors="replace").casefold()
+            # References in these lookup tests aren't evidence of coverage.
+            if name == "tests/test_rov_context.py" and "context" not in query:
+                if not query.startswith("test_") or not re.search(rf"^\s*def {symbol}\(", source, re.M):
+                    continue
             location = name if query in name.casefold() else None
             if not location and query not in source:
                 continue
@@ -97,11 +99,15 @@ def _matches(query: str, patterns: tuple[str, ...], limit: int) -> list[str]:
 def _lookup(query: str) -> list[str]:
     # CubeMX2 uses the project name in source paths and the MCU in the tests.
     source_query = {"c542": "stm32c5_mx2", "loopback": "sil_tests"}.get(query, query)
-    test_query = "safety" if query == "rov_safety" else query
+    test_query = {"rov_safety": "safety", "_run_compact": "compactoutputtests"}.get(query, query)
+    # Mock implementations should only compete with board code for explicit SIL queries.
+    simulation = query.startswith(("mock_", "sil_", "rov_run_test", "rov_test_main"))
+    headers = ("tests/mocks/*.h", "tests/harness/*.h") if simulation else ()
+    sources = ("tests/mocks/*.c", "tests/harness/*.c") if simulation else ()
     groups = [
-        (query, 2, ("*/include/*.h", "*/src/*.h", "boards/*/platform/*.h", "nodes/*/Core/Inc/*.h",
+        (query, 2, (*headers, "*/include/*.h", "*/src/*.h", "boards/*/platform/*.h", "nodes/*/Core/Inc/*.h",
                     "nodes/testing_and_rnd/Inc/*.h", "boards/platform_systick.h", "sandbox/*.h")),
-        (source_query, 3, ("*/src/*.c", "boards/*/platform/*.c", "nodes/*/Core/Src/*.c",
+        (source_query, 3, (*sources, "*/src/*.c", "boards/*/platform/*.c", "nodes/*/Core/Src/*.c",
                            "nodes/testing_and_rnd/Src/app.c", "sandbox/*.c", "tools/rov_cli/*.py", "tools/rov_can/*.py",
                            "tools/can_stimulus_pkg/*.py", "tools/*.py", "bootloader/tools/*.py",
                            "tools/pi_gateway/*.cpp", "tools/pi_gateway/*.hpp", "tests/sil_dashboard/*.py",
@@ -123,6 +129,61 @@ def _lookup(query: str) -> list[str]:
     return hits
 
 
+def _focused_test(query: str, hits: list[str]) -> str:
+    """Suggest only selectors backed by a checked-in test, without importing it or configuring CMake."""
+    if not re.fullmatch(r"(?:test|mock)_[a-z0-9_]+", query):
+        return ""
+    from .python_tests import TOOL_MODULES
+    from .sil_tests import PATTERNS
+
+    matches = [hit.partition(":")[0] for hit in hits
+               if re.fullmatch(r"tests/(?:\w+/)*test_[a-zA-Z0-9_]+\.(?:c|py)(?::\d+)?", hit)]
+    if query.startswith("mock_") and len(matches) != 1:
+        return ""
+    cmake = REPO_ROOT / "tests/CMakeLists.txt"
+    manifest = cmake.read_text(encoding="utf-8") if cmake.is_file() else ""
+    programs = []
+    for name in matches:
+        path = REPO_ROOT / name
+        source = path.read_text(encoding="utf-8", errors="replace")
+        # Direct CTest programs, Python contracts, and the pair of G474
+        # builds registered together by foreach(test IN ITEMS ...).
+        registered = re.search(
+            rf"^(?:(?:x19_add_node_test|add_test)\(NAME\s+|foreach\(test IN ITEMS [^)]*\b){path.stem}\b",
+            manifest, re.M,
+        )
+        if registered and path.stem.casefold() == query:
+            return f' -R "^{path.stem}$"'
+        if path.suffix == ".c":
+            if not registered:
+                continue
+            if query.startswith("mock_"):
+                return f' -R "^{path.stem}$"'
+            case = re.search(rf"^(?:static\s+)?void\s+({query})\s*\([^)]*\)\s*\{{", source, re.I | re.M)
+            if case:
+                if re.search(rf"^[ \t]*ROV_RUN_TEST\({case[1]}\)", source, re.M):
+                    return f" -k {case[1]}"
+                programs.append(path.stem)
+        else:
+            case = re.search(rf"^\s*(?:async\s+)?def\s+({query})\s*\(", source, re.I | re.M)
+            if not case and query != path.stem.casefold():
+                continue
+            selector = case[1] if case else path.stem
+            if registered:
+                return f' -R "^{path.stem}$"'
+            if name == f"tests/{path.name}" and path.stem in TOOL_MODULES:
+                return f" --tools -k {selector}"
+            if name.startswith(("tests/sil_stimulus/", "tests/sil_companion_bridge/")):
+                for group, pattern in PATTERNS.items():
+                    if group != "all" and fnmatch.fnmatchcase(path.name, pattern):
+                        return f" --python-sil {group} -k {selector}"
+    if programs:
+        # Static C cases can share a name across separate executables.
+        pattern = programs[0] if len(programs) == 1 else "(" + "|".join(sorted(programs)) + ")"
+        return f' -R "^{pattern}$"'
+    return ""
+
+
 def _selection(query: str, hits: list[str]) -> str:
     if query == "c542":
         return ' -R "c542_outputs|target_startup_node2"'
@@ -130,6 +191,12 @@ def _selection(query: str, hits: list[str]) -> str:
         return f" --node {query}"
     if query in TEST_SUITES:
         return f" --suite {query}"
+    if query == "_run_compact":
+        return " --tools -k CompactOutputTests"
+    if query.startswith("sil_vehicle"):
+        return ' -R "^test_sil_(vehicle|burnin)$"'
+    if focused := _focused_test(query, hits):
+        return focused
     # The watchdog tests use the safety label, even though the implementation
     # lives in shared/ and the BSP headers also mention the heartbeat.
     if query in ("heartbeat", "watchdog", "rov_heartbeat_timeout_ms", "rov_safety") or query.startswith("rov_safety_"):
@@ -189,6 +256,8 @@ def show_context(topic: str) -> None:
         query = "sil_tests"
     if query in ("tools", "tooling"):
         query = "python_tests"
+    if query in ("compact", "rov_compact"):
+        query = "_run_compact"
     if query:
         hits = _lookup(query)
     else:

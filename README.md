@@ -218,8 +218,10 @@ on Windows. Add an optional topic such as
 source and test locations, and suggests a host check. For example,
 `./rov context dshot` finds the matching driver test, while
 `./rov context decode_signed_field` finds the private register header and
-suggests the driver suite. Lookup works offline and leaves hardware and files
-alone. A suggested test is a starting point.
+suggests the driver suite. Use a test name for a narrower check.
+`./rov context test_burnin_drive_and_stop` suggests the Unity case.
+`./rov context test_rov_build` selects that module in the tooling suite.
+Lookup works offline and leaves hardware and files alone.
 Run the full host suite before handing off a firmware change.
 
 To check a linked image, see [offline firmware checks](bootloader/README.md).
