@@ -241,8 +241,10 @@ lint output throughout a session. Unset it and omit `--compact` for full logs.
 
 Use `-R` to select CTest executables by regular expression. Use `-k` for a
 literal, case-sensitive substring of a Unity case registered with `ROV_RUN_TEST`.
-Node, suite, executable and case filters all apply together. An empty
-selection fails.
+Node, suite, executable and case filters all apply together. A filtered run
+asks CTest which targets to build, so a first run of `-k heartbeat` needs
+only the safety executable and its dependencies. An empty selection fails.
+Use `python rov.py test` for a full native build and all required host tests.
 
 The following commands compile and run host tests through CTest.
 
@@ -480,13 +482,15 @@ python rov.py test --python-sil gateway --compact
 
 The runner selects the executable from that build, ignores stale shell
 filters and reports the Python test results directly. The full suite
-requires at least 250 tests. Every group fails on skipped tests, empty
+requires at least 250 tests and results from every required module.
+Every group fails on skipped tests, empty
 selections or errors. Use `-k` for a literal substring of the test ID.
 See the [simulation guide](docs/sil_simulation_guide.md) for the available
 groups and separate X19-Core and X19-Surface bridge checks.
 
-The Windows job builds the simulator and gateway, runs the mixer self-test
-and checks occupied ports, restarts and reconnects on loopback. These
+Run `python rov.py test --python-sil loopback --preset sil-debug --compact`
+to repeat the Windows socket checks with just the Python standard library
+and the native build tools. The Windows job also runs the mixer self-test. These
 software checks leave the [hardware blockers](docs/target-integration-blockers.md) open.
 
 ### Simulation Architecture (`tests/mocks/`)

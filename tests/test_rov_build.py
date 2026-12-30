@@ -643,6 +643,73 @@ class FirmwareSelectionTests(unittest.TestCase):
 
 
 class TestCTestSelection(unittest.TestCase):
+    def setUp(self):
+        # No command here should read or configure the developer's actual tree.
+        probe = patch.object(subprocess, "check_output", return_value="{}")
+        self.discovery = probe.start()
+        self.addCleanup(probe.stop)
+
+    @staticmethod
+    def manifest(*labels):
+        return json.dumps({"tests": [
+            {"name": f"selected_{index}", "properties": [{"name": "LABELS", "value": names}]}
+            for index, names in enumerate(labels)
+        ]})
+
+    def test_filtered_build_uses_only_targets_reported_by_the_same_ctest_selection(self):
+        self.discovery.return_value = self.manifest(
+            ["node:control_board", "build:test_safety"], ["build:none"],
+            ["build:command_reference"], ["build:test_safety"],
+        )
+        with (
+            patch.object(sys, "argv", ["rov", "test", "--preset", "sil-debug", "-k", "heartbeat",
+                                       "--suite", "safety", "-R", "^test_"]),
+            patch.object(cli, "run_cmd") as run,
+        ):
+            cli.main()
+        configure, build, test = [item.args[0] for item in run.call_args_list]
+        self.assertEqual(configure, ["cmake", "--preset", "sil-debug"])
+        self.assertEqual(build, ["cmake", "--build", "--preset", "sil-debug", "--target",
+                                 "command_reference", "test_safety"])
+        self.assertEqual(self.discovery.call_args.args[0], [*test, "--show-only=json-v1"])
+        self.assertIn("^case:.*heartbeat", test)
+        self.assertIn("^suite:safety$", test)
+        self.assertIn("^test_", test)
+
+    def test_script_only_and_empty_selections_still_run_ctest_without_building(self):
+        for result in (self.manifest(["build:none"]), self.manifest()):
+            self.discovery.return_value = result
+            with (
+                self.subTest(result=result),
+                patch.object(sys, "argv", ["rov", "test", "--target", "--node", "control_board"]),
+                patch.object(cli, "run_cmd") as run,
+            ):
+                cli.main()
+                self.assertEqual([item.args[0][0] for item in run.call_args_list], ["cmake", "ctest"])
+                self.assertIn("--no-tests=error", run.call_args.args[0])
+
+    def test_unknown_target_metadata_keeps_the_full_build(self):
+        for result in ("{", self.manifest(["suite:shared"]), self.manifest(["build:--help"]),
+                       self.manifest(["build:test_safety"], ["unlabelled"])):
+            self.discovery.return_value = result
+            with (
+                self.subTest(result=result), patch.object(sys, "argv", ["rov", "test", "--suite", "shared"]),
+                patch.object(cli, "run_cmd") as run,
+            ):
+                cli.main()
+                self.assertEqual(run.call_args_list[1].args[0], ["cmake", "--build", "build-native"])
+
+    def test_dry_run_describes_selection_without_using_a_stale_tree(self):
+        with (
+            patch.object(sys, "argv", ["rov", "test", "-k", "heartbeat", "--dry-run"]),
+            patch.object(cli, "run_cmd") as run, redirect_stdout(io.StringIO()) as out,
+        ):
+            cli.main()
+        run.assert_not_called()
+        self.discovery.assert_not_called()
+        self.assertIn("--show-only=json-v1", out.getvalue())
+        self.assertIn("--target", out.getvalue())
+
     def test_native_build_respects_an_existing_cmake_generator(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(cli, "REPO_ROOT", Path(tmp)), patch.object(
             sys, "argv", ["rov", "test", "--compact"]

@@ -442,10 +442,17 @@ CTest registers the following host suites. Section 7.8 covers the additional sta
 
 Use `python rov.py test -R '^test_safety$' --compact` to run the entire safety
 executable. Use `python rov.py test -k heartbeat --compact` for the Unity
-watchdog case. CMake derives `case:` labels from `ROV_RUN_TEST` calls.
+watchdog cases. CMake derives `case:` labels from `ROV_RUN_TEST` calls.
 The CLI selects matching executables first and then filters cases in the
 Unity process. A filter that matches no registered case fails. Use `-R`
 for standalone executables without Unity cases.
+
+Filtered runs ask CTest which tests match after configuring the build.
+The CLI builds the targets named by their `build:` labels, including any
+helper binary used by a Python test. A script with no compiled dependencies
+uses `build:none`. The CLI builds the full tree for unfiltered runs and if
+the selected tests lack build metadata. Use `--dry-run` to see the query
+without touching the build tree.
 
 | # | Test Target | Description |
 |---|---|---|

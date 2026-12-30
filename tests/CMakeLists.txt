@@ -73,6 +73,9 @@ function(x19_add_node_test)
     if(N_SUITE)
         set_property(TEST ${N_NAME} APPEND PROPERTY LABELS "suite:${N_SUITE}")
     endif()
+    # CTest does not report an executable path before it has been built.
+    # A label lets rov test resolve dependencies even on the first run.
+    set_property(TEST ${N_NAME} APPEND PROPERTY LABELS "build:${N_NAME}")
     if("rov_unity" IN_LIST N_LIBS)
         # Keep the case labels used by rov test -k in sync with the Unity harness.
         foreach(source IN LISTS N_SOURCES)
@@ -464,6 +467,12 @@ set_tests_properties(target_startup_node2 target_startup_g474_root target_startu
     PROPERTIES LABELS "target;node:control_board;suite:bsp")
 set_tests_properties(target_startup_node3 target_bsp_node3
     PROPERTIES LABELS "target;node:power_slab;suite:bsp")
+foreach(contract IN ITEMS target_startup_node1 target_startup_node2 target_startup_node3
+                          target_bsp_node1 target_bsp_node3)
+    set_property(TEST ${contract} APPEND PROPERTY LABELS "build:test_${contract}")
+endforeach()
+set_property(TEST target_bsp_node2 target_startup_g474_root target_startup_g474_standalone
+    APPEND PROPERTY LABELS "build:none")
 
 # Test-time drift guard: the CMake test registry must agree with rov.toml.
 find_program(PYTHON3_EXECUTABLE NAMES python3 python)
@@ -472,16 +481,16 @@ if(NOT PYTHON3_EXECUTABLE)
 endif()
 add_test(NAME test_registry_consistency
     COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_registry_consistency.py)
-set_tests_properties(test_registry_consistency PROPERTIES LABELS "suite:shared")
+set_tests_properties(test_registry_consistency PROPERTIES LABELS "suite:shared;build:none")
 add_test(NAME test_suite_manifest
     COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_suite_manifest.py --build-dir ${CMAKE_BINARY_DIR})
-set_tests_properties(test_suite_manifest PROPERTIES LABELS "suite:shared")
+set_tests_properties(test_suite_manifest PROPERTIES LABELS "suite:shared;build:none")
 
 add_executable(command_reference harness/command_reference.c)
 target_link_libraries(command_reference PRIVATE rov_mocks)
 add_test(NAME test_command_codec COMMAND
     ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_command_codec.py $<TARGET_FILE:command_reference>)
-set_tests_properties(test_command_codec PROPERTIES LABELS "suite:shared" TIMEOUT 60)
+set_tests_properties(test_command_codec PROPERTIES LABELS "suite:shared;build:command_reference" TIMEOUT 60)
 
 # Host SIL Developer Sandbox / Scratchpad Target
 if(NOT DEFINED SANDBOX_FILE OR SANDBOX_FILE STREQUAL "")
@@ -504,7 +513,7 @@ endif()
 
 # Pi Gateway Kinematics & Gateway Host Verification
 add_test(NAME test_pi_gateway_mix COMMAND pi_gateway --test-mix)
-set_property(TEST test_pi_gateway_mix APPEND PROPERTY LABELS "suite:gateway" "node:pi_core")
+set_property(TEST test_pi_gateway_mix APPEND PROPERTY LABELS "suite:gateway" "node:pi_core" "build:pi_gateway")
 
 x19_add_node_test(NAME test_spin_bench NODE control_board SUITE safety
     SOURCES test_spin_bench.c

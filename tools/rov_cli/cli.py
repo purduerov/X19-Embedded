@@ -6,12 +6,11 @@ import argparse
 import json
 import math
 import os
-import re
 import sys
 
 from tools import check_prereqs
 
-from . import sil_tests
+from . import ctest, sil_tests
 from .build import build_target, generate_cubemx
 from .config import REPO_ROOT, TEST_NODES, TEST_SUITES, load_config, resolve_target, run_cmd
 from .discovery import (
@@ -315,24 +314,42 @@ Examples:
 
         compact = getattr(args, "compact", False) or os.environ.get("ROV_COMPACT") == "1"
         if args.preset:
-            build_cmds = [["cmake", "--preset", args.preset], ["cmake", "--build", "--preset", args.preset]]
+            configure = ["cmake", "--preset", args.preset]
+            build = ["cmake", "--build", "--preset", args.preset]
         else:
             # A configured tree retains its generator. Forcing Ninja on an
             # existing Makefiles tree fails before a single test can run.
             configure = ["cmake", "-B", build_dir]
             if not (REPO_ROOT / build_dir / "CMakeCache.txt").is_file():
                 configure += ["-G", "Ninja"]
-            build_cmds = [configure, ["cmake", "--build", build_dir]]
+            build = ["cmake", "--build", build_dir]
 
+        if args.dry_run:
+            print(" ".join(configure))
+        else:
+            run_cmd(configure, cwd=REPO_ROOT, compact=compact or timed)
+
+        targets = None
         if args.python_sil or timed:
-            build_cmds[-1] += ["--target", "sil_bridge_server"]
+            targets = ["sil_bridge_server"]
             if args.python_sil in ("all", "gateway", "loopback"):
-                build_cmds[-1].append("pi_gateway")
-        for command in build_cmds:
-            if args.dry_run:
-                print(" ".join(command))
-            else:
-                run_cmd(command, cwd=REPO_ROOT, compact=compact or timed)
+                targets.append("pi_gateway")
+        else:
+            cmd = ctest.command(args, build_dir)
+            if args.filter or args.regex or args.target or args.suite or args.node not in (None, "all"):
+                query = [*cmd, "--show-only=json-v1"]
+                if args.dry_run:
+                    print(" ".join(query))
+                    targets = ["<selected test targets after configuration>"]
+                else:
+                    targets = ctest.build_targets(query, REPO_ROOT)
+
+        if targets:
+            build += ["--target", *targets]
+        if args.dry_run:
+            print(" ".join(build))
+        elif targets != []:
+            run_cmd(build, cwd=REPO_ROOT, compact=compact or timed)
 
         if timed:
             from tests.sil_stimulus import soak
@@ -351,23 +368,6 @@ Examples:
             elif not sil_tests.run(REPO_ROOT, build_dir, args.python_sil, args.filter, compact):
                 sys.exit(1)
             return
-
-        cmd = ["ctest", "--test-dir", build_dir, "--output-on-failure", "--no-tests=error"]
-        if args.regex:
-            cmd += ["-R", args.regex]
-        if args.target:
-            cmd += ["-L", "^target$"]
-        else:
-            cmd += ["-E", "^target_bsp_"]
-        if args.node and args.node != "all":
-            cmd += ["-L", f"^node:{args.node}$"]
-        if args.suite:
-            cmd += ["-L", f"^suite:{args.suite}$"]
-
-        if args.filter:
-            # Select matching executables first. Unity alone returns success
-            # when no case runs and standalone executables ignore this filter.
-            cmd += ["-L", "^case:.*" + re.escape(args.filter)]
 
         if args.dry_run:
             print(" ".join(cmd))

@@ -49,15 +49,33 @@ def _guide_suites() -> set[str]:
     return set(re.findall(r"`(test_\w+)`", text))
 
 
-def _ctest_suites(*filters: str) -> set[str]:
+def _ctest_tests(*filters: str) -> list[dict]:
     data = subprocess.check_output(
         ["ctest", "--test-dir", str(BUILD_DIR), "--show-only=json-v1", *filters],
         text=True,
     )
-    return {test["name"] for test in json.loads(data)["tests"]}
+    return json.loads(data)["tests"]
+
+
+def _ctest_suites(*filters: str) -> set[str]:
+    return {test["name"] for test in _ctest_tests(*filters)}
 
 
 class TestSuiteManifest(unittest.TestCase):
+    def test_build_labels_cover_the_executables_used_by_filtered_runs(self):
+        for test in _ctest_tests():
+            with self.subTest(test=test["name"]):
+                targets = {label.removeprefix("build:") for prop in test["properties"] if prop["name"] == "LABELS"
+                           for label in prop["value"] if label.startswith("build:")}
+                self.assertTrue(targets, "Identify the dependency or use build:none for a script")
+                # CTest omits the command for executables not yet built. A
+                # full CI build can check the names, including script inputs.
+                if "command" in test:
+                    binaries = {Path(arg).stem for arg in test["command"]
+                                if Path(arg).is_absolute() and Path(arg) != BUILD_DIR
+                                and Path(arg).is_relative_to(BUILD_DIR)}
+                    self.assertEqual(targets, binaries or {"none"})
+
     def test_guide_lists_every_ctest_suite(self):
         names = {name for name in _ctest_suites() if name.startswith("test_")}
         self.assertTrue(names, f"No host tests registered in {BUILD_DIR}")
