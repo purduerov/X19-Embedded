@@ -103,6 +103,31 @@ class ContextTests(unittest.TestCase):
                 self.assertIn("check --host-only --compact", info)
                 self.assertIn("check --build-only --compact", info)
 
+    def test_heartbeat_topics_point_to_the_suite_that_exercises_the_watchdog(self):
+        for topic in ("heartbeat", "watchdog", "rov_safety", "rov_safety_feed_heartbeat",
+                      "ROV_HEARTBEAT_TIMEOUT_MS"):
+            with self.subTest(topic=topic):
+                info = self.render(context.REPO_ROOT, topic)
+                self.assertIn("shared/src/rov_safety.c", info)
+                self.assertIn("tests/test_safety.c", info)
+                self.assertIn("test --suite safety --compact", info)
+                self.assertNotIn("test --suite bsp", info)
+
+    def test_offline_topics_identify_the_tool_and_its_tests(self):
+        for topic, source, command, tests in (
+            ("can_timing", "tools/rov_can/timing.py", "can timing", "test_can_timing"),
+            ("readiness", "tests/hardware/check_readiness.py", "test --target --compact", "test_readiness_report"),
+            ("python-sil", "tools/rov_cli/sil_tests.py", "test --python-sil all --compact", "test_rov_sil"),
+            ("loopback", "tools/rov_cli/sil_tests.py", "test --python-sil loopback --compact", "test_rov_sil"),
+        ):
+            with self.subTest(topic=topic):
+                info = self.render(context.REPO_ROOT, topic)
+                self.assertIn(source, info)
+                self.assertIn(command, info)
+                self.assertIn("-m unittest tests." + tests, info)
+                self.assertNotIn("--interface", info)
+                self.assertLessEqual(len(info.splitlines()), 22)
+
     def test_c542_aliases_find_the_standalone_platform_and_both_host_checks(self):
         for topic in ("C542", "STM32C542CCT6", "stm32c5_mx2"):
             with self.subTest(topic=topic):

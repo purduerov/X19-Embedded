@@ -80,16 +80,17 @@ def _matches(query: str, patterns: tuple[str, ...], limit: int) -> list[str]:
 
 def _lookup(query: str) -> list[str]:
     # CubeMX2 uses the project name in source paths and the MCU in the tests.
-    source_query = "stm32c5_mx2" if query == "c542" else query
+    source_query = {"c542": "stm32c5_mx2", "loopback": "sil_tests"}.get(query, query)
+    test_query = "safety" if query == "rov_safety" else query
     groups = [
         (query, 2, ("*/include/*.h", "boards/*/platform/*.h")),
         (source_query, 3, ("*/src/*.c", "boards/*/platform/*.c", "nodes/*/Core/Src/app.c",
                            "nodes/*/Core/Src/bsp.c", "tools/rov_cli/*.py", "tools/rov_can/*.py",
                            "tools/can_stimulus_pkg/*.py", "tools/*.py", "bootloader/tools/*.py",
                            "tools/pi_gateway/*.cpp", "tools/pi_gateway/*.hpp", "tests/sil_dashboard/*.py",
-                           "tests/sil_bridge_server.c", "tests/sil_stimulus/soak.py",
+                           "tests/hardware/check_*.py", "tests/sil_bridge_server.c", "tests/sil_stimulus/soak.py",
                            "tests/sil_stimulus/sil_test_support.py", "tests/sil_companion_bridge/pi_core_sil_bridge.py")),
-        (query, 2, ("tests/**/test_*.c", "tests/**/test_*.py")),
+        (test_query, 2, ("tests/**/test_*.c", "tests/**/test_*.py")),
         (query, 2, ("docs/*.md", "bootloader/README.md", ".agents/skills/*/SKILL.md")),
     ]
     hits = [name for term, limit, patterns in groups for name in _matches(term, patterns, limit)]
@@ -112,6 +113,10 @@ def _selection(query: str, hits: list[str]) -> str:
         return f" --node {query}"
     if query in TEST_SUITES:
         return f" --suite {query}"
+    # The watchdog tests use the safety label, even though the implementation
+    # lives in shared/ and the BSP headers also mention the heartbeat.
+    if query in ("heartbeat", "watchdog", "rov_heartbeat_timeout_ms", "rov_safety") or query.startswith("rov_safety_"):
+        return " --suite safety"
     if hits and hits[0].startswith("tools/pi_gateway/"):
         return " --python-sil gateway"
     groups = {
@@ -147,6 +152,10 @@ def show_context(topic: str) -> None:
         query = "c542"
     if query in ("check", "prerequisites", "prereqs", "toolchain"):
         query = "check_prereqs"
+    if query in ("can_timing", "can timing"):
+        query = "timing"
+    if query in ("python-sil", "python_sil"):
+        query = "sil_tests"
     if query:
         hits = _lookup(query)
     else:
@@ -157,6 +166,16 @@ def show_context(topic: str) -> None:
     if query == "check_prereqs":
         print(f"{launcher} check --host-only --compact")
         print(f"{launcher} check --build-only --compact")
+    elif query == "timing":
+        print(f"{launcher} can timing")
+        print(f"{python} -m unittest tests.test_can_timing")
+    elif query in ("readiness", "check_readiness"):
+        print(f"{launcher} test --target --compact")
+        print(f"{python} -m unittest tests.test_readiness_report")
+    elif query in ("loopback", "sil_tests"):
+        group = "loopback" if query == "loopback" else "all"
+        print(f"{launcher} test --python-sil {group} --compact")
+        print(f"{python} -m unittest tests.test_rov_sil")
     elif query in ("bootloader", "can_flash", "firmware_image", "prepare_image"):
         print(f"{python} -m unittest tests.test_can_flash tests.test_firmware_image")
     elif query in ("size", "stack"):
