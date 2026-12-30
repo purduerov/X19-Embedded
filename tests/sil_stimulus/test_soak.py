@@ -3,6 +3,7 @@
 import hashlib
 from io import BytesIO
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -17,7 +18,77 @@ def snapshot(tick, pwm=1500, brake=False, coils=0):
     return can.pack_sil_can_frame(can.CAN_ID_SIL_OUTPUT_STATUS, data)
 
 
+def power(currents=(400,) * 4, *, tether_ma=670, flags=0, logic_mv=5200, temp=250):
+    return struct.pack("<8HhH", 48000, tether_ma, logic_mv, 2500, *currents, temp, flags)
+
+
+def navigation(tick, *, depth_status=1, depth=0, q_w=1, imu=3):
+    return struct.pack("<Q8fBB6x", tick * 1000, q_w, 0, 0, 0, 0, 0, 0, depth, imu, depth_status)
+
+
+def advance_idle(monitor, tick, brake=False):
+    for now in range(monitor.last.tick + 10, tick + 1, 10):
+        nav = can.pack_sil_can_frame(can.CAN_ID_NAV_TELEMETRY, navigation(now - 10))
+        monitor.read(BytesIO(nav + snapshot(now, brake=brake and now == tick)))
+
+
 class TestSoak(unittest.TestCase):
+    def test_power_checks_load_sequence_tether_balance_and_latched_stop(self):
+        monitor = soak.Monitor()
+        monitor.read(BytesIO(snapshot(100)))
+        monitor._telemetry(can.CAN_ID_POWER_TELEMETRY, power((0,) * 4, tether_ma=271))
+        advance_idle(monitor, 650)
+        monitor._telemetry(can.CAN_ID_POWER_TELEMETRY, power((400, 0, 0, 0), tether_ma=371))
+        advance_idle(monitor, 1150)
+        monitor._telemetry(can.CAN_ID_POWER_TELEMETRY, power())
+        monitor.read(BytesIO(snapshot(1160, brake=True)))
+        monitor._telemetry(can.CAN_ID_POWER_TELEMETRY, power((0,) * 4, tether_ma=271, flags=1))
+        self.assertEqual(monitor.counts["power"], 4)
+        self.assertEqual(monitor.counts["power_ready"], 1)
+        self.assertEqual(monitor.counts["power_stopped"], 1)
+
+    def test_a_decodable_but_inconsistent_slab_report_fails_the_soak(self):
+        for tick, brake, payload in (
+            (100, False, power()),
+            (650, False, power((0, 400, 0, 0), tether_ma=371)),
+            (1100, False, power((0,) * 4, tether_ma=271)),
+            (1100, False, power(tether_ma=300)),
+            (1100, False, power(flags=1)),
+            (1100, False, power(logic_mv=0)),
+            (1100, False, power(temp=0)),
+            (1100, False, power() + b"extra"),
+            (1100, True, power(flags=1)),
+            (1100, True, power((0,) * 4, tether_ma=271)),
+        ):
+            monitor = soak.Monitor()
+            monitor.read(BytesIO(snapshot(10)))
+            advance_idle(monitor, tick, brake)
+            with self.subTest(tick=tick, brake=brake, payload=payload), self.assertRaises(soak.SoakFailure):
+                monitor._telemetry(can.CAN_ID_POWER_TELEMETRY, payload)
+
+    def test_navigation_health_and_time_follow_the_snapshot_across_wrap(self):
+        monitor = soak.Monitor()
+        monitor.read(BytesIO(snapshot(0xFFFFFFFA)))
+        monitor._telemetry(can.CAN_ID_NAV_TELEMETRY, navigation(0xFFFFFFFA, depth_status=2))
+        monitor.read(BytesIO(snapshot(4)))
+        monitor._telemetry(can.CAN_ID_NAV_TELEMETRY, navigation(0x100000004))
+        monitor.read(BytesIO(snapshot(14)))
+        for payload in (
+            navigation(0x100000004), navigation(14), navigation(0x10000000E, imu=0),
+            navigation(0x10000000E, depth_status=2), navigation(0x10000000E, depth_status=3),
+            navigation(0x10000000E, depth=-1), navigation(0x10000000E, q_w=0),
+        ):
+            with self.subTest(payload=payload), self.assertRaises(soak.SoakFailure):
+                monitor._telemetry(can.CAN_ID_NAV_TELEMETRY, payload)
+
+    def test_enclosure_needs_a_live_rail_and_a_valid_hold_state(self):
+        monitor = soak.Monitor()
+        monitor.read(BytesIO(snapshot(50)))
+        for mv, state in ((0, 0), (5200, 4), (5200, 5), (5200, 255)):
+            packet = struct.pack("<3fBHHB2x", 1013.25, 35, 20, 0, mv, 2500, state)
+            with self.subTest(mv=mv, state=state), self.assertRaises(soak.SoakFailure):
+                monitor._telemetry(can.CAN_ID_ENV_TELEMETRY, packet)
+
     def test_invalid_duration_does_not_start_a_simulator(self):
         with patch.object(soak, "SilServerProcess") as server:
             for value in (0, -1, float("inf"), float("nan")):
@@ -100,6 +171,8 @@ class TestSoak(unittest.TestCase):
         self.assertGreaterEqual(report["watchdog_stops"], 1)
         self.assertGreaterEqual(report["reconnections"], 1)
         self.assertTrue(report["brake_latched"])
+        self.assertGreater(report["power_ready"], 0)
+        self.assertGreater(report["power_stopped"], 0)
         self.assertGreater(report["snapshots"], 250)
         for channel in ("nav", "environment", "power"):
             self.assertGreater(report[channel], 0)

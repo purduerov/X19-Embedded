@@ -27,6 +27,7 @@ from tools.rov_params import (
 )
 
 DEFAULT_SEED = 341
+MOCK_LOGIC_RAIL = (5200, 2500)  # mV, mA on the private simulator
 TICK_MS = 10
 ARMING_MS = 3000
 COMMAND_WAIT_TICKS = 1000 // TICK_MS
@@ -55,25 +56,88 @@ class Monitor:
     def __init__(self):
         self.last = None
         self.elapsed_ms = 0
-        self.counts = dict(snapshots=0, nav=0, environment=0, power=0, watchdog_stops=0, reconnections=0)
+        self.counts = dict(snapshots=0, nav=0, environment=0, power=0, power_ready=0,
+                           power_stopped=0, watchdog_stops=0, reconnections=0)
         self.last_seen = dict(nav=0, environment=0, power=0)
+        self.last_nav_us = None
+        self.depth_valid = False
+        self.enabled = 0
+
+    def _check_navigation(self, payload):
+        nav = can.NavTelemetry.unpack(payload)
+        quat = (nav.q_w, nav.q_x, nav.q_y, nav.q_z)
+        values = (*quat, nav.gyro_x_rad_s, nav.gyro_y_rad_s, nav.gyro_z_rad_s, nav.depth_meters)
+        if not all(map(math.isfinite, values)):
+            raise SoakFailure(f"Non-finite navigation data: {nav}")
+        # No time master is attached. The 64-bit vehicle timestamp and the
+        # preceding snapshot come from the same step of the virtual clock.
+        if (len(payload) != 48 or nav.timestamp_us % 1000
+                or (nav.timestamp_us // 1000) & UINT32_MASK != self.last.tick
+                or (self.last_nav_us is not None and nav.timestamp_us <= self.last_nav_us)):
+            raise SoakFailure(f"Invalid navigation time {nav.timestamp_us} us at {self.last.tick} ms")
+        if nav.imu_status != 3 or abs(sum(x * x for x in quat) - 1.0) > 1e-3:
+            raise SoakFailure(f"Invalid simulated IMU: {nav}")
+        if nav.depth_status == 1 and nav.depth_available:
+            self.depth_valid = True
+        elif nav.depth_status != 2 or self.depth_valid or self.elapsed_ms >= 200:
+            raise SoakFailure(f"Lost simulated depth: {nav}")
+        self.last_nav_us = nav.timestamp_us
+
+    def _check_power(self, payload):
+        """Check Node 3 against the private mock plant, including startup and shutdown."""
+        power = can.PowerTelemetry.unpack(payload)
+        loads = power.v12_current_ma
+        if (len(payload) != 20 or power.tether_voltage_mv != 48000
+                or (power.v5_voltage_mv, power.v5_current_ma) != MOCK_LOGIC_RAIL
+                or power.status_flags != int(self.last.brake)):
+            raise SoakFailure(f"Unexpected power report at {self.last.tick} ms: {power}")
+
+        # In mock_physics.c two idle thrusters draw 400 mA. Even the marker
+        # at +/-121 us draws less than 4 A per pair. At 4 A the model's
+        # steady-state rise above 25 C is 4^2 * 0.008 * 15 = 1.92 C.
+        if (any(ma and not 400 <= ma <= 4000 for ma in loads)
+                or not 250 <= power.pcb_temp_c_tenths <= 270):
+            raise SoakFailure(f"Implausible simulated load or temperature: {power}")
+        # The firmware computes converter output power, including 20 mV/A
+        # droop, plus logic power. Allow 2 mA for PMBus and wire rounding.
+        watts = power.v5_voltage_mv * power.v5_current_ma / 1e6
+        for ma in loads:
+            amps = ma / 1000
+            watts += (12 - 0.02 * amps) * amps
+        expected_ma = watts * 1e6 / power.tether_voltage_mv
+        if abs(power.tether_current_ma - expected_ma) > 2:
+            raise SoakFailure(f"Expected {expected_ma:.2f} mA of simulated tether current: {power}")
+
+        active = sum(ma > 0 for ma in loads)
+        if self.last.brake:
+            if active:
+                raise SoakFailure(f"Converter load persisted after the simulated stop: {power}")
+            self.counts["power_stopped"] += 1
+            return
+
+        # One-way startup, with a 500 ms logic dwell and 50 ms stagger.
+        # Restrict the absolute tick check to startup so wrap remains valid.
+        if (active < self.enabled or any(loads[active:])
+                or (self.elapsed_ms < 1000 and self.last.tick < 500 and active)
+                or (self.elapsed_ms >= 1000 and active != len(loads))):
+            raise SoakFailure(f"Invalid converter sequence at {self.last.tick} ms: {loads}")
+        self.enabled = active
+        if active == len(loads):
+            self.counts["power_ready"] += 1
 
     def _telemetry(self, frame_id, payload):
         if frame_id == can.CAN_ID_NAV_TELEMETRY:
             channel = "nav"
-            nav = can.NavTelemetry.unpack(payload)
-            values = (nav.q_w, nav.q_x, nav.q_y, nav.q_z, nav.gyro_x_rad_s,
-                      nav.gyro_y_rad_s, nav.gyro_z_rad_s, nav.depth_meters)
-            if not all(map(math.isfinite, values)):
-                raise SoakFailure(f"Non-finite navigation data: {nav}")
+            self._check_navigation(payload)
         elif frame_id == can.CAN_ID_ENV_TELEMETRY:
             channel = "environment"
             env = can.EnvTelemetry.unpack(payload)
-            if not env.measurement_available or env.leak_flags:
+            if (len(payload) != 20 or env.enclosure_status != "OK"
+                    or (env.rail_voltage_mv, env.rail_current_ma) != MOCK_LOGIC_RAIL):
                 raise SoakFailure(f"Unexpected enclosure reading: {env}")
         elif frame_id == can.CAN_ID_POWER_TELEMETRY:
             channel = "power"
-            can.PowerTelemetry.unpack(payload)
+            self._check_power(payload)
         else:
             return
         self.last_seen[channel] = self.elapsed_ms
@@ -88,6 +152,8 @@ class Monitor:
             frame_id, payload = can.unpack_sil_can_frame(frame)
             if frame_id == can.CAN_ID_SIL_OUTPUT_STATUS:
                 break
+            if self.last is None:
+                raise SoakFailure("Telemetry arrived before the first output snapshot")
             self._telemetry(frame_id, payload)
         else:
             raise SoakFailure("Missing SIL output snapshots")
@@ -253,6 +319,8 @@ def run(seconds: float, *, seed: int = DEFAULT_SEED, executable: Path | None = N
                 send(thrusters(target) + coils(1))
                 for _ in range(30):
                     read()  # The monitor enforces neutral outputs and a persistent latch.
+            if not monitor.counts["power_ready"] or not monitor.counts["power_stopped"]:
+                raise SoakFailure("Missing Node 3 load evidence before or after the simulated stop")
             if not server.is_running:
                 raise SoakFailure("Simulator exited before the final output checks completed")
     except (OSError, RuntimeError, ValueError) as exc:

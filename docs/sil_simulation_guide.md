@@ -183,6 +183,17 @@ heartbeat loss, short and oversized commands, recovery and reconnection. It ends
 by challenging the emergency latch after another reconnect. It reports
 missing ticks, stalled telemetry and invalid outputs as failures.
 
+The endurance check uses the private simulator's sensor model. It compares
+each navigation timestamp with the preceding output tick, allows the first
+depth conversion to finish and checks IMU and enclosure health. It matches
+the logic readings on Nodes 1 and 3, checks the converter startup order and
+compares reported tether current with the modeled loads. After the stop it
+requires a new Node 3 report with the fault bit set and zero current on all
+four simulated 12 V channels. The JSON counters `power_ready` and
+`power_stopped` count reports with all four converters drawing current
+and reports with the latch and zero loads, respectively. This evidence
+cannot establish the power-up state of the physical outputs.
+
 The bridge can queue snapshots while the client waits. The test sends a
 one-microsecond change on a settled simulated channel immediately after a
 conflicting valve command. It requires all coils to be off on the first
