@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.sil_companion_bridge import workspace_paths
-from tools.rov_cli import cli, sil_tests
+from tools.rov_cli import cli, python_tests, sil_tests
 
 
 class TestCompanionWorkspace(unittest.TestCase):
@@ -91,6 +91,27 @@ class TestDashboardDiscovery(unittest.TestCase):
 
 
 class TestToolSelection(unittest.TestCase):
+    def test_verbose_runner_only_shows_application_output_for_failed_cases(self):
+        for group in ("tools", "protocol"):
+            for fail in (False, True):
+                def simulated_action():
+                    print("mock upload complete")
+                    print("mock bus connected", file=sys.stderr)
+                    if fail:
+                        raise AssertionError("sample failure")
+
+                suite = unittest.TestSuite([unittest.FunctionTestCase(simulated_action)])
+                with (
+                    self.subTest(group=group, fail=fail),
+                    redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as error,
+                ):
+                    passed = python_tests.run_checked(lambda _: suite, group, "", False, required=())
+                    log = output.getvalue() + error.getvalue()
+                    self.assertEqual(passed, not fail, log)
+                    self.assertIn("simulated_action", log)
+                    for message in ("mock upload complete", "mock bus connected", "sample failure"):
+                        self.assertEqual(message in log, fail, log)
+
     def test_tool_selection_does_not_configure_or_start_a_simulator(self):
         with (
             patch.object(sys, "argv", ["rov", "test", "--tools", "--compact", "-k", "test_case_filter_is_literal"]),

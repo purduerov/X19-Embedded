@@ -49,7 +49,12 @@ def run_checked(load_suite, group: str, contains: str, compact: bool, *, require
             stack.enter_context(redirect_stdout(sink))
             stack.enter_context(redirect_stderr(sink))
         suite = load_suite(loader)
-        result = unittest.TextTestRunner(verbosity=2, resultclass=ModuleResult).run(suite)
+        # Successful tests exercise fake programmers and buses. Printing their
+        # logs after OK can look like a real device operation. Keep diagnostics
+        # for failures. Compact mode already discards output without storing it.
+        result = unittest.TextTestRunner(
+            verbosity=0 if compact else 2, buffer=not compact, resultclass=ModuleResult
+        ).run(suite)
 
     ran = result.testsRun
     kind = "tooling" if group == "tools" else "python SIL"
