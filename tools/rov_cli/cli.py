@@ -210,7 +210,10 @@ Examples:
     stack_p.add_argument("--json", action="store_true", help="Report the path and analysis gaps as JSON")
 
     ctx = subparsers.add_parser("context", help="Show local changes, relevant source locations and focused checks")
-    ctx.add_argument("topic", nargs="?", default="", help="Literal symbol, filename or topic to look up offline")
+    ctx.add_argument(
+        "topic", nargs="?", default="",
+        help="Symbol, filename, topic, reviewed issue number or PR number to look up offline",
+    )
 
     args = parser.parse_args()
 

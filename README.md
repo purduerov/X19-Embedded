@@ -223,6 +223,10 @@ source and test locations, and suggests a host check. For example,
 suggests the driver suite. Use a test name for a narrower check.
 `./rov context test_burnin_drive_and_stop` suggests the Unity case.
 `./rov context test_rov_build` selects that module in the tooling suite.
+Use `./rov context 341` for the [handoff](docs/github-issue-review.md)
+and `./rov context 174` for a reviewed issue. Issue numbers and repository
+links show the archived finding and any indexed follow-up notes.
+Use GitHub to check current status.
 Lookup works offline and leaves hardware and files alone.
 Run the full host suite before handing off a firmware change.
 

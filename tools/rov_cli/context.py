@@ -242,11 +242,97 @@ def _selection(query: str, hits: list[str]) -> str:
     return ""
 
 
+def _show_handoff(lines: list[str], name: str, launcher: str, pr: str | None) -> None:
+    print(f"Local handoff for PR #{pr}" if pr else f"Local handoff in {name}")
+    # The newest verification section precedes earlier transfer notes.
+    wanted = {
+        "Where to resume", "verification", "Read before connecting hardware",
+        "Remaining design work", "Fresh PC",
+    }
+    for index, line in enumerate(lines, 1):
+        if not line.startswith(("## ", "### ")):
+            continue
+        title = line.lstrip("# ")
+        section = "verification" if title.endswith(" verification") else title.partition(",")[0]
+        if section in wanted:
+            print(f"  {name}:{index}  {title}")
+            wanted.remove(section)
+    show_checkout(REPO_ROOT)
+    print(f"{launcher} test --suite burnin --preset sil-release --compact")
+    print("Check the outstanding board readiness gaps separately.")
+    print(f"{launcher} test --target --compact")
+
+
+def _review_context(query: str, launcher: str) -> bool:
+    """Resolve PR and issue citations from the local handoff, without GitHub or a tree scan."""
+    repo = "https://github.com/purduerov/x19-embedded"
+    link = re.fullmatch(re.escape(repo) + r"/(issues|pull)/([1-9]\d*)/?", query)
+    ticket = link or re.fullmatch(r"(?:(pr|issue)\s*)?#?([1-9]\d*)", query)
+    if not ticket and query != "handoff":
+        return False
+
+    kind, number = ticket.groups() if ticket else (None, None)
+    name = "docs/github-issue-review.md"
+    try:
+        lines = (REPO_ROOT / name).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        if query.isdecimal():
+            return False
+        print(f"Cannot read the local handoff at {name}.")
+        return True
+
+    pr_pattern = re.compile(re.escape(repo) + r"/pull/(\d+)\)", re.I)
+    pr = next((m[1] for line in lines if (m := pr_pattern.search(line))), None)
+    if query == "handoff" or (number == pr and kind not in ("issue", "issues")):
+        _show_handoff(lines, name, launcher, pr)
+        return True
+
+    if kind in ("pr", "pull"):
+        print(f"No local handoff for PR #{number} in {name}.")
+        return True
+
+    # A grouped finding can mention other numbers. Only a matching label
+    # and repository URL in the first column identifies a reviewed report.
+    marker = f"[#{number}]({repo}/issues/{number})"
+    heading = "Review"
+    notes = []
+    for index, line in enumerate(lines, 1):
+        if line.startswith("##"):
+            heading = line.lstrip("# ")
+        if line.startswith("- **") and re.search(rf"[( ]#{number}\b", line[4:].partition("**")[0]):
+            notes.append((index, line[2:].replace("**", "")))
+        if not line.startswith("|"):
+            continue
+        cells = [part.strip() for part in line.strip("|").split("|")]
+        if len(cells) < 2 or marker not in cells[0].casefold():
+            continue
+        group = ", ".join(re.findall(r"\[(#\d+)\]", cells[0]))
+        result = heading
+        if len(cells) == 3:
+            state = cells[1].strip("*`")
+            result = "Open at review" if state == "Open" else f"Review commit {state}"
+        print(f"Archived report #{number} · {result} · {name}:{index}")
+        print(f"  {group}  {cells[-1]}")
+        for position, text in notes[:2]:
+            excerpt = text if len(text) <= 240 else text[:237].rsplit(" ", 1)[0] + "..."
+            print(f"  Later note {name}:{position}  {excerpt}")
+        show_checkout(REPO_ROOT)
+        print(f"{launcher} test --compact")
+        return True
+    if query.isdecimal():
+        return False
+    print(f"No archived report #{number} in {name}.")
+    return True
+
+
 def show_context(topic: str) -> None:
     _status()
     print("G474 is development-only. Treat all four 12 V outputs as potentially live at power-up.")
     print("Read docs/target-integration-blockers.md before hardware work.")
     query = topic.strip().casefold()
+    launcher = r".\rov.bat" if os.name == "nt" else "./rov"
+    if _review_context(query, launcher):
+        return
     if query in ("stm32c542", "stm32c542cct6", "stm32c5_mx2"):
         query = "c542"
     if query in ("check", "prerequisites", "prereqs", "toolchain"):
@@ -265,7 +351,6 @@ def show_context(topic: str) -> None:
         hits = []
         print("Use context <symbol or topic> for source locations. See docs/INDEX.md for guides.")
     show_checkout(REPO_ROOT)
-    launcher = r".\rov.bat" if os.name == "nt" else "./rov"
     python = "python" if os.name == "nt" else "python3"
     if query == "check_prereqs":
         print(f"{launcher} check --host-only --compact")

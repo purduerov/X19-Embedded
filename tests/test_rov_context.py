@@ -37,6 +37,75 @@ class ContextTests(unittest.TestCase):
             self.assertIn("docs/example.md:2", result)
             self.assertIn("test --suite driver --compact", result)
 
+    def test_handoff_and_pr_number_take_precedence_over_the_soak_seed(self):
+        for query in ("handoff", "341", "#341", "PR #341", "https://github.com/purduerov/X19-Embedded/pull/341"):
+            with self.subTest(query=query):
+                result = self.render(context.REPO_ROOT, query)
+                self.assertIn("PR #341", result)
+                self.assertIn("docs/github-issue-review.md:", result)
+                self.assertIn("Where to resume", result)
+                self.assertIn("Fresh PC", result)
+                self.assertIn("Read before connecting hardware", result)
+                self.assertIn("test --suite burnin", result)
+                self.assertIn("board readiness gaps", result)
+                self.assertIn("test --target --compact\n", result)
+                self.assertEqual(result.count(" verification\n"), 1)
+                self.assertNotIn("--python-sil soak", result)
+                self.assertLessEqual(len(result.splitlines()), 22)
+
+    def test_reviewed_issue_uses_the_exact_row_and_identifies_historical_status(self):
+        for query in ("174", "#174", "issue 174", "issue #174", "https://github.com/purduerov/X19-Embedded/issues/174"):
+            with self.subTest(query=query):
+                result = self.render(context.REPO_ROOT, query)
+                self.assertIn("Archived report #174", result)
+                self.assertIn("Partial work", result)
+                self.assertIn("#87", result)
+                self.assertIn("Node 3 consumes stop traffic", result)
+                self.assertNotIn("imu_attitude", result)
+                self.assertNotIn("--suite driver", result)
+                self.assertLessEqual(len(result.splitlines()), 22)
+        self.assertIn("f2a1fb4", self.render(context.REPO_ROOT, "#329"))
+        timing = self.render(context.REPO_ROOT, "#322")
+        self.assertIn("Open at review", timing)
+        self.assertIn("Later note", timing)
+        self.assertIn("can timing", timing)
+        self.assertIn("Later note", self.render(context.REPO_ROOT, "#342"))
+
+    def test_explicit_pr_and_issue_lookups_do_not_cross_indexes_or_run_a_source_scan(self):
+        with patch.object(context, "_lookup", side_effect=AssertionError("full source scan")):
+            self.assertIn("No local handoff for PR #174", self.render(context.REPO_ROOT, "PR #174"))
+            self.assertIn("No archived report #341", self.render(context.REPO_ROOT, "issue 341"))
+            with tempfile.TemporaryDirectory() as tmp:
+                self.assertIn("Cannot read the local handoff", self.render(Path(tmp), "handoff"))
+
+    def test_review_lookup_is_offline_and_does_not_match_substrings_or_unrelated_links(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            subprocess, "run", side_effect=AssertionError("external query")
+        ):
+            root = Path(tmp)
+            review = root / "docs/github-issue-review.md"
+            review.parent.mkdir()
+            review.write_text(
+                "# Handoff\n\n### Partial work\n"
+                "| [#174](https://github.com/purduerov/X19-Embedded/issues/174) | Original finding |\n"
+                "| [#17](https://github.com/another/team/issues/17) | Other project |\n"
+                "| [#17](https://github.com/purduerov/X19-Embedded/issues/18) | Label mismatch |\n"
+                "| [#20](https://github.com/purduerov/X19-Embedded/issues/20) | Mentions #17 |\n",
+                encoding="utf-8",
+            )
+            with patch.object(context, "_lookup", side_effect=AssertionError("full source scan")):
+                result = self.render(root, "#174")
+                self.assertIn("docs/github-issue-review.md:4", result)
+                self.assertIn("Original finding", result)
+                missing = self.render(root, "#17")
+                self.assertIn("No archived report", missing)
+                self.assertNotIn("Original finding", missing)
+                self.assertNotIn("Other project", missing)
+                self.assertNotIn("Label mismatch", missing)
+            # Preserve literal number searches outside the issue index.
+            (root / "docs/topic.md").write_text("parameter 98765\n", encoding="utf-8")
+            self.assertIn("docs/topic.md:1", self.render(root, "98765"))
+
     def test_status_is_local_bounded_and_includes_untracked_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
