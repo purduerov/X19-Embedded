@@ -4,7 +4,7 @@
  *
  * Handles PMBus telemetry for four 12 V converters and a separate 5.2 V monitor,
  * PCB copper thermal monitoring, LM74700 diode status, 20 Hz Power Telemetry CAN stream,
- * and 0x005 eFuse Fault Alert broadcast upon overcurrent / overtemp trip.
+ * and 0x005 eFuse Fault Alert broadcast on a protection trip.
  * Pure application logic with zero vendor ST HAL calls.
  * @organization Purdue ROV
  */
@@ -150,10 +150,13 @@ static bool node3_read_power(rov_power_telemetry_t *sample) {
         if (brick->input_voltage_v > tether_v) {
             tether_v = brick->input_voltage_v;
         }
+        /* Keep the multiply-add for the tether estimate. Check each
+         * converter separately even when the other three are idle. */
         total_w += brick->output_voltage_v * brick->output_current_a;
         sample->v12_current_ma[i] = node3_milli(brick->output_current_a, &fault);
         if (!node3_record_temperature(&peak, brick->temperature_c, ROV_BRICK_MAX_SAFE_TEMP_C) ||
-            brick->output_current_a > ROV_BRICK_MAX_CURRENT_A || brick->status_word != 0U) {
+            brick->output_current_a > ROV_BRICK_MAX_CURRENT_A ||
+            brick->output_voltage_v * brick->output_current_a > ROV_BRICK_MAX_POWER_W || brick->status_word != 0U) {
             fault = true;
         }
     }
@@ -175,7 +178,9 @@ static bool node3_read_power(rov_power_telemetry_t *sample) {
         sample->v5_voltage_mv = (uint16_t)logic_mv;
         sample->v5_current_ma = logic_ma;
         total_w += (float)logic_mv * 0.001f * logic_a;
-        if (logic_a > ROV_LOGIC_RAIL_MAX_CURRENT_A) {
+        /* Compare mV * A in mW before converting units or rounding to mA. */
+        if (logic_a > ROV_LOGIC_RAIL_MAX_CURRENT_A ||
+            (float)logic_mv * logic_a > 1000.0f * ROV_LOGIC_RAIL_MAX_POWER_W) {
             fault = true;
         }
     }

@@ -621,6 +621,39 @@ static void test_peak_temperature_and_partial_samples(void) {
     assert(power.tether_voltage_mv == 0U && power.tether_current_ma == 0U);
 }
 
+static void test_individual_power_limits(void) {
+    app_reach_stagger(0U);
+    /* Both channels are at their power limits with current to spare.
+     * These synthetic readings test the arithmetic in the application. */
+    mock_sensors_set_brick(1, 48.0f, 12.5f, 24.0f, 40.0f, 0);
+    mock_bsp_set_logic_voltage_mv(6250U);
+    mock_bsp_set_logic_current_a(8.0f);
+    rov_power_telemetry_t power = next_power_sample();
+    assert(power.status_flags == 0U);
+    assert(power.v12_current_ma[1] == 24000U && power.v5_current_ma == 8000U);
+    assert(mock_bsp_power_brick_enable_count() == 1U);
+
+    /* 306.25 W on one converter. Neither the 25 A nor the aggregate
+     * tether limit catches this overload. Never request the next enable. */
+    mock_sensors_set_brick(1, 48.0f, 12.5f, 24.5f, 40.0f, 0);
+    power = next_power_sample();
+    assert(power.v12_current_ma[1] == 24500U && power.status_flags == 1U);
+    assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 1U);
+    assert(mock_bsp_power_brick_enable_count() == 1U);
+    assert(!mock_bsp_is_power_brick_enabled(0U));
+
+    /* 50.6 W on the separate logic rail, still below 9.6 A. */
+    app_reach_stagger(0U);
+    mock_bsp_set_logic_voltage_mv(5500U);
+    mock_bsp_set_logic_current_a(9.2f);
+    power = next_power_sample();
+    assert(power.v5_voltage_mv == 5500U && power.v5_current_ma == 9200U);
+    assert(power.status_flags == 1U && power_sequence_get_state() == PWR_SEQ_FAULT);
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 1U);
+    assert(mock_bsp_power_brick_enable_count() == 0U);
+}
+
 static void test_temperature_limits(void) {
     setup();
     for (uint8_t i = 0; i < ROV_NUM_12V_BRICKS; ++i) {
@@ -672,6 +705,7 @@ int main(void) {
     test_power_fault_during_bus_off();
     test_received_stop();
     test_peak_temperature_and_partial_samples();
+    test_individual_power_limits();
     test_temperature_limits();
     test_missing_monitor_or_map();
     test_pmbus_dropped_reads();
