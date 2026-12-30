@@ -228,11 +228,20 @@ python rov.py test --python-sil bridge --compact
 
 The companion bridge consumes pending stops before joystick input. Motion
 requires a fresh `0x7FE` snapshot from this connection. Duplicate simulation
-ticks do not renew the 250 ms feedback window. A partial packet suspends
+ticks do not renew the 250 ms feedback window. After a corrupt snapshot or
+a clock rollback, the next tick must advance past the last accepted value.
+The check handles 32-bit rollover. A partial packet suspends
 commands until the bridge can identify it. A failed write retires the socket.
 An emergency request blocks motion even if the write fails. Reconnecting
 the same bridge never clears the stop. A new bridge still has to check the
 simulator's brake readback.
+
+Each step uses only the latest queued joystick position, then checks CAN
+again for pending stops. After a reconnect, a feedback gap or 64 consecutive
+messages without an empty queue, the bridge discards the backlog and waits
+for new input. This limits work per step even if the publisher floods the
+queue. The check uses local receive order and assumes no shared clock
+between machines.
 
 To exercise the real ZeroMQ publishers, subscribers and Protobuf schemas
 in a [multi-repository workspace](#76-running-the-python-sil-suites), run

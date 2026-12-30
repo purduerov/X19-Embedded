@@ -22,6 +22,7 @@ import unittest
 import importlib.util
 
 from google.protobuf import descriptor_pool
+import zmq
 
 try:
     from workspace_paths import find_x19_repo_dir
@@ -67,11 +68,43 @@ BRIDGE_DIR = os.path.dirname(__file__)
 if BRIDGE_DIR not in sys.path:
     sys.path.insert(0, BRIDGE_DIR)
 from pi_core_sil_bridge import PiCoreSilBridge
-from tools.rov_can.protocol import CAN_ID_SOLENOID_CMD, SIL_OUTPUT_STATUS_STRUCT, pack_sil_can_frame
+from tools.rov_can.protocol import (
+    CAN_ID_SIL_OUTPUT_STATUS, CAN_ID_SOLENOID_CMD, CAN_ID_THRUSTER_CMD, SIL_OUTPUT_STATUS_STRUCT, pack_sil_can_frame,
+)
 from tools.rov_can.sil import launch_server, server_executable, stop_server
 
 
 class TestCompanionWireFormat(unittest.TestCase):
+    def test_pending_neutral_supersedes_a_burst_of_surface_input(self):
+        # Use the actual Core subscriber with an in-process publisher. XPUB
+        # exposes the subscription handshake so the first command cannot race it.
+        address = "inproc://x19-pending-joystick"
+        bridge = PiCoreSilBridge(zmq_telemetry_pub_addr="inproc://x19-pending-output", zmq_joystick_sub_addr=address)
+        self.addCleanup(bridge.close)
+        publisher = zmq.Context.instance().socket(zmq.XPUB)
+        self.addCleanup(publisher.close, 0)
+        publisher.connect(address)
+        deadline = time.monotonic() + 2
+        while not publisher.poll(5, zmq.POLLIN):
+            bridge.joystick_sub.spin_once(timeout_ms=1)
+            self.assertLess(time.monotonic(), deadline, "Core did not subscribe to pilot input")
+        self.assertEqual(publisher.recv(), b"\x01joystick")
+
+        local, peer = socket.socketpair()
+        self.addCleanup(peer.close)
+        self.addCleanup(local.close)
+        local.setblocking(False)
+        bridge.sock = Mock(wraps=local)
+        for forward in (1, 1, 1, 1, 1, 0):
+            cmd = surface_telemetry_pb2.JoystickCommand(forward=forward)
+            publisher.send_multipart([b"joystick", cmd.SerializeToString()])
+        packet = SIL_OUTPUT_STATUS_STRUCT.pack(*([1500] * 8), False, 0, 4100)
+        peer.sendall(pack_sil_can_frame(CAN_ID_SIL_OUTPUT_STATUS, packet))
+        bridge.step(0)
+        self.assertEqual(bridge.joystick_count, 6)
+        bridge.step(0)
+        bridge.sock.sendall.assert_called_once_with(pack_sil_can_frame(CAN_ID_THRUSTER_CMD, bytes(16)))
+
     def test_shared_fields_cross_the_wire_in_both_directions(self):
         self.assertIsNot(core_telemetry_pb2.DESCRIPTOR.pool, surface_telemetry_pb2.DESCRIPTOR.pool)
         command = surface_telemetry_pb2.JoystickCommand(

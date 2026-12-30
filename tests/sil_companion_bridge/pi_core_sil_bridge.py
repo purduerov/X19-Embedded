@@ -59,6 +59,9 @@ def _load_core():
     return Publisher, Subscriber, telemetry_pb2
 
 
+PILOT_DRAIN_BUDGET = 64
+
+
 class PiCoreSilBridge:
     def __init__(
         self,
@@ -98,7 +101,7 @@ class PiCoreSilBridge:
                 address=zmq_joystick_sub_addr,
                 topic="joystick",
                 message_type=self._messages.JoystickCommand,
-                callback=self._on_joystick_received,
+                callback=self._queue_joystick,
                 bind=True,
             )
         except Exception:
@@ -109,6 +112,9 @@ class PiCoreSilBridge:
 
         self._stop_latched = False
         self._status_time: Optional[float] = None
+        self._status_tick: Optional[int] = None
+        self._pending_pilot: Optional[telemetry_pb2.JoystickCommand] = None
+        self._discard_pilot_backlog = False
         self._reset_commands()
         self.latest_node_pwms = [ROV_PWM_STOP_US] * ROV_NUM_THRUSTERS
         self.latest_node_solenoid_mask = 0
@@ -116,7 +122,6 @@ class PiCoreSilBridge:
         self.emergency_break_received = False
         self.emergency_break_sent = False
         self.node_emergency_brake_active = False
-        self.sim_time_ms = 0
         self.node_status_count = 0
         self.nav_count = 0
         self.env_count = 0
@@ -141,6 +146,9 @@ class PiCoreSilBridge:
     def _disconnect(self):
         previous, self.sock = self.sock, None
         self._status_time = None
+        self._status_tick = None
+        self._pending_pilot = None
+        self._discard_pilot_backlog = True
         self._rx_buf.clear()
         self._reset_commands()
         if previous is not None:
@@ -216,6 +224,11 @@ class PiCoreSilBridge:
         return [max(1000, min(2000, 1500 + int(value * 400))) for value in normalized]
 
     @property
+    def sim_time_ms(self) -> int:
+        """Last accepted simulator tick on this connection, or zero before the first snapshot."""
+        return self._status_tick or 0
+
+    @property
     def output_status_fresh(self) -> bool:
         return (self.sock is not None and self._status_time is not None
                 and time.monotonic() - self._status_time <= HEARTBEAT_TIMEOUT_S)
@@ -224,8 +237,11 @@ class PiCoreSilBridge:
         # An incomplete packet can be the start of a stop or fault alert.
         return self._stop_latched or bool(self._rx_buf) or not self.output_status_fresh
 
-    def _on_joystick_received(self, cmd: telemetry_pb2.JoystickCommand):
+    def _queue_joystick(self, cmd: telemetry_pb2.JoystickCommand):
         self.joystick_count += 1
+        self._pending_pilot = cmd
+
+    def _on_joystick_received(self, cmd: telemetry_pb2.JoystickCommand):
         if self._motion_inhibited():
             return
         self.send_thruster_cmd(self._mix_joystick_to_pwms(cmd))
@@ -276,17 +292,21 @@ class PiCoreSilBridge:
         if can_id == CAN_ID_SIL_OUTPUT_STATUS:
             try:
                 pwms, brake_active, solenoids, sim_time_ms = unpack_sil_output_status(payload, validate=True)
-                if self._status_time is None or sil_tick_advanced(self.sim_time_ms, sim_time_ms):
+                # A brake still inhibits motion if the timestamp is out of order.
+                if brake_active:
+                    self._latch_stop()
+                if self._status_tick is None or sil_tick_advanced(self._status_tick, sim_time_ms):
+                    self._status_tick = sim_time_ms
                     self._status_time = time.monotonic()
             except ValueError:
+                # Withhold permission but keep the last good tick. A duplicate
+                # cannot make a malformed or out-of-order stream current again.
                 self._status_time = None
+                self._discard_pilot_backlog = True
                 return
             self.latest_node_pwms = pwms
             self.node_emergency_brake_active = brake_active
-            if brake_active:
-                self._latch_stop()
             self.latest_node_solenoid_mask = solenoids
-            self.sim_time_ms = sim_time_ms
             self.node_status_count += 1
 
         elif can_id == CAN_ID_NAV_TELEMETRY:
@@ -367,15 +387,36 @@ class PiCoreSilBridge:
                     self._process_can_frame(can_id, payload)
             # A stop could still be queued. Await a new snapshot after draining.
             self._status_time = None
+            self._discard_pilot_backlog = True
         except BlockingIOError:
             pass
         except OSError:
             self._disconnect()
 
     def step(self, timeout_sec: float = 0.005):
-        """Read pending stops before the pilot callback can submit a command."""
+        """Apply only the latest input from a bounded queue, after checking for stops."""
+        if self._status_tick is not None and not self.output_status_fresh:
+            self._discard_pilot_backlog = True
         self._receive_bus(timeout_sec)
-        self.joystick_sub.spin_once(timeout_ms=1)
+        self._pending_pilot = None
+        for i in range(PILOT_DRAIN_BUDGET):
+            if not self.joystick_sub.spin_once(timeout_ms=1 if i == 0 else 0):
+                break
+        else:
+            # A flood must not keep the bridge away from CAN alerts. Drop its
+            # tail as well, until we observe an empty queue and a new sample.
+            self._discard_pilot_backlog = True
+            self._pending_pilot = None
+            return
+
+        latest, self._pending_pilot = self._pending_pilot, None
+        if self._discard_pilot_backlog:
+            self._discard_pilot_backlog = False
+            return
+        if latest is not None and not self._motion_inhibited():
+            self._receive_bus(0)  # A stop may have arrived during the ZMQ poll.
+            if not self._discard_pilot_backlog:
+                self._on_joystick_received(latest)
 
     def close(self):
         self._disconnect()

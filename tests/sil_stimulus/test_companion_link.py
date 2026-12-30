@@ -28,6 +28,20 @@ class TestCompanionLink(unittest.TestCase):
             self.link = companion.PiCoreSilBridge()
         self.addCleanup(self.link.close)
         self.link.sock = Mock()
+        self.pilot_callback = adapters[1].call_args.kwargs["callback"]
+        self.link.joystick_sub.spin_once.return_value = False
+
+    def queue_pilots(self, *commands):
+        pending = iter(commands)
+
+        def spin_once(timeout_ms):
+            cmd = next(pending, None)
+            if cmd is None:
+                return False
+            self.pilot_callback(cmd)
+            return True
+
+        self.link.joystick_sub.spin_once.side_effect = spin_once
 
     def feedback(self, tick=4100, brake=False):
         self.link._process_can_frame(can.CAN_ID_SIL_OUTPUT_STATUS, status(tick, brake))
@@ -55,7 +69,7 @@ class TestCompanionLink(unittest.TestCase):
     def test_pending_stop_is_processed_before_joystick(self):
         peer = self.pair()
         self.feedback()
-        self.link.joystick_sub.spin_once.side_effect = lambda **_: self.link._on_joystick_received(pilot())
+        self.queue_pilots(pilot())
         peer.sendall(can.pack_sil_can_frame(can.CAN_ID_EMERGENCY_BREAK, can.EMERGENCY_FRAME))
         self.link.step(0)
         self.assertEqual(self.link.joystick_count, 1)
@@ -67,16 +81,91 @@ class TestCompanionLink(unittest.TestCase):
     def test_fragmented_stop_precedes_a_pilot_sample(self):
         peer = self.pair()
         self.feedback()
-        self.link.joystick_sub.spin_once.side_effect = lambda **_: self.link._on_joystick_received(pilot())
+        self.queue_pilots(pilot())
         frame = can.pack_sil_can_frame(can.CAN_ID_EFUSE_FAULT_ALERT, can.EFUSE_SIGNATURE)
         peer.sendall(frame[:11])
         self.link.step(0)
         self.assertFalse(self.link.emergency_break_received)
         peer.sendall(frame[11:])
+        self.queue_pilots(pilot())
         self.link.step(0)
         self.assertTrue(self.link.emergency_break_received)
         with self.assertRaises(BlockingIOError):
             peer.recv(1)
+
+    def test_queued_pilot_commands_collapse_to_latest_sample(self):
+        peer = self.pair()
+        self.feedback()
+        self.queue_pilots(pilot(), pilot(0.5), pilot(0))
+        self.link.step(0)
+        self.assertEqual(self.link.joystick_count, 3)
+        self.assertEqual(peer.recv(4096), can.pack_sil_can_frame(can.CAN_ID_THRUSTER_CMD, bytes(16)))
+        self.link.step(0)
+        with self.assertRaises(BlockingIOError):
+            peer.recv(1)
+
+    def test_stop_arriving_while_polling_the_joystick_has_priority(self):
+        peer = self.pair()
+        self.feedback()
+
+        def spin_once(timeout_ms):
+            if self.link.joystick_count:
+                return False
+            peer.sendall(can.pack_sil_can_frame(can.CAN_ID_EMERGENCY_BREAK, can.EMERGENCY_FRAME))
+            self.pilot_callback(pilot())
+            return True
+
+        self.link.joystick_sub.spin_once.side_effect = spin_once
+        self.link.step(0)
+        self.assertTrue(self.link.emergency_break_received)
+        with self.assertRaises(BlockingIOError):
+            peer.recv(1)
+
+    def test_oversized_pilot_backlog_cannot_starve_bus_or_replay_its_tail(self):
+        peer = self.pair()
+        self.feedback()
+        backlog = 2 * companion.PILOT_DRAIN_BUDGET + 5
+        self.queue_pilots(*[pilot() for _ in range(backlog)])
+        self.link.step(0)
+        self.assertGreater(self.link.joystick_count, 0)
+        self.assertLess(self.link.joystick_count, backlog)
+        self.link.step(0)
+        self.link.step(0)
+        self.assertEqual(self.link.joystick_count, backlog)
+        with self.assertRaises(BlockingIOError):
+            peer.recv(1)
+        self.queue_pilots(pilot(-0.5))
+        self.link.step(0)
+        _, payload = can.unpack_sil_can_frame(peer.recv(4096))
+        self.assertEqual(can.ThrusterCommand.unpack(payload).throttle[0], -400)
+
+    def test_reconnect_drops_pilot_messages_from_before_the_new_session(self):
+        self.feedback()
+        self.queue_pilots(pilot())
+        self.link._disconnect()
+        peer = self.pair()
+        self.feedback(0)
+        self.link.step(0)
+        with self.assertRaises(BlockingIOError):
+            peer.recv(1)
+        self.queue_pilots(pilot(0))
+        self.link.step(0)
+        self.assertEqual(peer.recv(4096), can.pack_sil_can_frame(can.CAN_ID_THRUSTER_CMD, bytes(16)))
+
+    def test_recovery_does_not_forward_input_waiting_during_a_feedback_gap(self):
+        peer = self.pair()
+        with patch.object(companion.time, "monotonic", return_value=1.0) as clock:
+            self.feedback()
+            clock.return_value += HEARTBEAT_TIMEOUT_S + 0.1
+            self.queue_pilots(pilot())
+            peer.sendall(can.pack_sil_can_frame(can.CAN_ID_SIL_OUTPUT_STATUS, status(4110)))
+            self.link.step(0)
+            self.assertTrue(self.link.output_status_fresh)
+            with self.assertRaises(BlockingIOError):
+                peer.recv(1)
+            self.queue_pilots(pilot(0))
+            self.link.step(0)
+            self.assertEqual(peer.recv(4096), can.pack_sil_can_frame(can.CAN_ID_THRUSTER_CMD, bytes(16)))
 
     def test_idle_pilot_stream_allows_real_firmware_to_clear_solenoids(self):
         with SilServerProcess(require_server_executable()) as server:
@@ -142,8 +231,55 @@ class TestCompanionLink(unittest.TestCase):
     def test_truncated_status_invalidates_the_previous_sample(self):
         self.feedback()
         self.link._process_can_frame(can.CAN_ID_SIL_OUTPUT_STATUS, status(4110)[:-1])
+        self.assertFalse(self.link.output_status_fresh)
+        self.feedback()  # Replaying the previous good packet cannot revive it.
         self.link._on_joystick_received(pilot())
         self.link.sock.sendall.assert_not_called()
+        self.feedback(4110)
+        self.assertTrue(self.link.send_solenoid_cmd(1))
+
+    def test_clock_rollback_waits_for_progress_past_last_accepted_tick(self):
+        self.feedback()
+        for tick in (4080, 4090, 4100):
+            self.feedback(tick)
+            self.assertFalse(self.link.output_status_fresh)
+            self.assertEqual(self.link.sim_time_ms, 4100)
+            self.link._on_joystick_received(pilot())
+            self.assertFalse(self.link.send_solenoid_cmd(1))
+        self.link.sock.sendall.assert_not_called()
+        self.feedback(4110)
+        self.assertTrue(self.link.send_solenoid_cmd(1))
+
+    def test_brake_takes_priority_even_on_a_backward_tick(self):
+        self.feedback()
+        self.feedback(4090, brake=True)
+        self.assertFalse(self.link.output_status_fresh)
+        self.feedback(4110)
+        self.assertTrue(self.link.output_status_fresh)
+        self.link._on_joystick_received(pilot())
+        self.assertFalse(self.link.send_solenoid_cmd(1))
+        self.link.sock.sendall.assert_not_called()
+
+    def test_clock_wrap_and_new_sessions_accept_low_ticks(self):
+        self.feedback(0xFFFFFFFA)
+        self.feedback(4)
+        self.assertTrue(self.link.output_status_fresh)
+        self.link._disconnect()
+        self.link.sock = Mock()
+        self.assertFalse(self.link.output_status_fresh)
+        self.feedback(0)
+        self.assertTrue(self.link.send_solenoid_cmd(1))
+
+    def test_drain_limit_cannot_be_cleared_by_repeating_the_last_tick(self):
+        packet = can.pack_sil_can_frame(can.CAN_ID_SIL_OUTPUT_STATUS, status())
+        self.link.sock.recv.return_value = packet
+        with patch.object(companion.select, "select", return_value=([self.link.sock], [], [])):
+            self.link._receive_bus(0)
+        self.assertFalse(self.link.output_status_fresh)
+        self.feedback()
+        self.assertFalse(self.link.send_solenoid_cmd(1))
+        self.feedback(4110)
+        self.assertTrue(self.link.send_solenoid_cmd(1))
 
     def test_continuous_neutral_samples_release_once_per_held_command(self):
         self.feedback()
