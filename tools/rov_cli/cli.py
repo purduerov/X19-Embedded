@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -123,6 +124,9 @@ Examples:
     test_p.add_argument("-k", "--filter", help="Literal substring of a Unity case name or Python SIL test ID")
     test_p.add_argument("--python-sil", choices=sil_tests.PATTERNS, nargs="?", const="all",
                         help="Build the local simulator and run Python checks. Any skipped test fails the run.")
+    test_p.add_argument("--soak", type=float, metavar="SECONDS",
+                        help="Run timed watchdog cycles on a private SIL server and emit JSON")
+    test_p.add_argument("--seed", type=int, help="Choose the command sequence for --soak")
     test_p.add_argument("--target", action="store_true",
                         help="Run the target_* readiness contracts instead of the host SIL suite")
     test_p.add_argument("--preset", default=None, help="Host test preset such as sil-debug, sil-release or sil-sanitize")
@@ -295,6 +299,14 @@ Examples:
 
     elif args.command == "test":
         ctest_filter = args.target or any(item is not None for item in (args.regex, args.node, args.suite))
+        timed = args.soak is not None
+        if timed:
+            if not math.isfinite(args.soak) or args.soak <= 0:
+                test_p.error("--soak needs a positive, finite number of seconds.")
+            if ctest_filter or args.python_sil or args.filter is not None:
+                test_p.error("--soak cannot be combined with test selections or filters.")
+        elif args.seed is not None:
+            test_p.error("--seed requires --soak.")
         if args.python_sil and ctest_filter:
             test_p.error("--python-sil cannot be combined with --target, --node, --suite or -R. Use -k to filter.")
         if args.filter is None:
@@ -312,7 +324,7 @@ Examples:
                 configure += ["-G", "Ninja"]
             build_cmds = [configure, ["cmake", "--build", build_dir]]
 
-        if args.python_sil:
+        if args.python_sil or timed:
             build_cmds[-1] += ["--target", "sil_bridge_server"]
             if args.python_sil in ("all", "gateway"):
                 build_cmds[-1].append("pi_gateway")
@@ -320,7 +332,18 @@ Examples:
             if args.dry_run:
                 print(" ".join(command))
             else:
-                run_cmd(command, cwd=REPO_ROOT, compact=compact)
+                run_cmd(command, cwd=REPO_ROOT, compact=compact or timed)
+
+        if timed:
+            from tests.sil_stimulus import soak
+            seed = soak.DEFAULT_SEED if args.seed is None else args.seed
+            if args.dry_run:
+                print(f"Private SIL soak in {build_dir} for {args.soak:g} seconds with seed {seed}")
+            else:
+                engine = sil_tests.selected_server(REPO_ROOT, build_dir)
+                if engine is None or soak.print_report(args.soak, seed, executable=engine):
+                    sys.exit(1)
+            return
 
         if args.python_sil:
             if args.dry_run:

@@ -1,6 +1,9 @@
 """Regression coverage for the native, loopback-only endurance check."""
 
+import hashlib
 from io import BytesIO
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -27,6 +30,19 @@ class TestSoak(unittest.TestCase):
                        snapshot(10, brake=True, coils=1), snapshot(10)[:-1]):
             with self.subTest(packet=packet), self.assertRaises(soak.SoakFailure):
                 soak.Monitor().read(BytesIO(packet))
+
+    def test_binary_swapped_during_startup_cannot_get_a_passing_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(soak, "SilServerProcess") as factory:
+            executable = Path(tmp) / "server"
+            executable.write_bytes(b"first build")
+            server = factory.return_value
+            server.port = 8765
+            server.server_output.return_value = soak.listener_banner(server.port)
+            server.__enter__.side_effect = lambda: executable.write_bytes(b"newer build")
+            with self.assertRaisesRegex(soak.SoakFailure, "changed during startup"):
+                soak.run(1, executable=executable)
+            server.connect_socket.assert_not_called()
+            server.__exit__.assert_called_once()
 
     def test_missing_or_duplicate_tick_is_an_error_and_wrap_is_valid(self):
         for tick in (10, 30):
@@ -73,8 +89,14 @@ class TestSoak(unittest.TestCase):
             soak.wait_for_marker(lambda: soak.Snapshot([1500] * 8, False, 0, 4410), [1580] * 8, 0)
 
     def test_one_complete_cycle_against_native_firmware(self):
-        require_server_executable()
+        executable = require_server_executable()
         report = soak.run(0.001, seed=341)
+        self.assertEqual(report["seed"], 341)
+        self.assertEqual(report["requested_seconds"], 0.001)
+        self.assertGreaterEqual(report["drive_seconds"], report["requested_seconds"])
+        self.assertGreater(report["elapsed_seconds"], report["drive_seconds"])
+        self.assertEqual(report["server_sha256"], hashlib.sha256(executable.read_bytes()).hexdigest())
+        self.assertEqual(Path(report["server"]).name, executable.name)
         self.assertGreaterEqual(report["watchdog_stops"], 1)
         self.assertGreaterEqual(report["reconnections"], 1)
         self.assertTrue(report["brake_latched"])

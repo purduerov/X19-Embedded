@@ -1,6 +1,7 @@
 """The Python SIL launcher must count real results and run only the selected host checks."""
 
 import io
+import json
 import os
 import subprocess
 import sys
@@ -88,6 +89,41 @@ class TestDashboardDiscovery(unittest.TestCase):
 
 
 class TestSilSelection(unittest.TestCase):
+    def test_soak_dry_run_selects_one_server_without_running_it(self):
+        with (
+            patch.object(sys, "argv", ["rov", "test", "--preset", "sil-sanitize", "--soak", "60",
+                                       "--seed", "0", "--dry-run"]),
+            patch.object(cli, "run_cmd") as command,
+            patch("tests.sil_stimulus.soak.run") as drive,
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            cli.main()
+        command.assert_not_called()
+        drive.assert_not_called()
+        text = output.getvalue()
+        self.assertIn("--target sil_bridge_server", text)
+        self.assertIn("build/sil-sanitize", text)
+        self.assertIn("60", text)
+        self.assertIn("seed 0", text)
+        self.assertNotIn("pi_gateway", text)
+        self.assertNotIn("ctest", text)
+
+    def test_invalid_soak_or_mixed_selection_fails_before_configure(self):
+        invalid = [["--soak", v] for v in ("-1", "0", "nan", "inf")]
+        invalid += [["--soak", "30", *extra] for extra in (
+            ["--target"], ["--node", "all"], ["-R", "foo"], ["--suite", "app"],
+            ["--python-sil", "soak"], ["-k", "throttle"],
+        )]
+        for options in [*invalid, ["--seed", "341"]]:
+            with (
+                self.subTest(options=options), patch.object(sys, "argv", ["rov", "test", *options]),
+                patch.object(cli, "run_cmd") as command, redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as caught,
+            ):
+                cli.main()
+            self.assertEqual(caught.exception.code, 2)
+            command.assert_not_called()
+
     def test_full_and_gateway_groups_build_the_matching_gateway(self):
         for group in ("gateway", "all", "protocol"):
             out = io.StringIO()
@@ -180,6 +216,38 @@ class TestSilResult(unittest.TestCase):
         self.assertFalse(success)
         self.assertIn("sil_bridge_server", text)
         discover.assert_not_called()
+
+    def test_timed_run_uses_the_requested_binary_and_outputs_one_json_object(self):
+        build = self.root / "build-native"
+        self.binary.parent.parent.rename(build)
+        engine = build / "tests" / self.binary.name
+        with (
+            patch.object(cli, "REPO_ROOT", self.root),
+            patch.object(sys, "argv", ["rov", "test", "--soak", "1.5", "--seed", "4"]),
+            patch.dict(os.environ, X19_SIL_SERVER="stale", ROV_TEST_FILTER="old"),
+            patch.object(cli, "run_cmd") as command,
+            patch("tests.sil_stimulus.soak.run", return_value={"snapshots": 713}) as drive,
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            cli.main()
+        self.assertEqual(json.loads(out.getvalue()), {"snapshots": 713})
+        drive.assert_called_once_with(1.5, seed=4, executable=engine)
+        self.assertEqual(command.call_args.args[0], ["cmake", "--build", "build-native", "--target", "sil_bridge_server"])
+        self.assertTrue(all(item.kwargs["compact"] for item in command.call_args_list))
+
+    def test_timed_run_refuses_a_missing_engine_even_with_an_override(self):
+        with (
+            patch.object(cli, "REPO_ROOT", self.root),
+            patch.object(sys, "argv", ["rov", "test", "--soak", "60"]),
+            patch.dict(os.environ, X19_SIL_SERVER=str(self.binary)),
+            patch.object(cli, "run_cmd"),
+            patch("tests.sil_stimulus.soak.run") as drive,
+            redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as caught,
+        ):
+            cli.main()
+        self.assertEqual(caught.exception.code, 1)
+        self.assertIn("build-native", err.getvalue())
+        drive.assert_not_called()
 
     def test_sibling_integration_is_explicit_and_separate_from_the_single_repo_suite(self):
         for group, folder, pattern in (

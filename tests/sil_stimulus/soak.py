@@ -6,8 +6,11 @@ root. No CAN backend, attach mode or external destination is available.
 
 import argparse
 from contextlib import contextmanager
+from datetime import datetime, timezone
+import hashlib
 import json
 import math
+from pathlib import Path
 import random
 import sys
 import time
@@ -23,6 +26,7 @@ from tools.rov_params import (
     ROV_THRUSTER_SLEW_UNITS_PER_SEC,
 )
 
+DEFAULT_SEED = 341
 TICK_MS = 10
 ARMING_MS = 3000
 COMMAND_WAIT_TICKS = 1000 // TICK_MS
@@ -183,18 +187,31 @@ def watchdog_cycle(send, read, target, channel):
             raise SoakFailure(f"Watchdog mismatch after {step * TICK_MS} ms: {state}")
 
 
-def run(seconds: float, *, seed: int = 341) -> dict:
+def _server_digest(executable: Path) -> str:
+    digest = hashlib.sha256()
+    with executable.open("rb") as binary:
+        for chunk in iter(lambda: binary.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def run(seconds: float, *, seed: int = DEFAULT_SEED, executable: Path | None = None) -> dict:
     if not math.isfinite(seconds) or seconds <= 0:
         raise ValueError("seconds must be positive and finite")
     rng = random.Random(seed)
     monitor = Monitor()
-    server = SilServerProcess(require_server_executable(), quiet=True)
+    selected = (require_server_executable() if executable is None else executable).resolve()
+    digest = _server_digest(selected)
+    server = SilServerProcess(selected, quiet=True)
+    started_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
     start = time.monotonic()
     report_at = start + 300
     try:
         with server:
             if listener_banner(server.port) not in server.server_output():
                 raise SoakFailure("Cannot confirm ownership of the loopback listener")
+            if _server_digest(selected) != digest:
+                raise SoakFailure("Simulator binary changed during startup")
             with connection(server, monitor) as (send, read):
                 if monitor.last.tick >= ARMING_MS:
                     raise SoakFailure("First snapshot arrived after the arming window")
@@ -203,7 +220,8 @@ def run(seconds: float, *, seed: int = 341) -> dict:
                         raise SoakFailure(f"Unexpected output during arming: {monitor.last}")
                     read()
 
-            until = time.monotonic() + seconds
+            drive_start = time.monotonic()
+            until = drive_start + seconds
             while True:
                 with connection(server, monitor) as (send, read):
                     monitor.counts["reconnections"] += 1
@@ -221,6 +239,7 @@ def run(seconds: float, *, seed: int = 341) -> dict:
                         if now >= until:
                             break
                     if now >= until:
+                        drive_seconds = now - drive_start
                         drive(send, read, target, 1)
                         send(can.pack_sil_can_frame(can.CAN_ID_EMERGENCY_BREAK, can.EMERGENCY_FRAME))
                         if not any(read().brake for _ in range(10)):
@@ -231,24 +250,34 @@ def run(seconds: float, *, seed: int = 341) -> dict:
                 send(thrusters(target) + coils(1))
                 for _ in range(30):
                     read()  # The monitor enforces neutral outputs and a persistent latch.
+            if not server.is_running:
+                raise SoakFailure("Simulator exited before the final output checks completed")
     except (OSError, RuntimeError, ValueError) as exc:
-        raise SoakFailure(f"{exc}\nseed={seed} counts={monitor.counts}\n{server.server_output()[-1200:]}") from exc
-    return dict(monitor.counts, seed=seed, simulated_ms=monitor.elapsed_ms,
+        raise SoakFailure(f"{exc}\nserver={selected} sha256={digest}\nseed={seed} counts={monitor.counts}\n"
+                          f"{server.server_output()[-1200:]}") from exc
+    return dict(monitor.counts, seed=seed, server=str(selected), server_sha256=digest,
+                started_utc=started_utc, requested_seconds=seconds, drive_seconds=round(drive_seconds, 6),
+                simulated_ms=monitor.elapsed_ms,
                 elapsed_seconds=round(time.monotonic() - start, 3), brake_latched=monitor.last.brake)
+
+
+def print_report(seconds: float, seed: int, *, executable: Path | None = None) -> int:
+    """Reserve stdout for the completed JSON result, including the exact server build."""
+    try:
+        result = run(seconds, seed=seed, executable=executable)
+    except (OSError, SoakFailure, ValueError, unittest.SkipTest) as exc:
+        print(f"Simulation failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=float, default=30, help="Minimum drive time, excluding arming and final stop")
-    parser.add_argument("--seed", type=int, default=341)
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     args = parser.parse_args()
-    try:
-        result = run(args.seconds, seed=args.seed)
-    except (SoakFailure, ValueError, unittest.SkipTest) as exc:
-        print(f"Simulation failed: {exc}", file=sys.stderr)
-        return 1
-    print(json.dumps(result, sort_keys=True))
-    return 0
+    return print_report(args.seconds, args.seed)
 
 
 if __name__ == "__main__":

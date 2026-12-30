@@ -147,13 +147,12 @@ sanitizer runtimes. CI runs the host tests and Python SIL suite against this
 build. To select the same engine locally on Linux or macOS, run
 
 ```sh
-python rov.py test --preset sil-sanitize --compact
-X19_SIL_SERVER="$PWD/build/sil-sanitize/tests/sil_bridge_server" \
-  python -m tests.sil_stimulus.soak --seconds 600 --seed 341
+python rov.py test --soak 600 --seed 341 --preset sil-sanitize
 ```
 
-For an ordinary host build, run `python rov.py test --compact`, then
-`python -m tests.sil_stimulus.soak --seconds 600`. The endurance check starts
+For an ordinary host build, run `python rov.py test --soak 600`. This
+command builds only the simulator and its dependencies. It ignores any
+previous `X19_SIL_SERVER` override. The endurance check starts
 a new local process, connects only to its loopback listener and checks every
 10 ms snapshot. It exercises all eight simulated thrusters, valve interlocks,
 heartbeat loss, a short invalid command, recovery and reconnection. It ends
@@ -169,9 +168,12 @@ heartbeat. The test checks the outputs at each 10 ms tick through the
 
 The duration is the minimum exercise time after arming. The final cycle and
 stop check add a few seconds. The seed reproduces the sequence of commands.
-Progress goes to stderr every five minutes. A successful run writes a JSON
-summary to stdout. The bridge's `--quiet` flag suppresses routine command and
-tick logs for these runs. The results describe the software model only.
+Progress goes to stderr every five minutes. A successful run writes one JSON
+object to stdout. It includes the absolute server path, SHA-256 digest
+at startup, UTC start time, seed, requested and actual drive durations,
+total elapsed time, simulated time, stream counts and final brake state.
+If you rebuild during a long check, use the digest to identify the tested
+binary. The results describe the software model only.
 
 To repeat the Linux CI checks after installing the [Python dependencies](#76-running-the-python-sil-suites), run
 

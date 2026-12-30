@@ -24,13 +24,21 @@ PATTERNS = {
 MIN_FULL_SUITE = 250
 
 
+def selected_server(root: Path, build_dir: str) -> Path | None:
+    """Do not fall back to another preset or an old environment override."""
+    executable = root / build_dir / "tests" / ("sil_bridge_server.exe" if os.name == "nt" else "sil_bridge_server")
+    if not executable.is_file() or not os.access(executable, os.X_OK):
+        print(f"Missing or non-executable SIL server at {executable}", file=sys.stderr)
+        return None
+    return executable
+
+
 def run(root: Path, build_dir: str, group: str, contains: str, compact: bool) -> bool:
     import unittest
     from unittest.mock import patch
 
-    executable = root / build_dir / "tests" / ("sil_bridge_server.exe" if os.name == "nt" else "sil_bridge_server")
-    if not executable.is_file() or not os.access(executable, os.X_OK):
-        print(f"Missing or non-executable SIL server at {executable}", file=sys.stderr)
+    executable = selected_server(root, build_dir)
+    if executable is None:
         return False
 
     loader = unittest.TestLoader()

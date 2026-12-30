@@ -261,6 +261,9 @@ python rov.py test --suite safety
 # Check the native suites for memory errors and undefined arithmetic with Clang.
 python rov.py test --preset sil-sanitize --compact
 
+# Exercise watchdog expiry and reconnects for ten minutes on a private simulator.
+python rov.py test --soak 600 --seed 341 --preset sil-sanitize
+
 # Filter by Unity test case name substring:
 python rov.py test -k "test_heartbeat"
 
