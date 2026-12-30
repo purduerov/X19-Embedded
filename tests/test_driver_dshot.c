@@ -12,10 +12,13 @@
 static const uint8_t k_gcr_encode[16] = {0x19, 0x1B, 0x12, 0x13, 0x1D, 0x15, 0x16, 0x17,
                                          0x1A, 0x09, 0x0A, 0x0B, 0x1E, 0x0D, 0x0E, 0x0F};
 
-/* Build a 16-bit telemetry word with a valid (uninverted) checksum. */
-static uint16_t make_telemetry_word(uint16_t data12) {
-    uint16_t csum = (uint16_t)((data12 ^ (data12 >> 4) ^ (data12 >> 8)) & 0x0FU);
-    return (uint16_t)((data12 << 4) | csum);
+/* Build the uninverted word. Bidirectional frames invert the low nibble. */
+static uint16_t make_telemetry_word(uint32_t data12) {
+    uint32_t csum = 0;
+    for (uint32_t digits = data12; digits > 0U; digits /= 16U) {
+        csum ^= digits % 16U;
+    }
+    return (uint16_t)(data12 * 16U + csum);
 }
 
 /* Encode a 16-bit telemetry word into the 21-bit differential GCR stream an ESC sends. */
@@ -74,6 +77,34 @@ static void test_decode_telemetry_frame(void) {
     assert(!dshot_decode_telemetry_frame(encode_telemetry_stream(inv_word), NULL));
 
     printf("[PASS] test_decode_telemetry_frame\n");
+}
+
+static void test_all_wire_encodings(void) {
+    for (uint32_t value = 0; value <= UINT16_MAX; ++value) {
+        for (unsigned request = 0; request < 2U; ++request) {
+            uint16_t payload = (uint16_t)(2U * (value % 2048U) + request);
+            uint16_t word = make_telemetry_word(payload);
+            assert(dshot_prepare_packet((uint16_t)value, request != 0U, false) == word);
+            assert(dshot_prepare_packet((uint16_t)value, request != 0U, true) == (word ^ 0x0FU));
+        }
+    }
+
+    /* A differential stream and its complement encode the same four GCR
+     * symbols. Exactly two streams per 12-bit payload must pass validation. */
+    const uint32_t mask = 0x1FFFFFU;
+    uint32_t accepted = 0U;
+    for (uint32_t raw = 0; raw <= mask; ++raw) {
+        uint16_t word = 0xAAAAU;
+        if (dshot_decode_telemetry_frame(raw, &word)) {
+            uint32_t encoded = encode_telemetry_stream(word);
+            assert(raw == encoded || raw == (encoded ^ mask));
+            assert(word == (make_telemetry_word(word / 16U) ^ 0x0FU));
+            ++accepted;
+        } else {
+            assert(word == 0xAAAAU);
+        }
+    }
+    assert(accepted == 2U * 4096U);
 }
 
 static void test_parse_erpm(void) {
@@ -184,6 +215,7 @@ int main(void) {
     printf("Running DShot Driver Unit Tests...\n");
     test_prepare_packet();
     test_decode_telemetry_frame();
+    test_all_wire_encodings();
     test_parse_erpm();
     test_parse_edt();
     test_cmd_queue();
