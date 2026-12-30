@@ -940,14 +940,13 @@ class VehicleStimulusTester:
 
         The server sends the first 0x300 immediately on connect and then one per
         ``POWER_TELEMETRY_SIM_PERIOD_MS`` (1000 ms) of **simulated** time
-        (``sil_bridge_server.c:407-413``), so "more than one frame arrived" is a
+        in ``sil_bridge_server.c``, so "more than one frame arrived" is a
         statement about the engine's own clock and nothing else.  Every frame must
         decode as a full 20-byte ``PowerTelemetry`` record, the rails must sit in
         their documented envelopes, the four 12 V brick currents must be present
-        and sane, and the fault bit (``status_flags & 0x0001``, node3
-        ``app.c:186,197``) must be clear.  A set fault bit means the slab latched
-        a fault and broadcast a 0x005 eFuse alert, which trips the control board's
-        brake (``app.c:121-126``).
+        and sane, and the fault bit (``status_flags & 0x0001``) must be clear.
+        The fault bit confirms the Node 3 latch. Alert delivery on 0x005 and
+        a brake indication in the SIL output snapshot are separate observations.
 
         WHY THE WINDOW IS NOT COUNTED IN WALL TIME
         ------------------------------------------
@@ -1080,6 +1079,15 @@ class VehicleStimulusTester:
                 name, False, f"0x300 frame could not be decoded as PowerTelemetry: {exc}"
             )
         for index, record in enumerate(records):
+            # A failed measurement can be encoded as zero. Report a latched
+            # protection fault before interpreting any of the sensor fields.
+            if record.faulted:
+                return CheckResult(
+                    name,
+                    False,
+                    f"0x300 frame {index} has the fault bit set (status_flags=0x{record.status_flags:04X}). "
+                    "Node 3 latched a fault. Check the 0x005 alert and simulated brake readback separately.",
+                )
             if not 40000 <= record.tether_voltage_mv <= 60000:
                 return CheckResult(
                     name,
@@ -1120,17 +1128,8 @@ class VehicleStimulusTester:
                 return CheckResult(
                     name,
                     False,
-                    f"0x300 frame {index} reports a PCB temperature of "
+                    f"0x300 frame {index} reports a peak temperature of "
                     f"{record.pcb_temp_c_tenths / 10.0:.1f} C",
-                )
-            if record.status_flags & 0x0001:
-                return CheckResult(
-                    name,
-                    False,
-                    f"0x300 frame {index} has the fault bit set (status_flags=0x"
-                    f"{record.status_flags:04X}); node 3 latched a fault and broadcast a 0x005 eFuse "
-                    "alert (node3 app.c:185-195), which trips the control board brake "
-                    "(node2 app.c:121-126).",
                 )
         last = records[-1]
         if sim_ms:
@@ -1152,7 +1151,7 @@ class VehicleStimulusTester:
             f"{clock_text}: tether="
             f"{last.tether_voltage_mv / 1000.0:.1f} V @ {last.tether_current_ma / 1000.0:.2f} A, "
             f"5 V rail={last.v5_voltage_mv / 1000.0:.2f} V @ {last.v5_current_ma / 1000.0:.2f} A, "
-            f"12 V bricks={last.v12_current_ma} mA, pcb={last.pcb_temp_c_tenths / 10.0:.1f} C, "
+            f"12 V bricks={last.v12_current_ma} mA, max_temp={last.pcb_temp_c_tenths / 10.0:.1f} C, "
             f"status_flags=0x{last.status_flags:04X}",
         )
 

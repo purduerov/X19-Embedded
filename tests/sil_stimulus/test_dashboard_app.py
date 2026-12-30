@@ -62,10 +62,14 @@ from tests.sil_stimulus.sil_test_support import (
 from tools.rov_can.protocol import (
     CAN_ID_EMERGENCY_BREAK,
     CAN_ID_ENV_TELEMETRY,
+    CAN_ID_NAV_TELEMETRY,
+    CAN_ID_POWER_TELEMETRY,
     CAN_ID_SIL_OUTPUT_STATUS,
     CAN_ID_THRUSTER_CMD,
     SIL_MAGIC_HEADER_LEGACY,
     EnvTelemetry,
+    NavTelemetry,
+    PowerTelemetry,
     read_sil_frames,
     SIL_PACKET_SIZE,
     ThrusterCommand,
@@ -2545,6 +2549,7 @@ class _StreamlitFakeClient(_RecordingClient):
         self.connected_after_start = False
         self.started_server = False
         self.last_rx_monotonic.clear()
+        self.nav_data = self.env_data = self.power_data = None
         self.emergency_break_tripped = self.emergency_break_requested = False
         self.actual_pwms = list(NEUTRAL_PWMS)
         self.actual_solenoid_mask = 0
@@ -2834,6 +2839,52 @@ class TestDashboardUiThroughStreamlit(unittest.TestCase):
         self.assertIn("LEAK DETECTED", " ".join(e.value for e in self.at.error))
         self.assertNotIn("No ingress", render(1013, age=4))
         self.assertIn("No ingress", render(1013))
+
+    def test_only_current_sensor_values_reach_the_live_tables_metrics_and_preview(self):
+        self._run()
+        self._disable_auto_refresh()
+        self.client.nav_data = NavTelemetry(1, 0, 0, 0, 1, 2, 3, 4.25, 3)
+        self.client.env_data = EnvTelemetry(1013, 40, 19, 0, 5200, 300)
+        self.client.power_data = PowerTelemetry(48000, 2000, 5200, 500, [1000] * 4, -45, 0)
+
+        def render(age, connected=True):
+            self.client.engage(ControlState.ARMED)
+            if not connected:
+                self.client.connected = False
+            for can_id in (CAN_ID_NAV_TELEMETRY, CAN_ID_ENV_TELEMETRY, CAN_ID_POWER_TELEMETRY):
+                self.client.last_rx_monotonic[can_id] = time.monotonic() - age
+            self._run()
+            return (
+                {item.label: item.value for item in self.at.metric},
+                " ".join(str(table.value.to_dict("records")) for table in self.at.dataframe),
+                " ".join(item.value for item in self.at.code),
+            )
+
+        with patch.dict(self.client.pipeline_core_to_surface, depth=4.25, temp=19.0, timestamp_us=123, raw_hex="AB CD EF"):
+            metrics, tables, code = render(0)
+            self.assertEqual(metrics["Max slab temp"], "-4.5 °C")
+            self.assertEqual(metrics["Depth (Hydrostatic)"], "4.25 m")
+            self.assertIn("48.0 V @ 2.0 A", tables)
+            self.assertIn("4.25 meters", tables)
+            self.assertIn("AB CD EF", code)
+            for age, connected in ((3, True), (0, False)):
+                metrics, tables, code = render(age, connected)
+                self.assertNotIn("Max slab temp", metrics)
+                self.assertNotIn("Depth (Hydrostatic)", metrics)
+                self.assertNotIn("48.0 V @ 2.0 A", tables)
+                self.assertNotIn("4.25", tables)
+                self.assertNotIn("AB CD EF", code)
+
+    def test_power_fault_survives_stale_data_without_displaying_missing_sensor_values(self):
+        self._run()
+        self._disable_auto_refresh()
+        self.client.power_data = PowerTelemetry(0, 0, 0, 0, [0] * 4, 0, 1)
+        for age in (0, 3):
+            self.client.engage(ControlState.ARMED)
+            self.client.last_rx_monotonic[CAN_ID_POWER_TELEMETRY] = time.monotonic() - age
+            self._run()
+            self.assertIn("Node 3 fault", " ".join(e.value for e in self.at.error))
+            self.assertFalse(any(m.label == "Max slab temp" and m.value == "0.0 °C" for m in self.at.metric))
 
     def test_a_valid_solenoid_mask_still_shows_no_refusal(self):
         self._run()

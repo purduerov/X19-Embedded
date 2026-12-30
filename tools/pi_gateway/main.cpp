@@ -170,11 +170,12 @@ class PiGateway {
         } else if (frame.id == ROV_CAN_ID_POWER_TELEMETRY) {
             rov_power_telemetry_t latest_power{};
             if (rov_can_unpack_power_telemetry(frame.data, frame.len, &latest_power) == ROV_OK) {
-                std::printf("[PWR 0x300] Tether: %4.1fV @ %4.1fA | 5V: %4.2fV | PCB Temp: %4.1fC\n",
+                std::printf("[PWR 0x300] Tether: %4.1fV @ %4.1fA | 5V: %4.2fV | Max Temp: %4.1fC | Flags: 0x%04X\n",
                             static_cast<double>(latest_power.tether_voltage_mv) / 1000.0,
                             static_cast<double>(latest_power.tether_current_ma) / 1000.0,
                             static_cast<double>(latest_power.v5_voltage_mv) / 1000.0,
-                            static_cast<double>(latest_power.pcb_temp_c) / 10.0);
+                            static_cast<double>(latest_power.pcb_temp_c) / 10.0,
+                            static_cast<unsigned>(latest_power.status_flags));
             }
         }
     }

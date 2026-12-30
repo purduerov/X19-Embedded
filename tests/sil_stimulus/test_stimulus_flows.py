@@ -1748,7 +1748,7 @@ class TestCanSnifferAgreesWithSilProtocol(unittest.TestCase):
         self.assert_decodes(0x200, struct.pack("<Q8fB7x", 3, 1, 0, 0, 0, 0, 0, 0, 4.25, 3), "ts=3us]: Depth=4.25m")
         self.assert_decodes(0x210, struct.pack("<3fBHH3x", 1020, 50, 20, 0, 5200, 100), "5.20V @ 100mA")
         self.assert_decodes(0x300, struct.pack("<8HhH", 48000, 2000, 5200, 500, 1, 2, 3, 4, -50, 6),
-                            "Bricks=[1mA, 2mA, 3mA, 4mA] | Temp=-5.0C | Flags=0x0006")
+                            "Bricks=[1mA, 2mA, 3mA, 4mA] | MaxTemp=-5.0C | Flags=0x0006")
 
 
 class TestStimulusNonSilTransport(unittest.TestCase):
@@ -2889,17 +2889,15 @@ class TestStimulusVehicleCheckFailures(unittest.TestCase):
         self.assertIn("could not be decoded as PowerTelemetry", result.detail)
 
     def test_node3_power_fails_on_the_fault_bit(self):
-        """
-        The fault bit is the thing that matters on 0x300: node 3 latched a fault
-        and broadcast 0x005, which trips the board brake.
-        """
-        payload = power_payload(status_flags=0x0001)
-        result = self._telemetry_tester(CAN_ID_POWER_TELEMETRY, payload).monitor_node3_power(
-            duration_s=0.05
-        )
-        self.assertFalse(result.passed)
-        self.assertIn("fault bit set", result.detail)
-        self.assertIn("0x005", result.detail)
+        """A fault can zero out missing measurements. The alert still needs independent evidence."""
+        for payload in (power_payload(status_flags=0x0001), bytes(18) + bytes([1, 0])):
+            result = self._telemetry_tester(CAN_ID_POWER_TELEMETRY, payload).monitor_node3_power(
+                duration_s=0.05
+            )
+            self.assertFalse(result.passed)
+            self.assertIn("fault bit set", result.detail)
+            self.assertIn("0x005", result.detail)
+            self.assertNotIn("broadcast", result.detail)
 
     def test_node3_power_fails_on_an_out_of_envelope_rail(self):
         result = self._telemetry_tester(
@@ -2915,12 +2913,12 @@ class TestStimulusVehicleCheckFailures(unittest.TestCase):
         self.assertFalse(result.passed)
         self.assertIn("above the 25 A limit", result.detail)
 
-    def test_node3_power_fails_on_an_implausible_pcb_temperature(self):
+    def test_node3_power_fails_on_an_implausible_peak_temperature(self):
         result = self._telemetry_tester(
             CAN_ID_POWER_TELEMETRY, power_payload(pcb_temp_c_tenths=2000)
         ).monitor_node3_power(duration_s=0.05)
         self.assertFalse(result.passed)
-        self.assertIn("PCB temperature", result.detail)
+        self.assertIn("peak temperature", result.detail)
 
     # -- node2_depth ------------------------------------------------------
     def test_node2_depth_fails_when_nothing_arrives(self):

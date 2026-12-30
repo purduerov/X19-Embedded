@@ -290,6 +290,14 @@ python rov.py test --python-sil companion --compact
 The browser dashboard shows 100 Hz navigation. The simulator forwards
 the first enclosure and power samples immediately, then limits each
 stream to 1 Hz. Leak flags bypass the enclosure rate limit.
+
+The dashboard hides expired or disconnected sensor readings from its live
+tables. It keeps the last reported leak or Node 3 fault visible. In `0x300`
+the legacy `pcb_temp_c` field carries the highest valid PCB or converter
+temperature. On a fault, zero can also mean a missing reading. The dashboard
+shows those values as unknown. A fault flag alone cannot confirm delivery of
+the separate `0x005` alert or a change to the simulated brake.
+
 ```powershell
 cd X19-Embedded
 python tests/sil_dashboard/run_dashboard.py

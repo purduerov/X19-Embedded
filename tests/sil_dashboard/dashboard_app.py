@@ -34,6 +34,7 @@ from sil_dashboard_client import (
     environment_available,
     output_status_is_current,
     stream_age_label,
+    stream_is_current,
 )
 from tools.rov_can.protocol import SOLENOID_VALVES, ThrusterCommand, solenoid_channel_label
 
@@ -718,18 +719,19 @@ UPLINK (mock sensors to dashboard views):
                 "Leak flags bypass the enclosure rate limit."
             )
 
-            nav = client.nav_data
+            nav = client.nav_data if stream_is_current(client, CAN_ID_NAV_TELEMETRY) else None
             env = client.env_data
             env_ready = environment_available(client, env)
-            pwr = client.power_data
+            last_power = client.power_data
+            pwr = last_power if stream_is_current(client, CAN_ID_POWER_TELEMETRY) else None
 
             sensor_rows = [
-                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "MS5837 Depth", "Live Value": nav.depth_label if nav else "No sample"},
-                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Gyro Z", "Live Value": f"{nav.gyro_z_rad_s:.3f} rad/s" if nav else "No sample"},
-                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Quaternion", "Live Value": f"({nav.q_w:.2f}, {nav.q_x:.2f}, {nav.q_y:.2f}, {nav.q_z:.2f})" if nav else "No sample"},
+                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "MS5837 Depth", "Live Value": nav.depth_label if nav else "Unavailable"},
+                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Gyro Z", "Live Value": f"{nav.gyro_z_rad_s:.3f} rad/s" if nav else "Unavailable"},
+                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Quaternion", "Live Value": f"({nav.q_w:.2f}, {nav.q_x:.2f}, {nav.q_y:.2f}, {nav.q_z:.2f})" if nav else "Unavailable"},
                 {"Node & Board": "Node 1: Pi Shield", "CAN ID": "0x210 (Env)", "Sensor": "BME280 Pressure", "Live Value": f"{env.pressure_hpa:.1f} hPa" if env_ready else "Unavailable"},
                 {"Node & Board": "Node 1: Pi Shield", "CAN ID": "0x210 (Env)", "Sensor": "Leak Probes", "Live Value": env.enclosure_status if env and (env_ready or env.leak_flags) else "Unavailable"},
-                {"Node & Board": "Node 3: Power Slab", "CAN ID": "0x300 (Pwr)", "Sensor": "Tether Rail", "Live Value": f"{pwr.tether_voltage_mv/1000:.1f} V @ {pwr.tether_current_ma/1000:.1f} A" if pwr else "No sample"},
+                {"Node & Board": "Node 3: Power Slab", "CAN ID": "0x300 (Pwr)", "Sensor": "Tether Rail", "Live Value": f"{pwr.tether_voltage_mv/1000:.1f} V @ {pwr.tether_current_ma/1000:.1f} A" if pwr and not pwr.faulted else "Unavailable"},
             ]
             st.dataframe(sensor_rows, width="stretch", hide_index=True)
 
@@ -745,19 +747,23 @@ UPLINK (mock sensors to dashboard views):
             )
 
             p_srf = client.pipeline_core_to_surface
-            st.dataframe(
-                [
-                    {"Field": "depth", "Decoded Value": f"{p_srf['depth']:.2f} meters" if p_srf['depth'] is not None else "Unavailable", "Role on Pilot Heads-Up Display (HUD)": "Vertical depth tape & auto-depth PID target"},
-                    {"Field": "temperature", "Decoded Value": f"{p_srf['temp']:.1f} °C" if p_srf["temp"] is not None and env_ready else "Unavailable", "Role on Pilot Heads-Up Display (HUD)": "Hull overheating alarm indicator"},
-                    {"Field": "angular_velocity", "Decoded Value": f"X:{p_srf['gyro_x']:.2f}, Y:{p_srf['gyro_y']:.2f}, Z:{p_srf['gyro_z']:.2f} rad/s", "Role on Pilot Heads-Up Display (HUD)": "Rate-of-turn indicator & gyro stabilization"},
-                    {"Field": "acceleration", "Decoded Value": f"X:{p_srf['accel_x']:.2f}, Y:{p_srf['accel_y']:.2f}, Z:{p_srf['accel_z']:.2f} m/s²", "Role on Pilot Heads-Up Display (HUD)": "Fixed SIL placeholder; not measured IMU data"},
-                    {"Field": "timestamp_us", "Decoded Value": f"{p_srf['timestamp_us']}", "Role on Pilot Heads-Up Display (HUD)": "Tether latency & packet freshness heartbeat"},
-                ],
-                width="stretch",
-                hide_index=True
-            )
-            st.markdown("**Protobuf Wire Serialization (Hex):**")
-            st.code(p_srf.get("raw_hex") or "No serialized sample", language="text")
+            if nav is None or not p_srf.get("timestamp_us"):
+                st.info("Waiting for a current navigation sample to preview.")
+            else:
+                st.dataframe(
+                    [
+                        {"Field": "depth", "Decoded Value": f"{p_srf['depth']:.2f} meters" if p_srf['depth'] is not None else "Unavailable", "Role on Pilot Heads-Up Display (HUD)": "Vertical depth tape & auto-depth PID target"},
+                        {"Field": "temperature", "Decoded Value": f"{p_srf['temp']:.1f} °C" if p_srf["temp"] is not None and env_ready else "Unavailable", "Role on Pilot Heads-Up Display (HUD)": "Hull overheating alarm indicator"},
+                        {"Field": "angular_velocity", "Decoded Value": f"X:{p_srf['gyro_x']:.2f}, Y:{p_srf['gyro_y']:.2f}, Z:{p_srf['gyro_z']:.2f} rad/s", "Role on Pilot Heads-Up Display (HUD)": "Rate-of-turn indicator & gyro stabilization"},
+                        {"Field": "acceleration", "Decoded Value": f"X:{p_srf['accel_x']:.2f}, Y:{p_srf['accel_y']:.2f}, Z:{p_srf['accel_z']:.2f} m/s²", "Role on Pilot Heads-Up Display (HUD)": "Fixed SIL placeholder; not measured IMU data"},
+                        {"Field": "timestamp_us", "Decoded Value": f"{p_srf['timestamp_us']}", "Role on Pilot Heads-Up Display (HUD)": "Tether latency & packet freshness heartbeat"},
+                    ],
+                    width="stretch",
+                    hide_index=True
+                )
+                st.markdown("**Protobuf Wire Serialization (Hex):**")
+                raw_hex = p_srf.get("raw_hex") if nav.depth_available and env_ready else None
+                st.code(raw_hex or "No serialized sample", language="text")
 
     # =========================================================================
     # TAB 2: DIRECT THRUSTERS & SOLENOIDS
@@ -859,7 +865,6 @@ UPLINK (mock sensors to dashboard views):
     with tab3:
         st.subheader("100 Hz Navigation Telemetry Stream (CAN ID 0x200)")
         st.caption(f"Stream freshness: {stream_age_label(client, CAN_ID_NAV_TELEMETRY)}")
-        nav = client.nav_data
         if nav:
             col_nav1, col_nav2, col_nav3, col_nav4 = st.columns(4)
             col_nav1.metric("Depth (Hydrostatic)", nav.depth_label)
@@ -882,7 +887,7 @@ UPLINK (mock sensors to dashboard views):
             if len(client.history_depth) > 1:
                 st.line_chart(client.history_depth)
         else:
-            st.info("Waiting for Navigation Telemetry stream from Control Board (Node 2)... Ensure the SIL Engine is Online.")
+            st.info("Waiting for current navigation data from Node 2.")
 
     # =========================================================================
     # TAB 4: ENVIRONMENTAL & LEAK (1 Hz)
@@ -916,25 +921,37 @@ UPLINK (mock sensors to dashboard views):
     with tab5:
         st.subheader("1 Hz Power Distribution & PMBus Telemetry (CAN ID 0x300)")
         st.caption(f"Stream freshness: {stream_age_label(client, CAN_ID_POWER_TELEMETRY)}")
-        pwr = client.power_data
+        if last_power and last_power.faulted:
+            st.error(f"Node 3 fault in the latest power sample (flags 0x{last_power.status_flags:04X}). "
+                     "Zeroes may indicate missing readings.")
         if pwr:
-            col_pwr1, col_pwr2, col_pwr3, col_pwr4, col_pwr5, col_pwr6 = st.columns(6)
-            col_pwr1.metric("48V Tether Voltage", f"{pwr.tether_voltage_mv / 1000.0:.2f} V")
-            col_pwr2.metric("48V Tether Current", f"{pwr.tether_current_ma / 1000.0:.2f} A")
-            col_pwr3.metric("5.2V Logic Rail", f"{pwr.v5_voltage_mv / 1000.0:.2f} V")
-            col_pwr4.metric("5.2V Load", f"{pwr.v5_current_ma / 1000.0:.2f} A")
-            col_pwr5.metric("PCB Copper Temp", f"{pwr.pcb_temp_c_tenths / 10.0:.1f} °C")
-            col_pwr6.metric("Power Status Flags", f"0x{pwr.status_flags:04X}")
+            def reading(value, unit, scale=1000, places=2):
+                if pwr.faulted and value == 0:
+                    return "Unknown"
+                return f"{value / scale:.{places}f} {unit}"
 
-            st.markdown("#### 4x 12V 300W Converter Bricks (VCB4812EBO-300WFR3-N)")
+            col_pwr1, col_pwr2, col_pwr3, col_pwr4, col_pwr5, col_pwr6 = st.columns(6)
+            col_pwr1.metric("48V Tether Voltage", reading(pwr.tether_voltage_mv, "V"))
+            col_pwr2.metric("48V Tether Current", reading(pwr.tether_current_ma, "A"))
+            col_pwr3.metric("5.2V Logic Rail", reading(pwr.v5_voltage_mv, "V"))
+            col_pwr4.metric("5.2V Load", reading(pwr.v5_current_ma, "A"))
+            col_pwr5.metric("Max slab temp", reading(pwr.pcb_temp_c_tenths, "°C", scale=10, places=1))
+            col_pwr6.metric("Power Status Flags", f"0x{pwr.status_flags:04X}")
+            st.caption("Max slab temp is the highest valid PCB or converter reading in this sample.")
+
+            st.markdown("#### Four simulated 12 V converter channels")
+            st.caption("Power estimates use a nominal 12 V and the reported current.")
             brick_cols = st.columns(4)
-            for b in range(4):
-                curr = pwr.v12_current_ma[b] / 1000.0
-                watts = curr * 12.0
-                brick_cols[b].metric(f"Brick {b+1} (ESCs {b*2},{b*2+1})", f"{curr:.2f} A", f"{watts:.1f} W")
+            for b, milliamps in enumerate(pwr.v12_current_ma):
+                label = f"Brick {b+1} (ESCs {b*2},{b*2+1})"
+                if pwr.faulted and milliamps == 0:
+                    brick_cols[b].metric(label, "Unknown")
+                    continue
+                curr = milliamps / 1000.0
+                brick_cols[b].metric(label, f"{curr:.2f} A", f"{curr * 12.0:.1f} W")
                 brick_cols[b].progress(min(1.0, curr / 25.0))
         else:
-            st.info("Waiting for Power Telemetry from Power Slab (Node 3)...")
+            st.info("Waiting for current power data from Node 3.")
 
     # =========================================================================
     # TAB 6: RAW CAN BUS MONITOR & PACKET INSPECTOR

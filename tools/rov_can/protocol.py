@@ -405,6 +405,9 @@ class EnvTelemetry:
 
 @dataclass
 class PowerTelemetry:
+    """Node 3 sample. The legacy PCB field holds the highest valid
+    converter or board temperature. A zero on a fault can mean no reading.
+    """
     tether_voltage_mv: int
     tether_current_ma: int
     v5_voltage_mv: int
@@ -412,6 +415,10 @@ class PowerTelemetry:
     v12_current_ma: List[int]
     pcb_temp_c_tenths: int
     status_flags: int
+
+    @property
+    def faulted(self) -> bool:
+        return bool(self.status_flags & 0x0001)
 
     @classmethod
     def unpack(cls, data: bytes) -> "PowerTelemetry":

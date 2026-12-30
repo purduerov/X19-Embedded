@@ -159,17 +159,17 @@ def stream_age_label(client: "SilDashboardClient", can_id: int) -> str:
     return f"{'STALE' if stale else 'LIVE'} · {age:.2f}s"
 
 
+def stream_is_current(client: "SilDashboardClient", can_id: int) -> bool:
+    age = _stream_age(client, can_id)
+    return age is not None and age <= _stale_after(can_id) and client.connected
+
+
 def output_status_is_current(client: "SilDashboardClient") -> bool:
-    age = _stream_age(client, CAN_ID_SIL_OUTPUT_STATUS)
-    return age is not None and age <= HEARTBEAT_TIMEOUT_S and client.connected
+    return stream_is_current(client, CAN_ID_SIL_OUTPUT_STATUS)
 
 
 def environment_available(client: "SilDashboardClient", env: Optional[EnvTelemetry]) -> bool:
-    age = _stream_age(client, CAN_ID_ENV_TELEMETRY)
-    return (
-        env is not None and env.measurement_available
-        and age is not None and age <= _stale_after(CAN_ID_ENV_TELEMETRY) and client.connected
-    )
+    return env is not None and env.measurement_available and stream_is_current(client, CAN_ID_ENV_TELEMETRY)
 
 
 def compute_thrust_allocation(surge: float, sway: float, heave: float, yaw: float, pitch: float = 0.0, roll: float = 0.0) -> List[int]:
@@ -973,7 +973,10 @@ class SilDashboardClient:
                         except ValueError:
                             continue
                         self.power_data = pwr
-                        summary = f"48V Rail: {pwr.tether_voltage_mv/1000:.1f}V @ {pwr.tether_current_ma/1000:.1f}A, Temp: {pwr.pcb_temp_c_tenths/10:.1f}C"
+                        summary = (
+                            f"48V Rail: {pwr.tether_voltage_mv/1000:.1f}V @ {pwr.tether_current_ma/1000:.1f}A, "
+                            f"Max temp: {pwr.pcb_temp_c_tenths/10:.1f}C, Flags: 0x{pwr.status_flags:04X}"
+                        )
 
                     elif can_id in (CAN_ID_EMERGENCY_BREAK, CAN_ID_EFUSE_FAULT_ALERT):
                         if is_stop_request(can_id, payload):

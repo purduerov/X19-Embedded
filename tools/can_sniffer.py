@@ -157,7 +157,7 @@ def decode_frame(msg_id: int, data: bytes, timestamp: float) -> None:
             print(
                 f"[{ts}] [CAN 0x300] Power: Tether={power.tether_voltage_mv/1000.0:4.1f}V "
                 f"@ {power.tether_current_ma/1000.0:4.1f}A | 5V Rail={power.v5_voltage_mv/1000.0:4.2f}V | "
-                f"Bricks=[{bricks}] | Temp={power.pcb_temp_c_tenths/10.0:.1f}C | Flags=0x{power.status_flags:04X}"
+                f"Bricks=[{bricks}] | MaxTemp={power.pcb_temp_c_tenths/10.0:.1f}C | Flags=0x{power.status_flags:04X}"
             )
         else:
             print(f"[{ts}] [CAN 0x300] WARNING: Malformed Power Telemetry packet (len={len(data)}, expected 20)")
