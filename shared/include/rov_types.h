@@ -163,8 +163,8 @@ typedef struct __attribute__((packed)) {
     uint16_t v5_voltage_mv;     /**< 5.2V Main Logic Rail Voltage in mV */
     uint16_t v5_current_ma;     /**< 5.2V Main Logic Rail Current in mA */
     uint16_t v12_current_ma[4]; /**< Current draw per 12V 300W Brick (mA) */
-    int16_t pcb_temp_c;         /**< Power Slab Copper Temperature (0.1 deg C) */
-    uint16_t status_flags;      /**< eFuse status, ideal diode status, fault bits */
+    int16_t pcb_temp_c;         /**< Highest valid PCB or converter temperature (0.1 deg C), zero if none */
+    uint16_t status_flags;      /**< Bit 0 indicates a latched Node 3 fault. Measurements may be incomplete. */
 } rov_power_telemetry_t;
 
 /**

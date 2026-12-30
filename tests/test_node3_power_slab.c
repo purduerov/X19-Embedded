@@ -586,6 +586,41 @@ static void test_fast_fault_alert_and_retry(void) {
     assert(mock_can_count_tx_by_id(ROV_CAN_ID_POWER_TELEMETRY) == 0);
 }
 
+static rov_power_telemetry_t next_power_sample(void) {
+    uint8_t data[64], len;
+    rov_power_telemetry_t power;
+    uint32_t before = mock_can_count_tx_by_id(ROV_CAN_ID_POWER_TELEMETRY);
+    mock_bsp_advance_time_ms(50U);
+    node3_app_step();
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_POWER_TELEMETRY) == before + 1U);
+    assert(mock_can_find_latest_tx(ROV_CAN_ID_POWER_TELEMETRY, data, &len));
+    assert(rov_can_unpack_power_telemetry(data, len, &power) == ROV_OK);
+    return power;
+}
+
+static void test_peak_temperature_and_partial_samples(void) {
+    setup();
+    for (uint8_t i = 0; i < ROV_NUM_12V_BRICKS; ++i) {
+        mock_sensors_set_brick(i, 48.0f, 12.0f, 1.0f, -10.5f, 0);
+    }
+    mock_sensors_set_brick(2U, 48.0f, 12.0f, 1.0f, -4.5625f, 0);
+    mock_bsp_set_pcb_temperature_c(-12.0f);
+    node3_app_init();
+    rov_power_telemetry_t power = next_power_sample();
+    assert(power.pcb_temp_c == -45 && power.status_flags == 0U);
+
+    /* Exclude the failed converter from both the peak and the current readings. */
+    mock_bsp_pmbus_fail_reads(bsp_power_brick_address(2U), 2U);
+    power = next_power_sample();
+    assert(power.pcb_temp_c == -105 && power.status_flags == 1U);
+    assert(power.v12_current_ma[2] == 0U && power.v12_current_ma[3] == 1000U);
+
+    mock_bsp_i2c_set_fault(ROV_TIMEOUT);
+    power = next_power_sample();
+    assert(power.pcb_temp_c == 0 && power.status_flags == 1U);
+    assert(power.tether_voltage_mv == 0U && power.tether_current_ma == 0U);
+}
+
 static void test_temperature_limits(void) {
     setup();
     for (uint8_t i = 0; i < ROV_NUM_12V_BRICKS; ++i) {
@@ -593,12 +628,7 @@ static void test_temperature_limits(void) {
     }
     node3_app_init();
     mock_bsp_set_pcb_temperature_c(12.0f);
-    mock_bsp_advance_time_ms(50);
-    node3_app_step();
-    uint8_t data[64], len;
-    rov_power_telemetry_t pwr;
-    assert(mock_can_find_latest_tx(ROV_CAN_ID_POWER_TELEMETRY, data, &len));
-    assert(rov_can_unpack_power_telemetry(data, len, &pwr) == ROV_OK);
+    rov_power_telemetry_t pwr = next_power_sample();
     assert(pwr.pcb_temp_c == 120);
     mock_bsp_set_pcb_temperature_c(50.0f);
     mock_bsp_advance_time_ms(50U);
@@ -641,6 +671,7 @@ int main(void) {
     test_stagger_rechecks_supply();
     test_power_fault_during_bus_off();
     test_received_stop();
+    test_peak_temperature_and_partial_samples();
     test_temperature_limits();
     test_missing_monitor_or_map();
     test_pmbus_dropped_reads();
