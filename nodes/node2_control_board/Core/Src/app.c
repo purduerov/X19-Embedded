@@ -43,6 +43,7 @@ static uint32_t g_last_nav_time = 0;
 static uint32_t g_last_ramp_time = 0;
 static bool g_can_ready = false;
 static can_recovery_t g_can_recovery;
+static bool g_discard_queued_motion;
 static bool g_dshot_ready = false;
 
 static void node2_force_thrusters_stop(void) {
@@ -66,6 +67,10 @@ static void node2_latch_emergency(void) {
     node2_force_neutral();
 }
 
+static bool node2_accepts_motion(void) {
+    return g_esc_state == ESC_STATE_ACTIVE && !g_safety_state.emergency_break_active && !g_discard_queued_motion;
+}
+
 void node2_app_init(void) {
     bsp_init();
     safety_service_init();
@@ -73,6 +78,7 @@ void node2_app_init(void) {
     rov_timesync_init(&g_timesync);
 
     g_can_recovery = (can_recovery_t){0};
+    g_discard_queued_motion = false;
     g_can_ready = can_init(CAN_RX_CONTROL_BOARD);
     g_dshot_ready = bsp_dshot_init();
     actuator_service_init();
@@ -122,24 +128,30 @@ void node2_app_step(void) {
         g_last_ramp_time = current_time;
     }
 
-    /* A controller fault invalidates motion immediately. Drain any old
-     * command frames while offline but still honor a pending safety alert. */
+    /* A controller fault invalidates motion immediately. The two FIFOs
+     * together can outlast one receive budget. Keep discarding motion
+     * across arming or recovery until a healthy poll runs out of frames. */
     if (g_can_recovery.offline)
         g_safety_state.heartbeat_initialized = false;
+    if (g_can_recovery.offline || g_esc_state == ESC_STATE_ARMING)
+        g_discard_queued_motion = true;
 
     uint32_t rx_id;
     uint8_t rx_data[64];
     uint8_t rx_len;
 
-    for (uint32_t frame_budget = 0; frame_budget < 32U && can_receive(&rx_id, rx_data, &rx_len); frame_budget++) {
+    for (uint32_t frame_budget = 0; frame_budget < 32U; frame_budget++) {
+        if (!can_receive(&rx_id, rx_data, &rx_len)) {
+            g_discard_queued_motion = g_can_recovery.offline;
+            break;
+        }
         if (rx_len >= 2U && ((rx_id == ROV_CAN_ID_EMERGENCY_BREAK && rx_data[0] == 0xAA && rx_data[1] == 0x55) ||
                              (rx_id == ROV_CAN_ID_EFUSE_FAULT_ALERT && rx_data[0] == 0xEF && rx_data[1] == 0x01))) {
             node2_latch_emergency();
         } else if (g_can_recovery.offline) {
             continue;
         } else if (rx_id == ROV_CAN_ID_THRUSTER_CMD) {
-            /* Thruster commands are accepted only after ESC arming completes */
-            if ((g_esc_state == ESC_STATE_ACTIVE) && (!g_safety_state.emergency_break_active)) {
+            if (node2_accepts_motion()) {
                 rov_thruster_cmd_t cmd;
 
                 if (rov_can_unpack_thruster_cmd(rx_data, rx_len, &cmd) == ROV_OK) {
@@ -149,8 +161,7 @@ void node2_app_step(void) {
             }
         } else if (rx_id == ROV_CAN_ID_SOLENOID_CMD) {
             rov_solenoid_cmd_t sol;
-            if (g_esc_state == ESC_STATE_ACTIVE && !g_safety_state.emergency_break_active &&
-                !rov_safety_is_heartbeat_lost(&g_safety_state, current_time) &&
+            if (node2_accepts_motion() && !rov_safety_is_heartbeat_lost(&g_safety_state, current_time) &&
                 rov_can_unpack_solenoid_cmd(rx_data, rx_len, &sol) == ROV_OK) {
                 solenoid_set_mask(sol.solenoid_mask);
             } else {

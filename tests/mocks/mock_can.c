@@ -160,10 +160,9 @@ uint32_t mock_can_count_tx_by_id(uint32_t target_id) {
 
 void mock_can_set_bus_off(bool bus_off) {
     uint8_t cur_idx = node_to_index(g_current_node);
+    /* New traffic is blocked by enqueue_node_frame. Leave both queues
+     * intact so the application has to handle pre-fault traffic. */
     g_nodes[cur_idx].is_bus_off = bus_off;
-    /* A pending stop is still actionable. Old motion commands are not. */
-    if (bus_off)
-        g_nodes[cur_idx].normal.count = 0U;
 }
 
 void mock_can_set_tx_fail(bool fail) {
@@ -236,7 +235,7 @@ bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
     }
     uint8_t cur_idx = node_to_index(g_current_node);
     mock_node_bus_state_t *st = &g_nodes[cur_idx];
-    /* Only frames received before the fault can remain in the safety FIFO. */
+    /* Stops take priority even when reading a backlog during bus-off. */
     mock_can_fifo_t *fifo = st->safety.count ? &st->safety : &st->normal;
     if (fifo->count == 0) {
         return false;

@@ -612,6 +612,68 @@ static void test_control_board_acceptance_filters(void) {
     }
 }
 
+static void check_queued_motion(bool bus_off, uint32_t start, unsigned ordinary, unsigned priority, uint32_t stop_id) {
+    setup();
+    mock_bsp_set_time_ms(start);
+    node2_app_init();
+    mock_bsp_advance_time_ms(bus_off ? 3000U : 2999U);
+    if (bus_off)
+        node2_app_step();
+
+    /* Unrecognized signatures in the priority FIFO consume receive slots.
+     * A full batch can strand the last thrust and valve requests. */
+    const uint8_t other[] = {0U, 0U};
+    const uint8_t thrust[sizeof(rov_thruster_cmd_t)] = {0x58U, 0x02U}; /* +600 */
+    const uint8_t valve[sizeof(rov_solenoid_cmd_t)] = {1U};
+    for (unsigned i = 0U; i < priority; ++i)
+        assert(mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, other, sizeof(other)));
+    for (unsigned i = 1U; i < ordinary; ++i)
+        assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+    mock_can_set_bus_off(bus_off);
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 0U);
+
+    mock_can_set_bus_off(false);
+    if (stop_id) {
+        const uint8_t emergency[] = {0xAA, 0x55};
+        const uint8_t fault[] = {0xEF, 0x01};
+        assert(mock_can_inject_rx(stop_id, stop_id == ROV_CAN_ID_EMERGENCY_BREAK ? emergency : fault, 2U));
+    }
+    mock_bsp_advance_time_ms(1U);
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 0U);
+    mock_bsp_advance_time_ms(10U);
+    node2_app_step();
+    assert(mock_bsp_get_pwm_us(0U) == ROV_PWM_STOP_US);
+    assert(mock_bsp_is_emergency_brake_tripped() == (stop_id != 0U));
+
+    /* Only fresh commands, after draining and without a stop, may act. */
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+    mock_bsp_advance_time_ms(10U);
+    node2_app_step();
+    if (stop_id) {
+        assert(mock_bsp_get_pwm_us(0U) == ROV_PWM_STOP_US && mock_bsp_get_solenoid_mask() == 0U);
+    } else {
+        assert(mock_bsp_get_pwm_us(0U) > ROV_PWM_STOP_US && mock_bsp_get_solenoid_mask() == 1U);
+    }
+}
+
+static void test_inhibited_commands_cannot_survive_a_full_receive_batch(void) {
+    const uint32_t stops[] = {0U, ROV_CAN_ID_EMERGENCY_BREAK, ROV_CAN_ID_EFUSE_FAULT_ALERT};
+    for (unsigned n = 1U; n <= MOCK_CAN_QUEUE_SIZE; ++n) {
+        for (unsigned high = 0U; high <= 3U; ++high) {
+            for (unsigned s = 0U; s < sizeof(stops) / sizeof(stops[0]); ++s) {
+                check_queued_motion(false, 0U, n, high, stops[s]);
+                check_queued_motion(true, 0U, n, high, stops[s]);
+                check_queued_motion(false, UINT32_MAX - 2999U, n, high, stops[s]);
+                check_queued_motion(true, UINT32_MAX - 2999U, n, high, stops[s]);
+            }
+        }
+    }
+}
+
 static void test_stop_has_space_even_when_the_command_fifo_is_full(void) {
     const uint32_t ids[] = {ROV_CAN_ID_EMERGENCY_BREAK, ROV_CAN_ID_EFUSE_FAULT_ALERT};
     const uint8_t stops[][2] = {{0xAA, 0x55}, {0xEF, 0x01}};
@@ -635,6 +697,7 @@ static void test_stop_has_space_even_when_the_command_fifo_is_full(void) {
 }
 
 int main(void) {
+    test_inhibited_commands_cannot_survive_a_full_receive_batch();
     test_stop_has_space_even_when_the_command_fifo_is_full();
     test_control_board_acceptance_filters();
     printf("Running Node 2 (Control Board) SIL Unit Tests...\n");

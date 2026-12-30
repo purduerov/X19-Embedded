@@ -488,6 +488,14 @@ either command to a larger frame. A wrong-length throttle cannot refresh
 the Node 2 watchdog. A wrong-length valve command clears the simulated coils.
 Both decoders still ignore reserved bits in a two-byte solenoid capture.
 
+Node 2 handles at most 32 receive frames per step. A backlog from the
+arming interval can cross the three-second boundary. When that happens,
+the node discards motion until an online poll finds no more frames. The
+same rule applies after bus-off, even if the controller recovers quickly.
+The next fresh thrust command can then restore the heartbeat. Emergency
+and eFuse alerts are still handled while draining. The simulator keeps
+pre-fault traffic in its queues to exercise this behavior.
+
 The dashboard, stimulus reports and sniffer use the CAN database's valve
 numbers 1 through 5. Channels 0 through 9 are bit positions. For example,
 0x0201 requests valve 1 extend and valve 5 retract. A decoded command

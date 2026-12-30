@@ -77,8 +77,8 @@ uint32_t mock_can_count_tx_by_id(uint32_t target_id);
 
 /**
  * @brief Enable or disable Bus-Off state for the currently selected node.
- *        Blocks new frames and discards pending normal traffic. Stops
- *        already queued in the safety FIFO remain readable.
+ *        Blocks new frames. Previously queued data remains readable so
+ *        a software test can verify how each node handles recovery.
  */
 void mock_can_set_bus_off(bool bus_off);
 
