@@ -85,8 +85,13 @@ static bool enqueue_node_frame(uint8_t node_idx, const mock_can_frame_t *frame) 
     return true;
 }
 
+static bool valid_frame_arguments(uint32_t id, const uint8_t *data, uint8_t len) {
+    /* Keep the exact test length so malformed DLCs can exercise the decoder. */
+    return id <= 0x7FFU && data != NULL && len <= MOCK_CAN_MAX_FRAME_SIZE;
+}
+
 bool mock_can_inject_node_rx(rov_node_id_t target_node, uint32_t id, const uint8_t *data, uint8_t len) {
-    if (len > MOCK_CAN_MAX_FRAME_SIZE) {
+    if (!valid_frame_arguments(id, data, len)) {
         return false;
     }
     mock_can_frame_t frame;
@@ -95,9 +100,7 @@ bool mock_can_inject_node_rx(rov_node_id_t target_node, uint32_t id, const uint8
     frame.len = len;
     frame.sender = ROV_NODE_BROADCAST;
     frame.timestamp_ms = time_get_ms();
-    if (data && len > 0) {
-        memcpy(frame.data, data, len);
-    }
+    memcpy(frame.data, data, len);
     return enqueue_node_frame(node_to_index(target_node), &frame);
 }
 
@@ -189,7 +192,7 @@ bool can_send(uint32_t id, const uint8_t *data, uint8_t len) {
     if (g_nodes[cur_idx].tx_fail) {
         return false;
     }
-    if (len > MOCK_CAN_MAX_FRAME_SIZE) {
+    if (!valid_frame_arguments(id, data, len)) {
         return false;
     }
 
@@ -205,9 +208,7 @@ bool can_send(uint32_t id, const uint8_t *data, uint8_t len) {
     frame.len = len;
     frame.sender = g_current_node;
     frame.timestamp_ms = time_get_ms();
-    if (data && len > 0) {
-        memcpy(frame.data, data, len);
-    }
+    memcpy(frame.data, data, len);
 
     /* Record in bus history */
     uint32_t hist_idx = g_total_tx_count % MOCK_CAN_HISTORY_SIZE;
@@ -230,6 +231,9 @@ bool can_send_emergency(uint32_t id, const uint8_t *data, uint8_t len) {
 }
 
 bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
+    if (!id || !data || !len) {
+        return false;
+    }
     uint8_t cur_idx = node_to_index(g_current_node);
     mock_node_bus_state_t *st = &g_nodes[cur_idx];
     /* Only frames received before the fault can remain in the safety FIFO. */
@@ -239,13 +243,9 @@ bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
     }
 
     mock_can_frame_t *frame = &fifo->queue[fifo->head];
-    if (id)
-        *id = frame->id;
-    if (len)
-        *len = frame->len;
-    if (data && frame->len > 0) {
-        memcpy(data, frame->data, frame->len);
-    }
+    *id = frame->id;
+    *len = frame->len;
+    memcpy(data, frame->data, frame->len);
 
     fifo->head = (fifo->head + 1) % MOCK_CAN_QUEUE_SIZE;
     fifo->count--;
