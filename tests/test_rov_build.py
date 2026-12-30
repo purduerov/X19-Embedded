@@ -249,6 +249,21 @@ class DeveloperEntryPointTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn("C542", result.stdout)
 
+    def test_checkout_owns_tests_and_bootloader_even_with_unrelated_packages_installed(self):
+        with tempfile.TemporaryDirectory() as other:
+            for package in ("tests", "bootloader"):
+                directory = Path(other) / package
+                directory.mkdir()
+                (directory / "__init__.py").touch()
+            result = subprocess.run(
+                [sys.executable, str(config.REPO_ROOT / "tools/rov.py"), "test", "--tools",
+                 "-k", "tests.test_can_flash.", "--compact"],
+                cwd=other, capture_output=True, text=True, timeout=30,
+                env={**os.environ, "PYTHONPATH": other},
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("skipped=0", result.stdout)
+
     def test_default_editor_build_only_configures_and_builds_host_sil(self):
         tasks = json.loads((config.REPO_ROOT / ".vscode/tasks.json").read_text(encoding="utf-8"))["tasks"]
         defaults = [task for task in tasks if isinstance(group := task.get("group"), dict)

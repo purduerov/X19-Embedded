@@ -12,10 +12,11 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-# The shell, PowerShell and VS Code launchers execute this file by path.
-# Make its package importable even when the caller is outside the checkout.
-if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# The editable entry point exposes only tools. Like the direct launchers it
+# needs this checkout's tests and bootloader modules, even from another cwd.
+_checkout = str(Path(__file__).resolve().parents[1])
+if sys.path[:1] != [_checkout]:
+    sys.path.insert(0, _checkout)
 
 from tools.rov_cli import (
     CONFIG_PATH,

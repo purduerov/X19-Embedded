@@ -18,3 +18,7 @@ can = ["python-can>=4.3"]
 
 [project.scripts]
 rov = "tools.rov:main"
+
+[tool.setuptools.packages.find]
+include = ["tools", "tools.*"]
+namespaces = false

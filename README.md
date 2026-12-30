@@ -40,9 +40,10 @@ with Newlib. Install STM32CubeProgrammer only for hardware workflows.
 brew install cmake ninja
 brew install --cask gcc-arm-embedded
 
-# 2. Install Python serial monitor dependency:
-pip3 install -r requirements.txt
-# (Optional: install CLI globally into environment: pip3 install -e .)
+# 2. Use Python 3.10 or newer for this checkout
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 
 # 3. Flashing Tool (STM32CubeProgrammer):
 # Download the macOS installer from ST:
@@ -61,19 +62,22 @@ choco install cmake ninja llvm gcc-arm-embedded
 # 2. Install STM32CubeProgrammer:
 #   https://www.st.com/en/development-tools/stm32cubeprog.html
 
-# 3. Install Python dependencies:
-pip install -r requirements.txt
-# (Optional: install CLI globally into environment: pip install -e .)
+# 3. In PowerShell, use Python 3.10 or newer for this checkout
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
 ```
 
 ### Linux (Ubuntu / Debian / Raspberry Pi OS)
 
 ```bash
 # 1. Install build tools, native compiler, and ARM cross-compiler:
-sudo apt update && sudo apt install -y cmake ninja-build clang gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi build-essential python3 python3-pip
+sudo apt update && sudo apt install -y cmake ninja-build clang gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi build-essential python3 python3-venv
 
-# 2. Install Python dependencies:
-pip3 install -r requirements.txt
+# 2. Use Python 3.10 or newer for this checkout
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 
 # 3. Flashing Tool:
 # Download STM32CubeProgrammer Linux package from ST (.tar.xz), extract, and execute SetupSTM32CubeProgrammer-*.linux
@@ -117,10 +121,16 @@ python rov.py <command> [options]
 # Linux / macOS Bash (convenience wrapper):
 ./rov <command> [options]
 
-# Optional: Install as an editable global/venv CLI tool (enables typing 'rov' anywhere):
-pip install -e .
+# Optional, from the repo root in the active virtual environment
+python -m pip install -e .
 rov <command> [options]
 ```
+
+The installed `rov` command uses the checkout where you installed it, even
+when launched from another directory. Use a separate environment for each
+worktree. To include `python-can` for the tooling suite, run
+`python -m pip install -e ".[can]"`. Keep the install editable so the command
+can read the checkout's `rov.toml`, headers, tests and build presets.
 
 ---
 

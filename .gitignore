@@ -7,6 +7,8 @@ build-native-coverage/
 bin/
 obj/
 __pycache__/
+.venv/
+*.egg-info/
 *.pyc
 *.elf
 *.bin
