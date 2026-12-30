@@ -31,3 +31,10 @@ class TestFirmwareParameters(unittest.TestCase):
     def test_missing_header_identifies_its_path(self):
         with self.assertRaisesRegex(RuntimeError, r"board\.h"):
             rov_params._load_params(self.header, ("ROV_LIMIT",))
+
+    def test_stimulus_uses_the_firmware_arming_window(self):
+        from tools.can_stimulus_pkg.constants import ESC_ARMING_SIM_MS
+
+        # Pin the agreed three seconds independently of how the tool reads it.
+        self.assertEqual(rov_params.ROV_ESC_ARMING_TIME_MS, 3000)
+        self.assertEqual(ESC_ARMING_SIM_MS, rov_params.ROV_ESC_ARMING_TIME_MS)

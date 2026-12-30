@@ -59,6 +59,7 @@ from tests.sil_stimulus.sil_test_support import (
     ThrusterSendSpy,
     require_server_executable,
 )
+from tools.rov_params import ROV_ESC_ARMING_TIME_MS, ROV_NUM_THRUSTERS
 from tools.rov_can.protocol import (
     CAN_ID_EMERGENCY_BREAK,
     CAN_ID_ENV_TELEMETRY,
@@ -109,10 +110,7 @@ def setUpModule() -> None:
         )
 
 
-NEUTRAL_PWMS = [NEUTRAL_PWM_US] * 8
-# Node 2 refuses thruster commands until ESC_ARMING_TIME_MS of virtual time has
-# elapsed (nodes/node2_control_board/Core/Src/app.c).
-ESC_ARMING_SIM_MS = 3000
+NEUTRAL_PWMS = [NEUTRAL_PWM_US] * ROV_NUM_THRUSTERS
 SIM_MS_PER_WALL_S = 0.8  # generous lower bound; the C engine sleeps 10 ms per tick
 # Long enough to span several control periods *and* the firmware heartbeat
 # window, so "the command path went quiet" cannot be a timing accident.
@@ -2371,8 +2369,8 @@ class TestDashboardHandlersAgainstServer(ServerBackedTestCase):
 
     def _wait_until_esc_armed(self) -> None:
         self._wait_for(
-            lambda: self.client.sim_time_ms >= ESC_ARMING_SIM_MS,
-            timeout_s=ESC_ARMING_SIM_MS / 1000.0 / SIM_MS_PER_WALL_S + 6.0,
+            lambda: self.client.sim_time_ms >= ROV_ESC_ARMING_TIME_MS,
+            timeout_s=ROV_ESC_ARMING_TIME_MS / 1000.0 / SIM_MS_PER_WALL_S + 6.0,
             what="the control board to finish ESC arming",
         )
 

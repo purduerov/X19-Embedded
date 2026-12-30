@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from tests.sil_companion_bridge import pi_core_sil_bridge as companion
 from tests.sil_stimulus.sil_test_support import SilServerProcess, require_server_executable
 from tools.rov_can import protocol as can
-from tools.rov_params import HEARTBEAT_TIMEOUT_S
+from tools.rov_params import HEARTBEAT_TIMEOUT_S, ROV_ESC_ARMING_TIME_MS
 
 
 def status(tick=4100, brake=False):
@@ -228,7 +228,7 @@ class TestCompanionLink(unittest.TestCase):
                         return
                 self.fail(f"Missing output at simulated {self.link.sim_time_ms} ms")
 
-            pump(lambda: self.link.sim_time_ms >= 3000, timeout=10)
+            pump(lambda: self.link.sim_time_ms >= ROV_ESC_ARMING_TIME_MS, timeout=10)
             pump(lambda: self.link.latest_node_pwms[0] > 1500, forward=1)
             self.assertTrue(self.link.send_solenoid_cmd(1))
             pump(lambda: self.link.latest_node_solenoid_mask == 1, forward=1)

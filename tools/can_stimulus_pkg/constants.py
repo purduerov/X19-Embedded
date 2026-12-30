@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Tuple
 
 from tools.rov_params import (
+    ROV_ESC_ARMING_TIME_MS,
     ROV_NUM_THRUSTERS,
     ROV_PWM_MAX_US,
     ROV_PWM_MIN_US,
@@ -26,7 +27,7 @@ PWM_MIN_US = ROV_PWM_MIN_US
 PWM_MAX_US = ROV_PWM_MAX_US
 NEUTRAL_PWMS: Tuple[int, ...] = (NEUTRAL_US,) * NUM_THRUSTERS
 COMMAND_PERIOD_S = 0.050
-ESC_ARMING_SIM_MS = 3000
+ESC_ARMING_SIM_MS = ROV_ESC_ARMING_TIME_MS
 MIN_ARMING_SAMPLES = 3
 SIM_MS_PER_WALL_S = 0.8
 SIM_WALL_SLACK_S = 6.0

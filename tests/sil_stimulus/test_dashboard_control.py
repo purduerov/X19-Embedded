@@ -59,6 +59,7 @@ from sil_dashboard_client import ControlState, SilDashboardClient  # noqa: E402
 
 from tools.rov_params import (  # noqa: E402
     HEARTBEAT_TIMEOUT_S,
+    ROV_ESC_ARMING_TIME_MS,
     ROV_NUM_THRUSTERS,
     ROV_PWM_MAX_US,
     ROV_PWM_MIN_US,
@@ -76,9 +77,6 @@ CONTROL_PERIOD_S = 0.050
 # when the newest thruster command is older than HEARTBEAT_TIMEOUT_S, so the
 # period has to fit inside that budget with margin.
 SEMANTIC_MEAN_GAP_MAX_S = HEARTBEAT_TIMEOUT_S * 0.75
-# Node 2 refuses thruster commands until ESC_ARMING_TIME_MS of virtual time has
-# elapsed (nodes/node2_control_board/Core/Src/app.c).
-ESC_ARMING_SIM_MS = 3000
 SIM_MS_PER_WALL_S = 0.8  # generous lower bound; the C engine sleeps 10 ms per 10 ms tick
 
 
@@ -679,8 +677,8 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
     def _wait_until_esc_armed(self) -> None:
         """Block until the board leaves its mandatory 3000 ms arming period."""
         self._wait_for(
-            lambda: self.client.sim_time_ms >= ESC_ARMING_SIM_MS,
-            timeout_s=ESC_ARMING_SIM_MS / 1000.0 / SIM_MS_PER_WALL_S + 6.0,
+            lambda: self.client.sim_time_ms >= ROV_ESC_ARMING_TIME_MS,
+            timeout_s=ROV_ESC_ARMING_TIME_MS / 1000.0 / SIM_MS_PER_WALL_S + 6.0,
             what="the control board to finish ESC arming",
         )
 

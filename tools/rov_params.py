@@ -10,7 +10,10 @@ _INCLUDE = Path(__file__).resolve().parents[1] / "shared" / "include"
 # Accept a complete literal definition, never the leading term of an expression.
 _DEFINE_RE = re.compile(r"\s*#define\s+(ROV_[A-Z0-9_]+)\s+\(([^)]+)\)\s*(?://.*|/\*.*\*/\s*)?")
 _REQUIRED_KEYS = (
+    "ROV_ESC_ARMING_TIME_MS",
     "ROV_HEARTBEAT_TIMEOUT_MS",
+    "ROV_NUM_SOLENOID_CHANNELS",
+    "ROV_THRUSTER_SLEW_UNITS_PER_SEC",
     "ROV_THROTTLE_MIN",
     "ROV_THROTTLE_MAX",
     "ROV_THROTTLE_STOP",

@@ -23,8 +23,6 @@
 #include <math.h>
 #include <string.h>
 
-#define ESC_ARMING_TIME_MS 3000U
-
 typedef enum { ESC_STATE_BOOT, ESC_STATE_ARMING, ESC_STATE_ACTIVE, ESC_STATE_DISARMED } esc_state_t;
 
 static esc_state_t g_esc_state = ESC_STATE_BOOT;
@@ -114,7 +112,7 @@ void node2_app_step(void) {
 
     can_service_bus_off(&g_can_recovery, current_time);
 
-    if (g_esc_state == ESC_STATE_ARMING && (uint32_t)(current_time - g_esc_arming_start_ms) >= ESC_ARMING_TIME_MS) {
+    if (g_esc_state == ESC_STATE_ARMING && (uint32_t)(current_time - g_esc_arming_start_ms) >= ROV_ESC_ARMING_TIME_MS) {
         g_esc_state = ESC_STATE_ACTIVE;
         g_last_ramp_time = current_time;
     }

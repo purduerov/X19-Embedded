@@ -72,6 +72,7 @@ from tools.rov_can.protocol import (
     CAN_ID_SIL_OUTPUT_STATUS, CAN_ID_SOLENOID_CMD, CAN_ID_THRUSTER_CMD, SIL_OUTPUT_STATUS_STRUCT, pack_sil_can_frame,
 )
 from tools.rov_can.sil import launch_server, server_executable, stop_server
+from tools.rov_params import ROV_ESC_ARMING_TIME_MS
 
 
 class TestCompanionWireFormat(unittest.TestCase):
@@ -371,10 +372,10 @@ class TestFullSystemSil(unittest.TestCase):
         self.assertLessEqual(self.bridge.latest_power.tether_voltage_mv, 56000)
 
         print("\n--- [SIL TEST 2] Checking pilot command against actual mocked PWM outputs ---")
-        armed = self._pump_until(lambda: self.bridge.sim_time_ms >= 3000, timeout_sec=10.0)
+        armed = self._pump_until(lambda: self.bridge.sim_time_ms >= ROV_ESC_ARMING_TIME_MS, timeout_sec=10.0)
         self.assertTrue(
             armed,
-            f"Control Board must complete its 3000 ms ESC arming period (SIL time: {self.bridge.sim_time_ms} ms)",
+            f"Control board still arming at {self.bridge.sim_time_ms} ms (requires {ROV_ESC_ARMING_TIME_MS} ms)",
         )
         cmd = surface_telemetry_pb2.JoystickCommand(
             timestamp_us=int(time.time() * 1e6),

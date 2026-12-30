@@ -74,6 +74,7 @@ extern "C" {
 #define ROV_POWER_TELEMETRY_FREQ_HZ   (20)
 #define ROV_USB_HUB_TELEMETRY_FREQ_HZ (5)
 
+#define ROV_ESC_ARMING_TIME_MS      (3000U) /* Node 2 holds neutral and ignores motion at startup. */
 #define ROV_HEARTBEAT_TIMEOUT_MS    (250)
 #define ROV_WATCHDOG_TIMEOUT_MS     (150)
 #define ROV_I2C_RECOVERY_TIMEOUT_MS (10)

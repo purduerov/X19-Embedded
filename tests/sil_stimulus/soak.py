@@ -21,6 +21,7 @@ from tests.sil_stimulus.sil_test_support import SilServerProcess, require_server
 from tools.rov_can import protocol as can
 from tools.rov_can.sil import listener_banner
 from tools.rov_params import (
+    ROV_ESC_ARMING_TIME_MS,
     ROV_HEARTBEAT_TIMEOUT_MS, ROV_NUM_SOLENOID_CHANNELS, ROV_NUM_THRUSTERS,
     ROV_PWM_STOP_US,
     ROV_THRUSTER_SLEW_UNITS_PER_SEC,
@@ -30,7 +31,6 @@ DEFAULT_SEED = 341
 REPORT_INTERVAL_S = 300
 MOCK_LOGIC_RAIL = (5200, 2500)  # mV, mA on the private simulator
 TICK_MS = 10
-ARMING_MS = 3000
 COMMAND_WAIT_TICKS = 1000 // TICK_MS
 NEUTRAL = [ROV_PWM_STOP_US] * ROV_NUM_THRUSTERS
 UINT32_MASK = 0xFFFFFFFF
@@ -287,9 +287,9 @@ def run(seconds: float, *, seed: int = DEFAULT_SEED, executable: Path | None = N
             # launch. Record the verified binary while the test is running.
             print(json.dumps(dict(event="soak_started", **launch), sort_keys=True), file=sys.stderr, flush=True)
             with connection(server, monitor) as (send, read):
-                if monitor.last.tick >= ARMING_MS:
+                if monitor.last.tick >= ROV_ESC_ARMING_TIME_MS:
                     raise SoakFailure("First snapshot arrived after the arming window")
-                while monitor.last.tick < ARMING_MS:
+                while monitor.last.tick < ROV_ESC_ARMING_TIME_MS:
                     if not monitor.last.neutral or monitor.last.brake:
                         raise SoakFailure(f"Unexpected output during arming: {monitor.last}")
                     read()

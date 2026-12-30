@@ -12,6 +12,7 @@ from tools.rov_can.sil import validate_port
 from .constants import (
     DEFAULT_SIL_HOST,
     DEFAULT_SIL_PORT,
+    ESC_ARMING_SIM_MS,
 )
 from .models import CheckResult, StimulusReport
 from .protocol import _raw_frame, int_literal
@@ -74,7 +75,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     parser.add_argument("--node1-env", action="store_true", help="monitor 0x210 enclosure telemetry")
-    parser.add_argument("--node2-arm", action="store_true", help="verify the 3000 ms ESC arming gate")
+    parser.add_argument("--node2-arm", action="store_true", help=f"verify the {ESC_ARMING_SIM_MS} ms ESC arming gate")
     parser.add_argument(
         "--node2-thruster",
         nargs=2,
