@@ -9,6 +9,22 @@
 
 #define ROV_TIME_SYNC_FLAG_VALID (0x02U)
 
+/* Subtract in the unsigned timestamp domain before narrowing the offset.
+ * INT64_MIN has no positive counterpart in int64_t. */
+static bool clock_difference(uint64_t a, uint64_t b, int64_t *difference) {
+    if (a >= b) {
+        if (a - b > INT64_MAX)
+            return false;
+        *difference = (int64_t)(a - b);
+    } else {
+        const uint64_t limit = (uint64_t)INT64_MAX + 1U;
+        if (b - a > limit)
+            return false;
+        *difference = b - a == limit ? INT64_MIN : -(int64_t)(b - a);
+    }
+    return true;
+}
+
 void rov_timesync_init(rov_timesync_state_t *ts) {
     if (!ts)
         return;
@@ -34,27 +50,30 @@ rov_status_t rov_timesync_process_master(rov_timesync_state_t *ts, const rov_tim
     if (ts->initial_sync_done) {
         timed_out = (local_rx_us < ts->last_sync_rx_us) ||
                     ((local_rx_us - ts->last_sync_rx_us) > (uint64_t)ROV_TIME_SYNC_TIMEOUT_MS * 1000ULL);
-        if (!timed_out && (int32_t)(sync->sync_seq - ts->last_seq) <= 0) {
+        uint32_t advance = sync->sync_seq - ts->last_seq;
+        if (!timed_out && (advance == 0U || advance > INT32_MAX)) {
             return ROV_ERR_INVALID_ARG;
         }
     }
 
     /* Target synchronized master time accounting for one-way bus propagation delay */
-    int64_t target_offset = ((int64_t)sync->master_time_us + (int64_t)ts->one_way_delay_us) - (int64_t)local_rx_us;
+    int64_t target_offset;
+    if (sync->master_time_us > UINT64_MAX - ts->one_way_delay_us ||
+        !clock_difference(sync->master_time_us + ts->one_way_delay_us, local_rx_us, &target_offset))
+        return ROV_ERR_INVALID_ARG;
 
     if (!ts->initial_sync_done || timed_out) {
         /* First sync or recovery after timeout: snap directly to master time */
         ts->clock_offset_us = target_offset;
         ts->initial_sync_done = true;
     } else {
-        /* Subsequent sync: apply slew rate limiting to guarantee strict monotonic progression */
-        int64_t diff = target_offset - ts->clock_offset_us;
-        if (diff > (int64_t)ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP) {
-            diff = (int64_t)ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP;
-        } else if (diff < -(int64_t)ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP) {
-            diff = -(int64_t)ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP;
-        }
-        ts->clock_offset_us += diff;
+        /* The distance between two valid signed offsets can require 64 unsigned bits. */
+        int64_t prior = ts->clock_offset_us;
+        if (target_offset > prior && (uint64_t)target_offset - (uint64_t)prior > ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP)
+            target_offset = prior + ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP;
+        if (target_offset < prior && (uint64_t)prior - (uint64_t)target_offset > ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP)
+            target_offset = prior - ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP;
+        ts->clock_offset_us = target_offset;
     }
 
     ts->last_sync_rx_us = local_rx_us;
@@ -84,13 +103,15 @@ rov_status_t rov_timesync_calc_latency(uint64_t t1_us, uint64_t t2_us, uint64_t 
     uint64_t rtt = total_elapsed - node_dwell;
     if (rtt > (uint64_t)UINT32_MAX)
         return ROV_ERR_INVALID_ARG;
+    /* Offset = t2 - (t1 + RTT/2). The midpoint cannot exceed t4.
+     * For odd RTT, round the signed result toward zero as in C division. */
+    uint64_t midpoint = t1_us + rtt / 2U;
+    if ((rtt & 1U) && t2_us > midpoint)
+        ++midpoint;
+    if (!clock_difference(t2_us, midpoint, offset_us))
+        return ROV_ERR_INVALID_ARG;
     *rtt_us = (uint32_t)rtt;
-    *one_way_delay_us = (uint32_t)(rtt / 2);
-
-    /* Clock offset: ((t2 - t1) - (t4 - t3)) / 2 */
-    int64_t forward_diff = (int64_t)t2_us - (int64_t)t1_us;
-    int64_t reverse_diff = (int64_t)t4_us - (int64_t)t3_us;
-    *offset_us = (forward_diff - reverse_diff) / 2;
+    *one_way_delay_us = (uint32_t)(rtt / 2U);
 
     return ROV_OK;
 }
@@ -102,7 +123,7 @@ rov_status_t rov_timesync_update_latency(rov_timesync_state_t *ts, uint32_t rtt_
     /* Exponential moving average jitter estimation */
     uint32_t delay_diff = (one_way_delay_us > ts->one_way_delay_us) ? (one_way_delay_us - ts->one_way_delay_us)
                                                                     : (ts->one_way_delay_us - one_way_delay_us);
-    ts->jitter_us = (ts->jitter_us * 3 + delay_diff) / 4;
+    ts->jitter_us = (uint32_t)(((uint64_t)ts->jitter_us * 3U + delay_diff) / 4U);
 
     ts->round_trip_us = rtt_us;
     ts->one_way_delay_us = one_way_delay_us;
@@ -114,8 +135,12 @@ uint64_t rov_timesync_get_time_us(const rov_timesync_state_t *ts, uint64_t local
     if (!ts || !rov_timesync_is_synchronized(ts, local_now_us))
         return local_now_us;
 
-    int64_t synced = (int64_t)local_now_us + ts->clock_offset_us;
-    return (synced > 0) ? (uint64_t)synced : 0ULL;
+    if (ts->clock_offset_us < 0) {
+        uint64_t magnitude = 0ULL - (uint64_t)ts->clock_offset_us;
+        return magnitude > local_now_us ? 0U : local_now_us - magnitude;
+    }
+    uint64_t advance = (uint64_t)ts->clock_offset_us;
+    return advance > UINT64_MAX - local_now_us ? UINT64_MAX : local_now_us + advance;
 }
 
 bool rov_timesync_is_synchronized(const rov_timesync_state_t *ts, uint64_t local_now_us) {

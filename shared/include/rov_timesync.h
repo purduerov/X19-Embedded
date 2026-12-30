@@ -57,7 +57,8 @@ void rov_timesync_init(rov_timesync_state_t *ts);
  * @param ts Pointer to timesync state tracker.
  * @param sync Pointer to unpacked master frame.
  * @param local_rx_us Local hardware timer timestamp at moment of frame reception.
- * @return ROV_OK on success, ROV_ERR_INVALID_ARG on null pointers.
+ * @return ROV_OK on success. Null pointers, stale sequences and unrepresentable
+ * timestamps or offsets return ROV_ERR_INVALID_ARG without refreshing the clock.
  */
 rov_status_t rov_timesync_process_master(rov_timesync_state_t *ts, const rov_time_sync_master_t *sync,
                                          uint64_t local_rx_us);
@@ -94,7 +95,8 @@ rov_status_t rov_timesync_update_latency(rov_timesync_state_t *ts, uint32_t rtt_
 /**
  * @brief Get current synchronized vehicle time in microseconds.
  *
- * Returns T_local + clock_offset_us. If synchronized is false, returns T_local.
+ * Returns the adjusted clock clamped to [0, UINT64_MAX]. If unsynchronized,
+ * returns the local timer value.
  *
  * @param ts Pointer to timesync state tracker.
  * @param local_now_us Current local hardware timer in microseconds.

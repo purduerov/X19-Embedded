@@ -131,8 +131,69 @@ void test_timesync_timeout_and_health(void) {
     printf("[PASS] test_timesync_timeout_and_health\n");
 }
 
+static void test_clock_range_and_invalid_frames(void) {
+    const uint64_t high = UINT64_C(1) << 63;
+    rov_timesync_state_t ts;
+    rov_timesync_init(&ts);
+    rov_time_sync_master_t sync = {.master_time_us = high - ts.one_way_delay_us, .sync_seq = UINT32_MAX, .flags = 2U};
+    assert(rov_timesync_process_master(&ts, &sync, 1U) == ROV_OK);
+    assert(ts.clock_offset_us == INT64_MAX);
+    assert(rov_timesync_get_time_us(&ts, 1U) == high);
+
+    /* A bad timestamp must not consume the next sequence number or refresh the timeout. */
+    sync.sync_seq = 0U;
+    sync.master_time_us = UINT64_MAX;
+    assert(rov_timesync_process_master(&ts, &sync, 2U) == ROV_ERR_INVALID_ARG);
+    sync.master_time_us -= ts.one_way_delay_us;
+    assert(rov_timesync_process_master(&ts, &sync, 2U) == ROV_ERR_INVALID_ARG);
+    assert(ts.last_seq == UINT32_MAX && ts.last_sync_rx_us == 1U && ts.clock_offset_us == INT64_MAX);
+
+    sync.master_time_us = 0U;
+    assert(rov_timesync_process_master(&ts, &sync, 100U) == ROV_OK);
+    assert(ts.clock_offset_us == INT64_MAX - ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP);
+    rov_timesync_init(&ts);
+    uint64_t now = high + ts.one_way_delay_us;
+    assert(rov_timesync_process_master(&ts, &sync, now + 1U) == ROV_ERR_INVALID_ARG);
+    assert(!ts.initial_sync_done);
+    assert(rov_timesync_process_master(&ts, &sync, now) == ROV_OK);
+    assert(ts.clock_offset_us == INT64_MIN);
+    assert(rov_timesync_get_time_us(&ts, now) == ts.one_way_delay_us);
+    ++sync.sync_seq;
+    sync.master_time_us = UINT64_MAX - ts.one_way_delay_us;
+    assert(rov_timesync_process_master(&ts, &sync, now + 1U) == ROV_OK);
+    assert(ts.clock_offset_us == INT64_MIN + ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP);
+
+    rov_timesync_init(&ts);
+    assert(rov_timesync_process_master(&ts, &sync, UINT64_MAX - 10U) == ROV_OK);
+    assert(rov_timesync_get_time_us(&ts, UINT64_MAX) == UINT64_MAX);
+}
+
+static void test_large_and_fractional_latency(void) {
+    int64_t offset = 123;
+    uint32_t rtt = 4U, delay = 2U;
+    const uint64_t high = UINT64_C(1) << 63;
+    assert(rov_timesync_calc_latency(0, high, high, 2, &offset, &rtt, &delay) == ROV_OK);
+    assert(offset == INT64_MAX && rtt == 2U && delay == 1U);
+    assert(rov_timesync_calc_latency(high, 0, 0, high, &offset, &rtt, &delay) == ROV_OK);
+    assert(offset == INT64_MIN);
+    /* Division by two rounds half a microsecond toward zero in both directions. */
+    assert(rov_timesync_calc_latency(10, 14, 14, 13, &offset, &rtt, &delay) == ROV_OK && offset == 2);
+    assert(rov_timesync_calc_latency(10, 9, 9, 13, &offset, &rtt, &delay) == ROV_OK && offset == -2);
+    assert(rov_timesync_calc_latency(0, high, high, 0, &offset, &rtt, &delay) == ROV_ERR_INVALID_ARG);
+    assert(rov_timesync_calc_latency(high + 1, 0, 0, high + 1, &offset, &rtt, &delay) == ROV_ERR_INVALID_ARG);
+    assert(offset == -2 && rtt == 3U && delay == 1U);
+
+    rov_timesync_state_t ts;
+    rov_timesync_init(&ts);
+    ts.jitter_us = UINT32_MAX;
+    assert(rov_timesync_update_latency(&ts, 90, 45) == ROV_OK);
+    assert(ts.jitter_us == (uint64_t)UINT32_MAX * 3U / 4U);
+}
+
 int main(void) {
     printf("Running Time Synchronization & Latency Unit Tests...\n");
+    test_clock_range_and_invalid_frames();
+    test_large_and_fractional_latency();
     test_timesync_initialization();
     test_timesync_master_broadcast_and_slew();
     test_timesync_two_way_latency_calculation();
