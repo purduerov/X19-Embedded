@@ -930,11 +930,13 @@ class VehicleStimulusTester:
         rate_text = f"{len(records)} frame(s) at {wall_hz:.0f} Hz wall {window.describe(duration_s)}"
         if sim_hz is not None:
             rate_text += f" ({sim_hz:.0f} Hz simulated against the 100 Hz design rate)"
+        imu_text = "IMU unavailable"
+        if last.imu_available:
+            imu_text = f"gyro=({last.gyro_x_rad_s:+.4f},{last.gyro_y_rad_s:+.4f},{last.gyro_z_rad_s:+.4f})"
         return CheckResult(
             name,
             True,
-            f"{rate_text}; depth={last.depth_meters:.3f} m imu_status=0x{last.imu_status:02X} "
-            f"gyro=({last.gyro_x_rad_s:+.4f},{last.gyro_y_rad_s:+.4f},{last.gyro_z_rad_s:+.4f})",
+            f"{rate_text}. depth={last.depth_meters:.3f} m imu_status=0x{last.imu_status:02X} {imu_text}",
         )
 
     # -- node 3: power slab -----------------------------------------------

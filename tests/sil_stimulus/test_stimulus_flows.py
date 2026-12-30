@@ -3062,6 +3062,15 @@ class TestStimulusVehicleCheckFailures(unittest.TestCase):
         self.assertFalse(result.passed)
         self.assertIn("clamps a small negative reading to 0.0", result.detail)
 
+    def test_valid_depth_does_not_turn_an_imu_placeholder_into_a_rate(self):
+        result = self._telemetry_tester(
+            CAN_ID_NAV_TELEMETRY, nav_payload(2.5, imu_status=0)
+        ).monitor_node2_depth(duration_s=0.05)
+        self.assertTrue(result.passed, result.detail)
+        self.assertIn("depth=2.500 m", result.detail)
+        self.assertIn("IMU unavailable", result.detail)
+        self.assertNotIn("gyro=(", result.detail)
+
     def test_node2_depth_fails_on_a_non_finite_reading(self):
         result = self._telemetry_tester(
             CAN_ID_NAV_TELEMETRY, nav_payload(depth_meters=float("inf"))

@@ -131,20 +131,24 @@ def decode_frame(msg_id: int, data: bytes, timestamp: float) -> None:
             nav = NavTelemetry.unpack(data)
             label = " (Legacy 33B)" if len(data) == 33 else f" [ts={nav.timestamp_us}us]"
             depth = f"{nav.depth_meters:.2f}m" if nav.depth_available else nav.depth_label.lower()
-            print(
-                f"[{ts}] [CAN 0x200] Nav{label}: Depth={depth} | "
-                f"Gyro=({nav.gyro_x_rad_s:+.2f}, {nav.gyro_y_rad_s:+.2f}, {nav.gyro_z_rad_s:+.2f}) | "
-                f"Quat=({nav.q_w:.2f}, {nav.q_x:.2f}, {nav.q_y:.2f}, {nav.q_z:.2f}) | Cal={nav.imu_status}"
-            )
+            imu = "IMU unavailable"
+            if nav.imu_available:
+                imu = (f"Gyro=({nav.gyro_x_rad_s:+.2f}, {nav.gyro_y_rad_s:+.2f}, {nav.gyro_z_rad_s:+.2f}) | "
+                       f"Quat=({nav.q_w:.2f}, {nav.q_x:.2f}, {nav.q_y:.2f}, {nav.q_z:.2f})")
+            print(f"[{ts}] [CAN 0x200] Nav{label}: Depth={depth} | {imu} | Cal={nav.imu_status}")
         else:
             print(f"[{ts}] [CAN 0x200] WARNING: Malformed Nav Telemetry packet (len={len(data)}, expected 48, 41 or 33)")
 
     elif msg_id == CAN_ID_ENV_TELEMETRY:
         if len(data) in (17, 20):
             env = EnvTelemetry.unpack(data)
+            measurements = "BME280 unavailable"
+            if env.measurement_available:
+                measurements = (f"P={env.pressure_hpa:6.1f}hPa | Hum={env.humidity_pct:4.1f}% | "
+                                f"Temp={env.temperature_c:4.1f}C")
             print(
-                f"[{ts}] [CAN 0x210] Env: P={env.pressure_hpa:6.1f}hPa | Hum={env.humidity_pct:4.1f}% | "
-                f"Temp={env.temperature_c:4.1f}C | Rail={env.rail_voltage_mv/1000.0:4.2f}V "
+                f"[{ts}] [CAN 0x210] Env: {measurements} | Leak=0x{env.leak_flags:02X} | "
+                f"Rail={env.rail_voltage_mv/1000.0:4.2f}V "
                 f"@ {env.rail_current_ma}mA | Vacuum={env.vacuum_label} | Status={env.enclosure_status}"
             )
         else:
@@ -154,10 +158,11 @@ def decode_frame(msg_id: int, data: bytes, timestamp: float) -> None:
         if len(data) == 20:
             power = PowerTelemetry.unpack(data)
             bricks = ", ".join(f"{current}mA" for current in power.v12_current_ma)
+            warning = " | Node 3 fault, zero values may be missing readings" if power.faulted else ""
             print(
                 f"[{ts}] [CAN 0x300] Power: Tether={power.tether_voltage_mv/1000.0:4.1f}V "
                 f"@ {power.tether_current_ma/1000.0:4.1f}A | 5V Rail={power.v5_voltage_mv/1000.0:4.2f}V | "
-                f"Bricks=[{bricks}] | MaxTemp={power.pcb_temp_c_tenths/10.0:.1f}C | Flags=0x{power.status_flags:04X}"
+                f"Bricks=[{bricks}] | MaxTemp={power.pcb_temp_c_tenths/10.0:.1f}C | Flags=0x{power.status_flags:04X}{warning}"
             )
         else:
             print(f"[{ts}] [CAN 0x300] WARNING: Malformed Power Telemetry packet (len={len(data)}, expected 20)")

@@ -143,6 +143,22 @@ class TestCanSniffer(unittest.TestCase):
                 sniffer.decode_msg(can.Message(arbitration_id=arb_id, data=packet, is_extended_id=False, is_fd=True))
                 self.assertIn(text, out.getvalue())
 
+    def test_unavailable_imu_does_not_hide_depth_or_print_a_fallback_pose(self):
+        for status, w, rate in ((0, 1, 0), (3, 0, 0), (3, 1, float("inf")), (1, float("nan"), 0)):
+            data = struct.pack("<Q8fBB6x", 10, w, 0, 0, 0, rate, 0, 0, 1.25, status, 1)
+            with self.subTest(data=data), redirect_stdout(io.StringIO()) as out:
+                sniffer.decode_frame(0x200, data, 0)
+                self.assertIn("Depth=1.25m", out.getvalue())
+                self.assertIn("IMU unavailable", out.getvalue())
+                self.assertNotIn("Quat=", out.getvalue())
+
+    def test_zeroes_on_a_fault_are_not_confirmed_readings(self):
+        with redirect_stdout(io.StringIO()) as out:
+            sniffer.decode_frame(0x300, bytes(18) + bytes([1, 0]), 0)
+            self.assertIn("Flags=0x0001", out.getvalue())
+            self.assertIn("zero", out.getvalue())
+            self.assertIn("missing", out.getvalue())
+
     def test_enclosure_distinguishes_invalid_readings_from_freezing_temperature(self):
         for p, h, t, flags, expected in (
             (0, 0, 0, 0, "BME280 unavailable"),
@@ -158,6 +174,9 @@ class TestCanSniffer(unittest.TestCase):
                     self.assertIn(expected, out.getvalue())
                     if expected != "Status=OK":
                         self.assertNotIn("Status=OK", out.getvalue())
+                        self.assertNotIn("Temp=", out.getvalue())
+                    else:
+                        self.assertIn("Temp= 0.0C", out.getvalue())
 
     @requires_can
     def test_open_failure_returns_nonzero_and_reports_interface(self):

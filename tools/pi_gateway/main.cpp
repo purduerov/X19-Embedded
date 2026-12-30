@@ -109,6 +109,14 @@ class ThrusterKinematics {
     }
 };
 
+// A failed acquisition leaves an identity pose and zero rates on the wire.
+// Keep valid depth available independently, as in the Python monitors.
+static bool imu_available(const rov_nav_telemetry_t &nav) {
+    const float norm = std::hypot(std::hypot(nav.q_w, nav.q_x), std::hypot(nav.q_y, nav.q_z));
+    return nav.imu_status != 0 && std::isfinite(norm) && norm > 1e-5f && std::isfinite(nav.gyro_x_rad_s) &&
+           std::isfinite(nav.gyro_y_rad_s) && std::isfinite(nav.gyro_z_rad_s);
+}
+
 static volatile std::sig_atomic_t interrupted = 0;
 static void interrupt_handler(int) {
     interrupted = 1;
@@ -151,6 +159,10 @@ class PiGateway {
                     std::printf("[NAV 0x200] Depth: %s",
                                 latest_nav.depth_status == ROV_DEPTH_PENDING ? "pending" : "unavailable");
                 }
+                if (!imu_available(latest_nav)) {
+                    std::printf(" | IMU unavailable (status %u)\n", static_cast<unsigned>(latest_nav.imu_status));
+                    return;
+                }
                 std::printf(" | Gyro: (%+5.2f, %+5.2f, %+5.2f) | Quat: (%4.2f, %4.2f, %4.2f, "
                             "%4.2f)\n",
                             static_cast<double>(latest_nav.gyro_x_rad_s), static_cast<double>(latest_nav.gyro_y_rad_s),
@@ -161,21 +173,30 @@ class PiGateway {
         } else if (frame.id == ROV_CAN_ID_ENV_TELEMETRY) {
             rov_env_telemetry_t latest_env{};
             if (rov_can_unpack_env_telemetry(frame.data, frame.len, &latest_env) == ROV_OK) {
-                std::printf(
-                    "[ENV 0x210] Press: %6.1fhPa | Hum: %4.1f%% | Temp: %4.1fC | Leak: 0x%02X | 5V Rail: %4.2fV\n",
-                    static_cast<double>(latest_env.pressure_hpa), static_cast<double>(latest_env.humidity_pct),
-                    static_cast<double>(latest_env.temperature_c), latest_env.leak_flags,
-                    static_cast<double>(latest_env.rail_voltage_mv) / 1000.0);
+                if (latest_env.vacuum_state != ROV_VAC_UNAVAILABLE && std::isfinite(latest_env.pressure_hpa) &&
+                    latest_env.pressure_hpa > 0.0f && latest_env.humidity_pct >= 0.0f &&
+                    latest_env.humidity_pct <= 100.0f && std::isfinite(latest_env.temperature_c)) {
+                    std::printf("[ENV 0x210] Press: %6.1fhPa | Hum: %4.1f%% | Temp: %4.1fC",
+                                static_cast<double>(latest_env.pressure_hpa),
+                                static_cast<double>(latest_env.humidity_pct),
+                                static_cast<double>(latest_env.temperature_c));
+                } else {
+                    std::printf("[ENV 0x210] BME280 unavailable");
+                }
+                std::printf(" | Leak: 0x%02X | 5V Rail: %4.2fV\n", static_cast<unsigned>(latest_env.leak_flags),
+                            static_cast<double>(latest_env.rail_voltage_mv) / 1000.0);
             }
         } else if (frame.id == ROV_CAN_ID_POWER_TELEMETRY) {
             rov_power_telemetry_t latest_power{};
             if (rov_can_unpack_power_telemetry(frame.data, frame.len, &latest_power) == ROV_OK) {
-                std::printf("[PWR 0x300] Tether: %4.1fV @ %4.1fA | 5V: %4.2fV | Max Temp: %4.1fC | Flags: 0x%04X\n",
+                std::printf("[PWR 0x300] Tether: %4.1fV @ %4.1fA | 5V: %4.2fV | Max Temp: %4.1fC | Flags: 0x%04X%s\n",
                             static_cast<double>(latest_power.tether_voltage_mv) / 1000.0,
                             static_cast<double>(latest_power.tether_current_ma) / 1000.0,
                             static_cast<double>(latest_power.v5_voltage_mv) / 1000.0,
                             static_cast<double>(latest_power.pcb_temp_c) / 10.0,
-                            static_cast<unsigned>(latest_power.status_flags));
+                            static_cast<unsigned>(latest_power.status_flags),
+                            (latest_power.status_flags & 1U) ? " | Node 3 fault, zero values may be missing readings"
+                                                             : "");
             }
         }
     }

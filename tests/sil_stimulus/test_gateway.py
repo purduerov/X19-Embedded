@@ -77,6 +77,31 @@ class TestGateway(unittest.TestCase):
     def test_idle_observer_never_feeds_the_watchdog(self):
         self.assertEqual(self._capture("--cycles", "3"), [])
 
+    def test_verbose_output_distinguishes_missing_sensors_from_stationary_readings(self):
+        frames = [
+            can.pack_sil_can_frame(0x200, struct.pack("<Q8fBB6x", 100, w, 0, 0, 0, rate, 0, 0, 2.5, imu, 1))
+            for w, rate, imu in ((1, 0, 0), (0, 0, 3), (1, float("inf"), 3), (1, 0, 3))
+        ]
+        frames.append(can.pack_sil_can_frame(0x210, bytes(12) + bytes([2]) + bytes(7)))
+        frames.append(can.pack_sil_can_frame(0x300, bytes(18) + bytes([1, 0])))
+        self.listener.listen()
+        with subprocess.Popen([self.gateway, "--sil", f"127.0.0.1:{self.port}", "--verbose",
+                               "--cycles", "20", "--rate", "20"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+            conn, _ = self.listener.accept()
+            with conn:
+                conn.sendall(b"".join(frames))
+                out, err = process.communicate(timeout=4)
+            self.assertEqual(process.returncode, 0, out + err)
+        self.assertEqual(out.count("2.50m"), 4, out)
+        self.assertEqual(out.count("IMU unavailable"), 3, out)
+        self.assertEqual(out.count("Quat:"), 1, out)
+        self.assertIn("BME280 unavailable", out)
+        self.assertIn("Leak: 0x02", out)
+        self.assertIn("Flags: 0x0001", out)
+        self.assertIn("zero", out)
+        self.assertIn("missing", out)
+
     def test_early_exit_releases_exactly_once(self):
         self.assertEqual(self._capture("--cycles", "1", *self.THRUST), [self.FORWARD, self.NEUTRAL])
 
