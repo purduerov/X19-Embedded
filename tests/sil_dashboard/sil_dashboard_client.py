@@ -24,17 +24,14 @@ from tools.rov_params import (  # noqa: E402
     ROV_PWM_STOP_US,
 )
 
-# Optional read-only import of compiled Protobuf definitions if present
-PROTO_DIR = os.path.abspath(os.path.join(REPO_ROOT, "..", "X19-Core", "src", "protocols", "python"))
-if os.path.exists(PROTO_DIR) and PROTO_DIR not in sys.path:
-    sys.path.insert(0, PROTO_DIR)
+from tests.sil_companion_bridge.workspace_paths import load_core_schema
 
-HAVE_PROTOBUF = False
 try:
-    import telemetry_pb2
-    HAVE_PROTOBUF = True
-except Exception:
+    telemetry_pb2 = load_core_schema()
+except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+    # A single-repo checkout can still display decoded readings and controls.
     telemetry_pb2 = None
+HAVE_PROTOBUF = telemetry_pb2 is not None
 
 from tools.rov_can.protocol import (
     conflicting_solenoid_valve,
@@ -62,6 +59,7 @@ from tools.rov_can.protocol import (
     unpack_sil_output_status,
 )
 from tools.rov_can.pacing import ControlStop
+from tools.rov_can.sil_telemetry import SIM_GRAVITY_Z, SLOW_STREAM_TIMEOUT_S, sample_time_us, sensor_data
 from tools.rov_can.sil import SERVER_START_TIMEOUT_S, launch_server, server_executable, stop_server
 
 # --- Deadman control constants -------------------------------------------------
@@ -144,8 +142,8 @@ def _stream_age(client: "SilDashboardClient", can_id: int) -> Optional[float]:
 def _stale_after(can_id: int) -> float:
     return {
         CAN_ID_NAV_TELEMETRY: 0.5,
-        CAN_ID_ENV_TELEMETRY: 2.5,
-        CAN_ID_POWER_TELEMETRY: 2.5,
+        CAN_ID_ENV_TELEMETRY: SLOW_STREAM_TIMEOUT_S,
+        CAN_ID_POWER_TELEMETRY: SLOW_STREAM_TIMEOUT_S,
         CAN_ID_SIL_OUTPUT_STATUS: HEARTBEAT_TIMEOUT_S,
     }.get(can_id, 2.0)
 
@@ -153,6 +151,8 @@ def _stale_after(can_id: int) -> float:
 def stream_age_label(client: "SilDashboardClient", can_id: int) -> str:
     """Age of the latest sample. Output time advances only with the SIL clock."""
     age = _stream_age(client, can_id)
+    if can_id in client.invalid_streams:
+        return "invalid frame" if age is None else f"invalid frame · last valid {age:.2f}s ago"
     if age is None:
         return "waiting"
     stale = age > _stale_after(can_id) or not client.connected
@@ -161,7 +161,8 @@ def stream_age_label(client: "SilDashboardClient", can_id: int) -> str:
 
 def stream_is_current(client: "SilDashboardClient", can_id: int) -> bool:
     age = _stream_age(client, can_id)
-    return age is not None and age <= _stale_after(can_id) and client.connected
+    return (can_id not in client.invalid_streams and age is not None
+            and age <= _stale_after(can_id) and client.connected)
 
 
 def output_status_is_current(client: "SilDashboardClient") -> bool:
@@ -255,6 +256,9 @@ class SilDashboardClient:
         self.last_solenoid_refusal: Optional[str] = None
         self.sim_time_ms = 0
         self.last_rx_monotonic: Dict[int, float] = {}
+        # A malformed frame invalidates the live reading but preserves the
+        # age of the last decoded sample for diagnostics.
+        self.invalid_streams: set[int] = set()
         self.nav_data: Optional[NavTelemetry] = None
         self.env_data: Optional[EnvTelemetry] = None
         self.power_data: Optional[PowerTelemetry] = None
@@ -278,14 +282,36 @@ class SilDashboardClient:
             "timestamp_us": 0,
             "depth": None,
             "temp": None,
-            "gyro_x": 0.0,
-            "gyro_y": 0.0,
-            "gyro_z": 0.0,
+            "gyro_x": None,
+            "gyro_y": None,
+            "gyro_z": None,
             "accel_x": 0.0,
             "accel_y": 0.0,
-            "accel_z": 9.81,
+            "accel_z": SIM_GRAVITY_Z,
             "raw_hex": "",
+            "raw_bytes": b"",
         }
+
+    def _sensor_preview(self, nav: NavTelemetry) -> Dict[str, Any]:
+        preview = self._empty_preview()
+        preview["timestamp_us"] = sample_time_us(nav)
+        if nav.depth_available:
+            preview["depth"] = nav.depth_meters
+        if nav.imu_available:
+            preview.update(gyro_x=nav.gyro_x_rad_s, gyro_y=nav.gyro_y_rad_s, gyro_z=nav.gyro_z_rad_s)
+        env = self.env_data
+        if environment_available(self, env):
+            preview["temp"] = env.temperature_c
+        if HAVE_PROTOBUF and telemetry_pb2:
+            try:
+                message = sensor_data(telemetry_pb2, nav, preview["temp"], preview["timestamp_us"])
+                if message is not None:
+                    raw = message.SerializeToString()
+                    preview.update(raw_bytes=raw, raw_hex=raw.hex(" ").upper())
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                # An incompatible optional schema must not interrupt output feedback.
+                pass
+        return preview
 
     def restart_engine(self, settle_s: float = 0.3) -> bool:
         """Restart and reconnect as one operation across dashboard sessions."""
@@ -362,6 +388,7 @@ class SilDashboardClient:
             with self.lock:
                 self.sock = sock
                 self.last_rx_monotonic.clear()
+                self.invalid_streams.clear()
                 self.nav_data = self.env_data = self.power_data = None
                 self.history_depth.clear()
                 self.history_time.clear()
@@ -912,9 +939,16 @@ class SilDashboardClient:
                         try:
                             nav = NavTelemetry.unpack(payload)
                         except ValueError:
+                            self.invalid_streams.add(can_id)
+                            self.nav_data = None
+                            self.pipeline_core_to_surface = self._empty_preview()
                             continue
-                        self.nav_data = nav
-                        summary = f"Depth: {nav.depth_label}, YawRate: {nav.gyro_z_rad_s:.3f}rad/s, Q:({nav.q_w:.2f},{nav.q_x:.2f},{nav.q_y:.2f},{nav.q_z:.2f})"
+                        summary = f"Depth: {nav.depth_label}"
+                        if nav.imu_available:
+                            summary += (f", YawRate: {nav.gyro_z_rad_s:.3f} rad/s, "
+                                        f"Q:({nav.q_w:.2f},{nav.q_x:.2f},{nav.q_y:.2f},{nav.q_z:.2f})")
+                        else:
+                            summary += ", IMU unavailable"
                         if nav.depth_available:
                             self.history_depth.append(nav.depth_meters)
                             self.history_time.append(time.time())
@@ -922,48 +956,16 @@ class SilDashboardClient:
                                 self.history_depth.pop(0)
                                 self.history_time.pop(0)
 
-                        # Update pipeline Core -> Surface translation
-                        raw_bytes = b""
-                        raw_hex = ""
-                        depth_val = nav.depth_meters if nav.depth_available else None
-                        env = self.env_data
-                        temp_val = env.temperature_c if environment_available(self, env) else None
-                        gx, gy, gz = nav.gyro_x_rad_s, nav.gyro_y_rad_s, nav.gyro_z_rad_s
-                        ts_us = int(time.time() * 1e6)
-
-                        if nav.depth_available and temp_val is not None and HAVE_PROTOBUF and telemetry_pb2:
-                            try:
-                                sdata = telemetry_pb2.SensorData(
-                                    timestamp_us=ts_us,
-                                    depth=depth_val,
-                                    temperature=temp_val,
-                                    angular_velocity=telemetry_pb2.Vector3D(x=gx, y=gy, z=gz),
-                                    acceleration=telemetry_pb2.Vector3D(x=0.0, y=0.0, z=9.81),
-                                )
-                                raw_bytes = sdata.SerializeToString()
-                                raw_hex = " ".join(f"{b:02X}" for b in raw_bytes)
-                            except Exception:
-                                pass
-
+                        preview = self._sensor_preview(nav)
                         with self.lock:
-                            self.pipeline_core_to_surface = {
-                                "timestamp_us": ts_us,
-                                "depth": depth_val,
-                                "temp": temp_val,
-                                "gyro_x": gx,
-                                "gyro_y": gy,
-                                "gyro_z": gz,
-                                "accel_x": 0.0,
-                                "accel_y": 0.0,
-                                "accel_z": 9.81,
-                                "raw_hex": raw_hex,
-                                "raw_bytes": raw_bytes,
-                            }
+                            self.nav_data = nav
+                            self.pipeline_core_to_surface = preview
 
                     elif can_id == CAN_ID_ENV_TELEMETRY:
                         try:
                             env = EnvTelemetry.unpack(payload)
                         except ValueError:
+                            self.invalid_streams.add(can_id)
                             continue
                         self.env_data = env
                         summary = f"Pres: {env.pressure_hpa:.1f}hPa, Hum: {env.humidity_pct:.1f}%, Leak: 0x{env.leak_flags:02X}"
@@ -971,6 +973,7 @@ class SilDashboardClient:
                         try:
                             pwr = PowerTelemetry.unpack(payload)
                         except ValueError:
+                            self.invalid_streams.add(can_id)
                             continue
                         self.power_data = pwr
                         summary = (
@@ -988,6 +991,7 @@ class SilDashboardClient:
 
                     if can_id != CAN_ID_SIL_OUTPUT_STATUS:
                         self.last_rx_monotonic[can_id] = time.monotonic()
+                        self.invalid_streams.discard(can_id)
                     self._record_packet("STM32 -> Core", can_id, payload, summary)
 
                 # Process the whole batch, including any stop alert following

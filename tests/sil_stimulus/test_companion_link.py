@@ -1,6 +1,7 @@
 """Exercise companion control and reconnects without a sibling checkout or ZMQ."""
 
 import socket
+import struct
 import time
 import unittest
 from types import SimpleNamespace
@@ -45,6 +46,51 @@ class TestCompanionLink(unittest.TestCase):
 
     def feedback(self, tick=4100, brake=False):
         self.link._process_can_frame(can.CAN_ID_SIL_OUTPUT_STATUS, status(tick, brake))
+
+    def test_sensor_data_waits_for_a_current_temperature_on_this_connection(self):
+        nav = struct.pack("<Q8fBB6x", 45000, 1, 0, 0, 0, 0, 0, 0, 2, 3, 1)
+        freezing = struct.pack("<3fBHHB2x", 1000, 40, 0, 0, 5200, 500, 0)
+        with patch.object(companion.time, "monotonic", return_value=10.0) as now:
+            self.link._process_can_frame(0x200, nav)
+            self.assertEqual(self.link.latest_depth, 2.0)
+            self.assertIsNone(self.link.latest_temp)
+            self.link.telemetry_pub.publish.assert_not_called()
+            self.link._process_can_frame(0x210, freezing)
+            self.link._process_can_frame(0x200, nav)
+            msg = self.link.telemetry_pub.publish.call_args.args[0]
+            self.assertEqual((msg.temperature, msg.timestamp_us, msg.acceleration.z), (0.0, 45000, -9.81))
+            self.assertIsNone(self.link.latest_latency_us)  # Sim clock and host epoch have different origins.
+            now.return_value += 2.51
+            self.link._process_can_frame(0x200, nav)
+            self.assertIsNone(self.link.latest_temp)
+            for invalid in (bytes(20), freezing[:-1], freezing[:17] + bytes([5, 0, 0])):
+                self.link._process_can_frame(0x210, freezing)
+                self.link._process_can_frame(0x210, invalid)
+                self.link._process_can_frame(0x200, nav)
+                self.assertIsNone(self.link.latest_temp)
+            self.link._process_can_frame(0x210, freezing)
+            self.link._disconnect()
+            self.assertIsNone(self.link.latest_env)
+            self.assertIsNone(self.link.latest_depth)
+            self.link._process_can_frame(0x200, nav)
+            self.link.telemetry_pub.publish.assert_called_once()
+
+    def test_invalid_imu_does_not_publish_a_fallback_pose_or_erase_valid_depth(self):
+        self.link.imu_pub = Mock()
+        self.link._messages.ImuData = self.link._messages.Quaternion = SimpleNamespace
+        self.link._process_can_frame(0x210, struct.pack("<3fBHHB2x", 1013, 40, 25, 0, 5200, 500, 0))
+        for calibration, w, rate in ((0, 1, 0), (3, 0, 0), (3, float("nan"), 0), (3, 1, float("inf"))):
+            packet = struct.pack("<Q8fBB6x", 45000, w, 0, 0, 0, rate, 0, 0, 4, calibration, 1)
+            self.link._process_can_frame(0x200, packet)
+            self.assertEqual(self.link.latest_depth, 4.0)
+            self.link.imu_pub.publish.assert_not_called()
+            self.link.telemetry_pub.publish.assert_not_called()
+        valid = struct.pack("<Q8fBB6x", 55000, 1, 0, 0, 0, 0, 0, 0, 4, 3, 1)
+        self.link._process_can_frame(0x200, valid)
+        self.link.imu_pub.publish.assert_called_once()
+        self.link.telemetry_pub.publish.assert_called_once()
+        self.link._process_can_frame(0x200, valid[:-1])
+        self.assertIsNone(self.link.latest_depth)
 
     def pair(self):
         sock, peer = socket.socketpair()

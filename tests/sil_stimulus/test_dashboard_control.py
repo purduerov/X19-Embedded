@@ -19,6 +19,7 @@ Run from the repository root::
 import io
 import signal
 import socket
+import struct
 import sys
 import threading
 import time
@@ -166,6 +167,37 @@ class TestDashboardControlStateMachine(unittest.TestCase):
             self.assertTrue(self.client.send_surface_pilot_command(0.2, 0.0, 0.0, 0.0))
         self.assertEqual(self.client.pipeline_surface_cmd["raw_bytes"], b"")
         self.assertEqual(self.client.pipeline_surface_cmd["raw_hex"], "")
+
+    def test_sensor_preview_uses_vehicle_time_and_skips_unusable_inputs(self):
+        env = pack_sil_can_frame(0x210, struct.pack("<3fBHHB2x", 1000, 40, 0, 0, 5200, 500, 0))
+        for imu, broken_env in ((3, False), (0, False), (3, True)):
+            with self.subTest(imu=imu, broken_env=broken_env):
+                nav = struct.pack("<Q8fBB6x", 76000, 1, 0, 0, 0, 1, 2, 3, 4, imu, 1)
+                frames = env + (pack_sil_can_frame(0x210, b"short") if broken_env else b"")
+                client = SilDashboardClient()
+                client.sock = Mock()
+                client.connected = client.running = True
+                client.sock.recv.side_effect = [frames + pack_sil_can_frame(0x200, nav), b""]
+                messages = Mock()
+                messages.SensorData.return_value.SerializeToString.return_value = b"sample"
+                with (
+                    patch("sil_dashboard_client.select.select", return_value=([client.sock], [], [])),
+                    patch("sil_dashboard_client.HAVE_PROTOBUF", True),
+                    patch("sil_dashboard_client.telemetry_pb2", messages),
+                ):
+                    client._rx_loop()
+                preview = client.pipeline_core_to_surface
+                self.assertEqual(preview["timestamp_us"], 76000)
+                self.assertEqual(preview["depth"], 4)
+                self.assertEqual(preview["accel_z"], -9.81)
+                if not imu or broken_env:
+                    messages.SensorData.assert_not_called()
+                    self.assertFalse(preview["raw_bytes"])
+                    self.assertIsNone(preview["gyro_z"] if not imu else preview["temp"])
+                else:
+                    self.assertEqual(preview["raw_bytes"], b"sample")
+                    self.assertEqual(messages.SensorData.call_args.kwargs["temperature"], 0)
+                    self.assertEqual(messages.SensorData.call_args.kwargs["timestamp_us"], 76000)
 
     def test_external_stop_blocks_held_thrust_and_valves_without_faking_readback(self):
         from tools.rov_can.protocol import SIL_OUTPUT_STATUS_STRUCT, pack_sil_can_frame

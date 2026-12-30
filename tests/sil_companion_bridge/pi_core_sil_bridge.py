@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 from tests.sil_companion_bridge.workspace_paths import find_x19_repo_dir
 from tools.rov_params import HEARTBEAT_TIMEOUT_S, ROV_NUM_THRUSTERS, ROV_PWM_STOP_US
 from tools.rov_can.sil import validate_port
+from tools.rov_can.sil_telemetry import SIM_GRAVITY_Z, SLOW_STREAM_TIMEOUT_S, sample_time_us, sensor_data
 from tools.rov_can.protocol import (
     CAN_ID_EMERGENCY_BREAK,
     EMERGENCY_FRAME,
@@ -126,11 +127,24 @@ class PiCoreSilBridge:
         self.nav_count = 0
         self.env_count = 0
         self.power_count = 0
+        self._clear_telemetry()
+        self._rx_buf = bytearray()
+
+    def _clear_telemetry(self):
         self.latest_depth = None
-        self.latest_temp = 0.0
+        self._env_received_at: Optional[float] = None
         self.latest_env: Optional[EnvTelemetry] = None
         self.latest_power: Optional[PowerTelemetry] = None
-        self._rx_buf = bytearray()
+        # A simulator timestamp and Unix time have no shared origin.
+        self.latest_latency_us = None
+
+    @property
+    def latest_temp(self) -> Optional[float]:
+        env = self.latest_env
+        if (env is not None and env.measurement_available and self._env_received_at is not None
+                and time.monotonic() - self._env_received_at <= SLOW_STREAM_TIMEOUT_S):
+            return env.temperature_c
+        return None
 
     def _reset_commands(self):
         self.latest_pwms = [ROV_PWM_STOP_US] * ROV_NUM_THRUSTERS
@@ -150,6 +164,7 @@ class PiCoreSilBridge:
         self._pending_pilot = None
         self._discard_pilot_backlog = True
         self._rx_buf.clear()
+        self._clear_telemetry()
         self._reset_commands()
         if previous is not None:
             try:
@@ -313,35 +328,21 @@ class PiCoreSilBridge:
             try:
                 nav = NavTelemetry.unpack(payload)
             except (ValueError, struct.error):
+                self.latest_depth = None
                 return
             self.nav_count += 1
             self.latest_depth = nav.depth_meters if nav.depth_available else None
 
-            # Compute transport latency and propagate synchronized timestamp
-            pi_now_us = int(time.time() * 1e6)
-            ts_us = nav.timestamp_us if nav.timestamp_us > 0 else pi_now_us
-            latency_us = pi_now_us - nav.timestamp_us if nav.timestamp_us > 0 else 0
-            self.latest_latency_us = latency_us
-
-            # SensorData has no validity field. Skip the depth-bearing message
-            # until there is a measurement. The IMU topic remains independent.
-            if nav.depth_available:
-                msg = self._messages.SensorData(
-                    timestamp_us=ts_us,
-                    acceleration=self._messages.Vector3D(x=0.0, y=0.0, z=-9.81),
-                    angular_velocity=self._messages.Vector3D(
-                        x=nav.gyro_x_rad_s, y=nav.gyro_y_rad_s, z=nav.gyro_z_rad_s
-                    ),
-                    depth=nav.depth_meters,
-                    temperature=self.latest_temp,
-                )
+            ts_us = sample_time_us(nav)
+            msg = sensor_data(self._messages, nav, self.latest_temp, ts_us)
+            if msg is not None:
                 self.telemetry_pub.publish(msg)
 
-            # If ImuData protobuf message is supported, also publish to "imu" topic
-            if self.imu_pub is not None:
+            # The separate IMU topic does not depend on depth or temperature.
+            if self.imu_pub is not None and nav.imu_available:
                 imu_msg = self._messages.ImuData(
                     timestamp_us=ts_us,
-                    acceleration=self._messages.Vector3D(x=0.0, y=0.0, z=-9.81),
+                    acceleration=self._messages.Vector3D(x=0.0, y=0.0, z=SIM_GRAVITY_Z),
                     angular_velocity=self._messages.Vector3D(
                         x=nav.gyro_x_rad_s, y=nav.gyro_y_rad_s, z=nav.gyro_z_rad_s
                     ),
@@ -355,10 +356,11 @@ class PiCoreSilBridge:
             try:
                 env = EnvTelemetry.unpack(payload)
             except (ValueError, struct.error):
+                self._env_received_at = None
                 return
             self.env_count += 1
             self.latest_env = env
-            self.latest_temp = env.temperature_c
+            self._env_received_at = time.monotonic()
 
         elif can_id == CAN_ID_POWER_TELEMETRY:
             try:

@@ -53,6 +53,20 @@ class TestCompanionWorkspace(unittest.TestCase):
         with self.assertRaisesRegex(FileNotFoundError, "telemetry_pb2.py"):
             workspace_paths.find_x19_repo_dir("X19-Core")
 
+    def test_dashboard_uses_the_selected_schema_without_a_messaging_install(self):
+        schema = self.core / "src/protocols/python/telemetry_pb2.py"
+        schema.write_text("source = 'selected'\n", encoding="utf-8")
+        (self.core / "src/python/messaging").rmdir()
+        original = list(sys.path)
+        with patch.dict(sys.modules, telemetry_pb2=object()):
+            self.assertEqual(workspace_paths.load_core_schema().source, "selected")
+        self.assertEqual(sys.path, original)
+        with self.assertRaises(FileNotFoundError):
+            workspace_paths.find_x19_repo_dir("X19-Core")
+        with patch.dict(os.environ, X19_CORE_DIR=str(self.root / "missing")):
+            with self.assertRaisesRegex(FileNotFoundError, "X19_CORE_DIR"):
+                workspace_paths.load_core_schema()
+
     def test_worktree_gitdir_can_be_relative_to_the_git_file(self):
         checkout = self.root / "linked/tree"
         script = checkout / "tests/sil_companion_bridge/workspace_paths.py"

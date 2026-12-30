@@ -325,6 +325,16 @@ class NavTelemetry:
     depth_status: int = 0  # legacy (0), valid (1), pending (2), unavailable (3)
 
     @property
+    def imu_available(self) -> bool:
+        """Node 2 sends status zero with an identity pose if acquisition fails."""
+        quat = (self.q_w, self.q_x, self.q_y, self.q_z)
+        rates = (self.gyro_x_rad_s, self.gyro_y_rad_s, self.gyro_z_rad_s)
+        # Match imu_state_valid in drivers/src/imu_attitude.c. A zero rate
+        # is valid while stationary, but a zero quaternion has no orientation.
+        return (self.imu_status != 0 and all(map(math.isfinite, (*quat, *rates)))
+                and math.hypot(*quat) > 1e-5)
+
+    @property
     def depth_available(self) -> bool:
         return self.depth_status in (0, 1) and math.isfinite(self.depth_meters) and self.depth_meters >= 0.0
 
@@ -374,7 +384,7 @@ class EnvTelemetry:
         # Node 1 sends zero pressure on failure. Zero humidity or temperature
         # can be real, so those fields cannot identify missing samples alone.
         return (
-            math.isfinite(self.pressure_hpa) and self.pressure_hpa > 0
+            self.vacuum_state != 5 and math.isfinite(self.pressure_hpa) and self.pressure_hpa > 0
             and 0 <= self.humidity_pct <= 100 and math.isfinite(self.temperature_c)
         )
 
@@ -382,7 +392,7 @@ class EnvTelemetry:
     def enclosure_status(self) -> str:
         if self.leak_flags:
             return "LEAK ALERT!"
-        if not self.measurement_available or self.vacuum_state == 5:
+        if not self.measurement_available:
             return "BME280 unavailable"
         if self.vacuum_state == 4:
             return "Vacuum test failed"

@@ -2285,6 +2285,7 @@ class TestDashboardClientStreamResync(unittest.TestCase):
         self.assertFalse(self.rx.is_alive())
         self.assertEqual(self.client.frame_count, 5)
         self.assertEqual(self.client.last_rx_monotonic, previous)
+        self.assertEqual(self.client.invalid_streams, {0x200, 0x210, 0x300})
 
     def test_an_undecodable_payload_is_dropped_and_the_next_frame_survives(self) -> None:
         """
@@ -2517,6 +2518,7 @@ class _StreamlitFakeClient(_RecordingClient):
         self.emergency_break_tripped = False
         self.emergency_break_requested = False
         self.last_rx_monotonic: dict = {}
+        self.invalid_streams = set()
         self.pipeline_core_to_surface = {
             "depth": 0.0, "temp": 0.0, "gyro_x": 0.0, "gyro_y": 0.0, "gyro_z": 0.0,
             "accel_x": 0.0, "accel_y": 0.0, "accel_z": 9.81, "timestamp_us": 0,
@@ -2874,6 +2876,26 @@ class TestDashboardUiThroughStreamlit(unittest.TestCase):
                 self.assertNotIn("48.0 V @ 2.0 A", tables)
                 self.assertNotIn("4.25", tables)
                 self.assertNotIn("AB CD EF", code)
+
+    def test_missing_imu_keeps_depth_visible_without_showing_an_identity_pose(self):
+        self._run()
+        self._disable_auto_refresh()
+        self.client.engage(ControlState.ARMED)
+        self.client.nav_data = NavTelemetry(1, 0, 0, 0, 0, 0, 0, 4.25, 0)
+        self.client.env_data = EnvTelemetry(1013, 40, 19, 0, 5200, 300)
+        for can_id in (CAN_ID_NAV_TELEMETRY, CAN_ID_ENV_TELEMETRY):
+            self.client.last_rx_monotonic[can_id] = time.monotonic()
+        with patch.dict(self.client.pipeline_core_to_surface, depth=4.25, temp=19.0, timestamp_us=123,
+                        raw_hex="AA BB CC", gyro_x=None, gyro_y=None, gyro_z=None):
+            self._run()
+        metrics = {item.label: item.value for item in self.at.metric}
+        self.assertEqual(metrics["Depth (Hydrostatic)"], "4.25 m")
+        self.assertIn("Unavailable", metrics["IMU Status"])
+        self.assertNotIn("Q_w", metrics)
+        self.assertNotIn("Gyro Z (Yaw Rate)", metrics)
+        self.assertNotIn("AA BB CC", " ".join(item.value for item in self.at.code))
+        tables = " ".join(str(table.value.to_dict("records")) for table in self.at.dataframe)
+        self.assertNotIn("(1.00, 0.00, 0.00, 0.00)", tables)
 
     def test_power_fault_survives_stale_data_without_displaying_missing_sensor_values(self):
         self._run()

@@ -720,6 +720,7 @@ UPLINK (mock sensors to dashboard views):
             )
 
             nav = client.nav_data if stream_is_current(client, CAN_ID_NAV_TELEMETRY) else None
+            imu_ready = nav is not None and nav.imu_available
             env = client.env_data
             env_ready = environment_available(client, env)
             last_power = client.power_data
@@ -727,8 +728,8 @@ UPLINK (mock sensors to dashboard views):
 
             sensor_rows = [
                 {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "MS5837 Depth", "Live Value": nav.depth_label if nav else "Unavailable"},
-                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Gyro Z", "Live Value": f"{nav.gyro_z_rad_s:.3f} rad/s" if nav else "Unavailable"},
-                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Quaternion", "Live Value": f"({nav.q_w:.2f}, {nav.q_x:.2f}, {nav.q_y:.2f}, {nav.q_z:.2f})" if nav else "Unavailable"},
+                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Gyro Z", "Live Value": f"{nav.gyro_z_rad_s:.3f} rad/s" if imu_ready else "Unavailable"},
+                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Quaternion", "Live Value": f"({nav.q_w:.2f}, {nav.q_x:.2f}, {nav.q_y:.2f}, {nav.q_z:.2f})" if imu_ready else "Unavailable"},
                 {"Node & Board": "Node 1: Pi Shield", "CAN ID": "0x210 (Env)", "Sensor": "BME280 Pressure", "Live Value": f"{env.pressure_hpa:.1f} hPa" if env_ready else "Unavailable"},
                 {"Node & Board": "Node 1: Pi Shield", "CAN ID": "0x210 (Env)", "Sensor": "Leak Probes", "Live Value": env.enclosure_status if env and (env_ready or env.leak_flags) else "Unavailable"},
                 {"Node & Board": "Node 3: Power Slab", "CAN ID": "0x300 (Pwr)", "Sensor": "Tether Rail", "Live Value": f"{pwr.tether_voltage_mv/1000:.1f} V @ {pwr.tether_current_ma/1000:.1f} A" if pwr and not pwr.faulted else "Unavailable"},
@@ -747,6 +748,7 @@ UPLINK (mock sensors to dashboard views):
             )
 
             p_srf = client.pipeline_core_to_surface
+            gyro_ready = imu_ready and all(p_srf.get(f"gyro_{axis}") is not None for axis in "xyz")
             if nav is None or not p_srf.get("timestamp_us"):
                 st.info("Waiting for a current navigation sample to preview.")
             else:
@@ -754,15 +756,15 @@ UPLINK (mock sensors to dashboard views):
                     [
                         {"Field": "depth", "Decoded Value": f"{p_srf['depth']:.2f} meters" if p_srf['depth'] is not None else "Unavailable", "Role on Pilot Heads-Up Display (HUD)": "Vertical depth tape & auto-depth PID target"},
                         {"Field": "temperature", "Decoded Value": f"{p_srf['temp']:.1f} °C" if p_srf["temp"] is not None and env_ready else "Unavailable", "Role on Pilot Heads-Up Display (HUD)": "Hull overheating alarm indicator"},
-                        {"Field": "angular_velocity", "Decoded Value": f"X:{p_srf['gyro_x']:.2f}, Y:{p_srf['gyro_y']:.2f}, Z:{p_srf['gyro_z']:.2f} rad/s", "Role on Pilot Heads-Up Display (HUD)": "Rate-of-turn indicator & gyro stabilization"},
-                        {"Field": "acceleration", "Decoded Value": f"X:{p_srf['accel_x']:.2f}, Y:{p_srf['accel_y']:.2f}, Z:{p_srf['accel_z']:.2f} m/s²", "Role on Pilot Heads-Up Display (HUD)": "Fixed SIL placeholder; not measured IMU data"},
-                        {"Field": "timestamp_us", "Decoded Value": f"{p_srf['timestamp_us']}", "Role on Pilot Heads-Up Display (HUD)": "Tether latency & packet freshness heartbeat"},
+                        {"Field": "angular_velocity", "Decoded Value": f"X:{p_srf['gyro_x']:.2f}, Y:{p_srf['gyro_y']:.2f}, Z:{p_srf['gyro_z']:.2f} rad/s" if gyro_ready else "Unavailable", "Role on Pilot Heads-Up Display (HUD)": "Rate-of-turn indicator & gyro stabilization"},
+                        {"Field": "acceleration", "Decoded Value": f"X:{p_srf['accel_x']:.2f}, Y:{p_srf['accel_y']:.2f}, Z:{p_srf['accel_z']:.2f} m/s²", "Role on Pilot Heads-Up Display (HUD)": "Fixed simulated gravity vector"},
+                        {"Field": "timestamp_us", "Decoded Value": f"{p_srf['timestamp_us']}", "Role on Pilot Heads-Up Display (HUD)": "Navigation sample time, or host receive time for legacy frames"},
                     ],
                     width="stretch",
                     hide_index=True
                 )
                 st.markdown("**Protobuf Wire Serialization (Hex):**")
-                raw_hex = p_srf.get("raw_hex") if nav.depth_available and env_ready else None
+                raw_hex = p_srf.get("raw_hex") if nav.depth_available and gyro_ready and env_ready else None
                 st.code(raw_hex or "No serialized sample", language="text")
 
     # =========================================================================
@@ -868,21 +870,25 @@ UPLINK (mock sensors to dashboard views):
         if nav:
             col_nav1, col_nav2, col_nav3, col_nav4 = st.columns(4)
             col_nav1.metric("Depth (Hydrostatic)", nav.depth_label)
-            col_nav2.metric("Angular Rate (Yaw)", f"{nav.gyro_z_rad_s:.3f} rad/s")
-            col_nav3.metric("IMU Status", f"State {nav.imu_status} (High Precision)" if nav.imu_status == 3 else f"State {nav.imu_status}")
-            col_nav4.metric("Attitude Norm", f"{(nav.q_w**2 + nav.q_x**2 + nav.q_y**2 + nav.q_z**2)**0.5:.3f}")
+            if not imu_ready:
+                col_nav3.metric("IMU Status", f"Unavailable (state {nav.imu_status})")
+                st.info("Waiting for a valid IMU orientation and angular velocity.")
+            else:
+                col_nav2.metric("Angular Rate (Yaw)", f"{nav.gyro_z_rad_s:.3f} rad/s")
+                col_nav3.metric("IMU Status", f"State {nav.imu_status} (High Precision)" if nav.imu_status == 3 else f"State {nav.imu_status}")
+                col_nav4.metric("Attitude Norm", f"{(nav.q_w**2 + nav.q_x**2 + nav.q_y**2 + nav.q_z**2)**0.5:.3f}")
 
-            st.markdown("#### Orientation Quaternions & Gyro Rates")
-            q_cols = st.columns(4)
-            q_cols[0].metric("Q_w", f"{nav.q_w:.4f}")
-            q_cols[1].metric("Q_x", f"{nav.q_x:.4f}")
-            q_cols[2].metric("Q_y", f"{nav.q_y:.4f}")
-            q_cols[3].metric("Q_z", f"{nav.q_z:.4f}")
+                st.markdown("#### Orientation Quaternions & Gyro Rates")
+                q_cols = st.columns(4)
+                q_cols[0].metric("Q_w", f"{nav.q_w:.4f}")
+                q_cols[1].metric("Q_x", f"{nav.q_x:.4f}")
+                q_cols[2].metric("Q_y", f"{nav.q_y:.4f}")
+                q_cols[3].metric("Q_z", f"{nav.q_z:.4f}")
 
-            gyro_cols = st.columns(3)
-            gyro_cols[0].metric("Gyro X (Roll Rate)", f"{nav.gyro_x_rad_s:.4f} rad/s")
-            gyro_cols[1].metric("Gyro Y (Pitch Rate)", f"{nav.gyro_y_rad_s:.4f} rad/s")
-            gyro_cols[2].metric("Gyro Z (Yaw Rate)", f"{nav.gyro_z_rad_s:.4f} rad/s")
+                gyro_cols = st.columns(3)
+                gyro_cols[0].metric("Gyro X (Roll Rate)", f"{nav.gyro_x_rad_s:.4f} rad/s")
+                gyro_cols[1].metric("Gyro Y (Pitch Rate)", f"{nav.gyro_y_rad_s:.4f} rad/s")
+                gyro_cols[2].metric("Gyro Z (Yaw Rate)", f"{nav.gyro_z_rad_s:.4f} rad/s")
 
             if len(client.history_depth) > 1:
                 st.line_chart(client.history_depth)

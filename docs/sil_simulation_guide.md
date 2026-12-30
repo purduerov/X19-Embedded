@@ -23,12 +23,24 @@ The stimulus check fails on unavailable data or a stream that ends while
 pending. A failed startup is retried every five seconds. A busy conversion
 retains the previous status.
 
-The companion bridge withholds `SensorData` while depth is invalid because
-its scalar depth field has no presence or validity bit. This also pauses
-the angular velocity in that message. A separate IMU topic continues when
-the companion schema supplies it. Consumers must detect stale samples.
+The companion bridge waits for usable depth, a valid IMU sample and an
+enclosure temperature received on the current connection within 2.5 s.
+`SensorData` has no presence bits for depth and temperature. A real reading
+of 0 °C is valid. A missing reading pauses the combined message. The
+optional IMU topic remains independent of depth and temperature. Consumers
+must detect stale samples.
+
+Node 2 sends IMU status zero with an identity quaternion and zero rates if
+acquisition fails. The host treats status zero, a degenerate quaternion or
+non-finite rates as unavailable. Valid depth remains visible separately.
+The dashboard and bridge both use a fixed simulated Z acceleration of
+−9.81 m/s² because `0x200` has no acceleration fields.
 
 ## Navigation timestamps
+
+The bridge and dashboard preview preserve the vehicle timestamp. A legacy
+frame without a timestamp uses host receive time. The simulator clock has
+no common epoch with the host, so `latest_latency_us` stays unset (`None`).
 
 Node 2 timestamps `0x200` with its local microsecond timer until a valid
 `0x010` arrives. The first sync sets the offset to the master time plus
@@ -308,6 +320,11 @@ the legacy `pcb_temp_c` field carries the highest valid PCB or converter
 temperature. On a fault, zero can also mean a missing reading. The dashboard
 shows those values as unknown. A fault flag alone cannot confirm delivery of
 the separate `0x005` alert or a change to the simulated brake.
+
+Set `X19_CORE_DIR` to the Core checkout for the optional wire preview. The
+dashboard reads the generated `src/protocols/python/telemetry_pb2.py` there
+without starting Core or requiring its messaging package. An absent schema
+leaves decoded readings available and the serialized preview empty.
 
 ```powershell
 cd X19-Embedded

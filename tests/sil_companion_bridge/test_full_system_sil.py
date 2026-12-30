@@ -181,6 +181,10 @@ class TestTelemetryBridge(unittest.TestCase):
     def nav_frame(status):
         return struct.pack("<Q8fBB6x", 100, 1, 0, 0, 0, 0, 0, 0, 0, 1, status)
 
+    @staticmethod
+    def env_frame(temperature=24):
+        return struct.pack("<3fBHHB2x", 1013.25, 40, temperature, 0, 5200, 2500, 0)
+
     def test_truncated_telemetry_does_not_stop_next_publication(self):
         bridge = self.bridge
         for can_id, size in ((0x200, 32), (0x200, 40), (0x200, 47), (0x210, 16), (0x300, 19)):
@@ -192,7 +196,14 @@ class TestTelemetryBridge(unittest.TestCase):
         self.assertIsNone(bridge.latest_power)
         bridge.telemetry_pub.publish.assert_not_called()
         bridge._process_can_frame(0x200, self.nav_frame(1))
+        bridge.telemetry_pub.publish.assert_not_called()
+        bridge._process_can_frame(0x210, self.env_frame(0))
+        bridge._process_can_frame(0x200, self.nav_frame(1))
         bridge.telemetry_pub.publish.assert_called_once()
+        sample = bridge.telemetry_pub.publish.call_args.args[0]
+        received = surface_telemetry_pb2.SensorData.FromString(sample.SerializeToString())
+        self.assertEqual((received.timestamp_us, received.temperature, received.depth), (100, 0.0, 0.0))
+        self.assertAlmostEqual(received.acceleration.z, -9.81, places=5)
 
     def test_depth_dropout_does_not_publish_a_false_surface_reading(self):
         bridge = self.bridge
@@ -205,6 +216,7 @@ class TestTelemetryBridge(unittest.TestCase):
                 self.assertIsNone(bridge.latest_depth)
             bridge.telemetry_pub.publish.assert_not_called()
             self.assertEqual(bridge.imu_pub.publish.call_count, 3)
+            bridge._process_can_frame(0x210, self.env_frame())
             bridge._process_can_frame(0x200, self.nav_frame(1))
             self.assertEqual(bridge.latest_depth, 0.0)
             self.assertEqual(bridge.telemetry_pub.publish.call_args.args[0].depth, 0.0)
@@ -214,6 +226,24 @@ class TestTelemetryBridge(unittest.TestCase):
             for packet in (self.nav_frame(0), self.nav_frame(0)[:41], self.nav_frame(0)[8:41]):
                 bridge._process_can_frame(0x200, packet)
             self.assertEqual(bridge.telemetry_pub.publish.call_count, 4)
+
+    def test_dashboard_preview_matches_the_bridge_and_decodes_on_surface(self):
+        from tests.sil_dashboard import sil_dashboard_client as dashboard
+
+        client = dashboard.SilDashboardClient()
+        client.connected = True
+        client.env_data = dashboard.EnvTelemetry.unpack(self.env_frame(19.5))
+        client.last_rx_monotonic[0x210] = time.monotonic()
+        self.bridge._process_can_frame(0x210, self.env_frame(19.5))
+        packet = struct.pack("<Q8fBB6x", 6240000, 1, 0, 0, 0, 1, -2, 3, 2.5, 3, 1)
+        self.bridge._process_can_frame(0x200, packet)
+        preview = client._sensor_preview(dashboard.NavTelemetry.unpack(packet))
+        message = self.bridge.telemetry_pub.publish.call_args.args[0]
+        self.assertEqual(preview["raw_bytes"], message.SerializeToString())
+        received = surface_telemetry_pb2.SensorData.FromString(preview["raw_bytes"])
+        self.assertEqual((received.timestamp_us, received.depth, received.temperature), (6240000, 2.5, 19.5))
+        self.assertEqual(received.angular_velocity.y, -2)
+        self.assertAlmostEqual(received.acceleration.z, -9.81, places=5)
 
 
 class TestJoystickMixer(unittest.TestCase):
