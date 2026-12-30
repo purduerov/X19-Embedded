@@ -11,7 +11,7 @@ from contextlib import ExitStack, redirect_stderr, redirect_stdout
 # fidelity script runs separately and requires cantools.
 TOOL_MODULES = (
     "test_agent_harness", "test_can_flash", "test_can_sniffer", "test_can_timing",
-    "test_e2e_runner", "test_firmware_image", "test_readiness_report", "test_rov_build",
+    "test_e2e_runner", "test_firmware_image", "test_gen_repo_map", "test_readiness_report", "test_rov_build",
     "test_rov_context", "test_rov_lint", "test_rov_params", "test_rov_sil", "test_rov_size",
 )
 
