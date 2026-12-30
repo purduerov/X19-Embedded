@@ -471,6 +471,13 @@ The CLI selects matching executables first and then filters cases in the
 Unity process. A filter that matches no registered case fails. Use `-R`
 for standalone executables without Unity cases.
 
+Run `python rov.py test --list --suite safety -k heartbeat` to see the
+matching CTest name and its two Unity cases. Use `--list --target` to
+inspect the readiness checks. Listing configures a host build tree and
+queries its registry. It does not build or run the selected tests. An empty
+selection is an error. For the Python suites, `--dry-run` shows the selected
+modules or group instead.
+
 Filtered runs ask CTest which tests match after configuring the build.
 The CLI builds the targets named by their `build:` labels, including any
 helper binary used by a Python test. A script with no compiled dependencies

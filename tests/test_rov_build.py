@@ -700,6 +700,88 @@ class TestCTestSelection(unittest.TestCase):
             for index, names in enumerate(labels)
         ]})
 
+    def test_list_configures_and_shows_only_selected_cases_without_building(self):
+        self.discovery.return_value = self.manifest(
+            ["suite:safety", "case:test_heartbeat", "case:test_stop", "build:test_safety"]
+        )
+        with (
+            patch.object(sys, "argv", ["rov", "test", "--list", "--preset", "sil-debug",
+                                      "--suite", "safety", "-R", "^selected_", "-k", "heartbeat"]),
+            patch.object(cli, "run_cmd") as run, redirect_stdout(io.StringIO()) as out,
+        ):
+            cli.main()
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][:3], ["cmake", "--preset", "sil-debug"])
+        self.assertTrue(run.call_args.kwargs["compact"])
+        query = self.discovery.call_args.args[0]
+        self.assertEqual(query[:3], ["ctest", "--test-dir", "build/sil-debug"])
+        for word in ("--show-only=json-v1", "^suite:safety$", "^selected_", "^case:.*heartbeat", "^target_bsp_"):
+            self.assertIn(word, query)
+        listing = out.getvalue()
+        for word in ("selected_0", "suite:safety", "test_heartbeat"):
+            self.assertIn(word, listing)
+        for word in ("test_stop", "build:", "passed"):
+            self.assertNotIn(word, listing)
+
+    def test_list_shows_script_only_target_checks_and_preserves_target_filter(self):
+        self.discovery.return_value = self.manifest(["target", "node:control_board", "build:none"])
+        with (
+            patch.object(sys, "argv", ["rov", "test", "--list", "--target", "--node", "control_board"]),
+            patch.object(cli, "run_cmd") as run, redirect_stdout(io.StringIO()) as out,
+        ):
+            cli.main()
+        run.assert_called_once()
+        query = self.discovery.call_args.args[0]
+        self.assertIn("^target$", query)
+        self.assertNotIn("-E", query)
+        self.assertIn("node:control_board", out.getvalue())
+        self.assertIn("selected_0", out.getvalue())
+
+    def test_list_rejects_empty_or_unreadable_selections_without_building(self):
+        for value in (self.manifest(), "{}", "{", '{"tests": [{}, null]}', '{"tests": "x"}'):
+            self.discovery.return_value = value
+            with (
+                self.subTest(value=value),
+                patch.object(sys, "argv", ["rov", "test", "--list", "-k", "dshot"]),
+                patch.object(cli, "run_cmd") as run, redirect_stderr(io.StringIO()) as err,
+                self.assertRaises(SystemExit) as failure,
+            ):
+                cli.main()
+            run.assert_called_once()
+            self.assertNotEqual(failure.exception.code, 0)
+            if value == self.manifest():
+                self.assertIn("-R", err.getvalue())
+                self.assertIn("Unity", err.getvalue())
+
+    def test_list_dry_run_and_non_native_combinations_do_no_work(self):
+        for extra in (["--tools"], ["--python-sil"], ["--soak", "1"], ["--dry-run"]):
+            with (
+                self.subTest(extra=extra), patch.object(sys, "argv", ["rov", "test", "--list", *extra]),
+                patch.object(cli, "run_cmd") as run, redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()) as out,
+            ):
+                if extra == ["--dry-run"]:
+                    cli.main()
+                    self.assertIn("--show-only=json-v1", out.getvalue())
+                    self.assertNotIn("--build", out.getvalue())
+                else:
+                    with self.assertRaises(SystemExit):
+                        cli.main()
+                self.discovery.assert_not_called()
+                run.assert_not_called()
+
+    def test_empty_case_run_hints_at_executable_filter_and_still_uses_ctest_exit_status(self):
+        self.discovery.return_value = self.manifest()
+        with (
+            patch.object(sys, "argv", ["rov", "test", "-k", "dshot"]),
+            patch.object(cli, "run_cmd", side_effect=[None, SystemExit(8)]) as run,
+            redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as failure,
+        ):
+            cli.main()
+        self.assertEqual(failure.exception.code, 8)
+        self.assertEqual([item.args[0][0] for item in run.call_args_list], ["cmake", "ctest"])
+        self.assertIn("-R", err.getvalue())
+        self.assertIn("Unity", err.getvalue())
+
     def test_filtered_build_uses_only_targets_reported_by_the_same_ctest_selection(self):
         self.discovery.return_value = self.manifest(
             ["node:control_board", "build:test_safety"], ["build:none"],

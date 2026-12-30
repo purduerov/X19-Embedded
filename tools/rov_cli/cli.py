@@ -127,6 +127,8 @@ Examples:
     test_p.add_argument("--suite", choices=TEST_SUITES,
                         help="Only run tests labelled suite:<suite>")
     test_p.add_argument("-k", "--filter", help="Literal substring of a Unity case name or Python test ID")
+    test_p.add_argument("--list", dest="list_tests", action="store_true",
+                        help="Configure and list matching CTest entries and Unity cases without building or running tests")
     test_p.add_argument("--tools", action="store_true", help="Run offline Python tooling tests without building firmware")
     test_p.add_argument("--python-sil", choices=[*sil_tests.PATTERNS, "loopback"], nargs="?", const="all",
                         help="Build the local simulator and run Python checks. Any skipped test fails the run.")
@@ -301,6 +303,8 @@ Examples:
     elif args.command == "test":
         ctest_filter = args.target or any(item is not None for item in (args.regex, args.node, args.suite))
         timed = args.soak is not None
+        if args.list_tests and (timed or args.tools or args.python_sil):
+            test_p.error("--list selects native CTest entries. Use --dry-run for Python suites or a timed soak.")
         if timed:
             if not math.isfinite(args.soak) or args.soak <= 0:
                 test_p.error("--soak needs a positive, finite number of seconds.")
@@ -339,7 +343,7 @@ Examples:
             show_checkout(REPO_ROOT)
             print(command_text(configure))
         else:
-            run_cmd(configure, cwd=REPO_ROOT, compact=compact or timed)
+            run_cmd(configure, cwd=REPO_ROOT, compact=compact or timed or args.list_tests)
 
         targets = None
         if args.python_sil or timed:
@@ -348,13 +352,19 @@ Examples:
                 targets.append("pi_gateway")
         else:
             cmd = ctest.command(args, build_dir)
-            if args.filter or args.regex or args.target or args.suite or args.node not in (None, "all"):
+            if args.list_tests or args.filter or args.regex or args.target or args.suite or args.node not in (None, "all"):
                 query = [*cmd, "--show-only=json-v1"]
                 if args.dry_run:
                     print(command_text(query))
+                    if args.list_tests:
+                        return
                     targets = ["<selected test targets after configuration>"]
+                elif args.list_tests:
+                    if not ctest.show_tests(query, REPO_ROOT, args.filter):
+                        sys.exit(1)
+                    return
                 else:
-                    targets = ctest.build_targets(query, REPO_ROOT)
+                    targets = ctest.build_targets(query, REPO_ROOT, args.filter)
 
         if targets:
             build += ["--target", *targets]

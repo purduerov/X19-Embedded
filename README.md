@@ -264,6 +264,9 @@ and needs `cantools`.
 
 Use `-R` to select CTest executables by regular expression. Use `-k` for a
 literal, case-sensitive substring of a Unity case registered with `ROV_RUN_TEST`.
+Preview the matching CTest entries and cases with `python rov.py test --list`.
+This configures the chosen host tree without building or running its tests.
+Add `--dry-run` to print the commands without configuring anything.
 Node, suite, executable and case filters all apply together. A filtered run
 asks CTest which targets to build, so a first run of `-k heartbeat` needs
 only the safety executable and its dependencies. An empty selection fails.
@@ -274,6 +277,10 @@ The following commands compile and run host tests through CTest.
 ```bash
 # Run the full host SIL suite:
 python rov.py test
+
+# Preview the two Unity heartbeat cases and find the standalone DShot test.
+python rov.py test --list -k heartbeat
+python rov.py test --list -R dshot
 
 # Filter tests by regex pattern:
 python rov.py test -R "safety"
