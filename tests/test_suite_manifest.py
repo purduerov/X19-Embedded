@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -61,7 +62,31 @@ def _ctest_suites(*filters: str) -> set[str]:
     return {test["name"] for test in _ctest_tests(*filters)}
 
 
+def _binary_names(command: list[str], build_dir: Path) -> set[str]:
+    # CMake can retain the symlink used at configure time. Compare physical
+    # paths on both sides, including the --build-dir argument of this script.
+    root = build_dir.resolve()
+    paths = (Path(arg).resolve() for arg in command if Path(arg).is_absolute())
+    return {path.stem for path in paths if path != root and path.is_relative_to(root)}
+
+
 class TestSuiteManifest(unittest.TestCase):
+    def test_build_alias_preserves_binary_names_and_excludes_the_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            build = root / "native build"
+            (build / "tests").mkdir(parents=True)
+            alias = root / "linked build"
+            try:
+                alias.symlink_to(build, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                # Windows accounts without symlink privileges can still
+                # exercise a non-canonical build root.
+                alias = build / "tests" / ".."
+            command = [str(root / "python"), "script.py", "--build-dir", str(alias),
+                       str(alias / "tests" / "check.exe"), str(root / "native build-old" / "unrelated")]
+            self.assertEqual(_binary_names(command, build), {"check"})
+
     def test_build_labels_cover_the_executables_used_by_filtered_runs(self):
         for test in _ctest_tests():
             with self.subTest(test=test["name"]):
@@ -71,9 +96,7 @@ class TestSuiteManifest(unittest.TestCase):
                 # CTest omits the command for executables not yet built. A
                 # full CI build can check the names, including script inputs.
                 if "command" in test:
-                    binaries = {Path(arg).stem for arg in test["command"]
-                                if Path(arg).is_absolute() and Path(arg) != BUILD_DIR
-                                and Path(arg).is_relative_to(BUILD_DIR)}
+                    binaries = _binary_names(test["command"], BUILD_DIR)
                     self.assertEqual(targets, binaries or {"none"})
 
     def test_guide_lists_every_ctest_suite(self):
