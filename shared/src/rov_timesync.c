@@ -8,6 +8,24 @@
 #include <string.h>
 
 #define ROV_TIME_SYNC_FLAG_VALID (0x02U)
+#define SYNC_PERIOD_US           (1000000U / ROV_TIME_SYNC_MASTER_FREQ_HZ)
+#define SLEW_INTERVAL_US         (SYNC_PERIOD_US / ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP)
+
+_Static_assert(SLEW_INTERVAL_US > 1U, "Clock corrections must be slower than the local timer");
+
+/* Apply negative corrections one microsecond at a time over the nominal
+ * sync period. Read-only queries do not affect the rate. At 10 Hz and
+ * 50 us per update, one local tick in every 2000 repeats a timestamp. */
+static int64_t effective_offset(const rov_timesync_state_t *ts, uint64_t now_us) {
+    uint64_t elapsed = now_us - ts->last_sync_rx_us;
+    if (!ts->negative_slew_us || elapsed >= SYNC_PERIOD_US)
+        return ts->clock_offset_us;
+    uint32_t applied = (uint32_t)elapsed / SLEW_INTERVAL_US;
+    if (applied >= ts->negative_slew_us)
+        return ts->clock_offset_us;
+    /* The sum cannot exceed the previous offset from which the slew began. */
+    return ts->clock_offset_us + (ts->negative_slew_us - applied);
+}
 
 /* Subtract in the unsigned timestamp domain before narrowing the offset.
  * INT64_MIN has no positive counterpart in int64_t. */
@@ -65,14 +83,16 @@ rov_status_t rov_timesync_process_master(rov_timesync_state_t *ts, const rov_tim
     if (!ts->initial_sync_done || timed_out) {
         /* First sync or recovery after timeout: snap directly to master time */
         ts->clock_offset_us = target_offset;
+        ts->negative_slew_us = 0U;
         ts->initial_sync_done = true;
     } else {
         /* The distance between two valid signed offsets can require 64 unsigned bits. */
-        int64_t prior = ts->clock_offset_us;
+        int64_t prior = effective_offset(ts, local_rx_us);
         if (target_offset > prior && (uint64_t)target_offset - (uint64_t)prior > ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP)
             target_offset = prior + ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP;
         if (target_offset < prior && (uint64_t)prior - (uint64_t)target_offset > ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP)
             target_offset = prior - ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP;
+        ts->negative_slew_us = target_offset < prior ? (uint32_t)(prior - target_offset) : 0U;
         ts->clock_offset_us = target_offset;
     }
 
@@ -135,11 +155,12 @@ uint64_t rov_timesync_get_time_us(const rov_timesync_state_t *ts, uint64_t local
     if (!ts || !rov_timesync_is_synchronized(ts, local_now_us))
         return local_now_us;
 
-    if (ts->clock_offset_us < 0) {
-        uint64_t magnitude = 0ULL - (uint64_t)ts->clock_offset_us;
+    int64_t offset = effective_offset(ts, local_now_us);
+    if (offset < 0) {
+        uint64_t magnitude = 0ULL - (uint64_t)offset;
         return magnitude > local_now_us ? 0U : local_now_us - magnitude;
     }
-    uint64_t advance = (uint64_t)ts->clock_offset_us;
+    uint64_t advance = (uint64_t)offset;
     return advance > UINT64_MAX - local_now_us ? UINT64_MAX : local_now_us + advance;
 }
 

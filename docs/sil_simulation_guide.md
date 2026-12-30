@@ -28,6 +28,23 @@ its scalar depth field has no presence or validity bit. This also pauses
 the angular velocity in that message. A separate IMU topic continues when
 the companion schema supplies it. Consumers must detect stale samples.
 
+## Navigation timestamps
+
+Node 2 timestamps `0x200` with its local microsecond timer until a valid
+`0x010` arrives. The first sync sets the offset to the master time plus
+estimated link delay minus the local reception time. A stale sequence,
+overflowing timestamp or unrepresentable offset cannot refresh the lock.
+
+While locked, each sync can correct at most 50 microseconds. A downward
+correction repeats one microsecond every 2 ms until the correction is
+complete. This keeps readings from going backward with an advancing
+local timer. After an invalid master status, local timer rollback or
+more than one second without a valid update, timestamps revert to
+local time. Treat a loss of lock or a restart as a change of time base.
+Run `python rov.py test --preset sil-sanitize -R "^test_timesync$"`
+to check the arithmetic and the transition between updates on a host
+with sanitizer support.
+
 ## Enclosure pre-dive check
 
 Start Node 1 with the enclosure at ambient pressure. The first valid BME280
