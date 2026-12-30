@@ -128,7 +128,7 @@ def status(pwms=None, brake_active=False, solenoids=0, sim_time_ms=0):
 # mirrors the matching field order in shared/include/rov_can_protocol.h:
 #   env   "<3fBHH" pressure_hpa, humidity_pct, temperature_c, leak_flags, rail mV, rail mA (17 B)
 #   nav   "<Q8fB" timestamp_us, 4 quat, 3 gyro, depth_meters, imu_status  (41 B)
-#   power "<HHHH4HhH" tether V/mA, 5 V V/mA, 4x 12 V mA, pcb temp tenths, flags (20 B)
+#   power "<HHHH4HhH" tether mV/mA, 5 V mV/mA, 4x 12 V mA, peak temp tenths, flags (20 B)
 # The checks' own minimum lengths come from protocol's unpack guards.
 def env_payload(
     pressure_hpa=1013.25,
@@ -1100,6 +1100,41 @@ class TestOptionalHardwareBackends(unittest.TestCase):
 
 
 class TestSilReadbackWindows(unittest.TestCase):
+    def test_bad_readback_cannot_be_hidden_by_good_samples_in_the_same_poll(self):
+        def sample(ms, pwm=1500, brake=0, coils=0):
+            return SIL_OUTPUT_STATUS_STRUCT.pack(*([pwm] * 8), brake, coils, ms)
+
+        good = (CAN_ID_SIL_OUTPUT_STATUS, sample(10))
+        later = (CAN_ID_SIL_OUTPUT_STATUS, sample(30))
+        for raw in (sample(20, 999), sample(20, brake=2), sample(20, coils=3),
+                    sample(20, 1600, brake=1), sample(20, brake=1, coils=1),
+                    sample(20)[:-1], sample(20) + b"extra"):
+            for pending in (True, False):
+                with self.subTest(raw=raw, pending=pending):
+                    backend = ObservingSilBackend()
+                    backend._sock = mock.Mock()
+                    frames = [good, (CAN_ID_SIL_OUTPUT_STATUS, raw), later]
+                    if pending:
+                        backend._pending.extend(frames)
+                    with mock.patch("tools.can_stimulus_pkg.backends.recv_frames",
+                                    return_value=[] if pending else frames):
+                        with self.assertRaises(ValueError):
+                            backend.drain_outputs(0)
+                    self.assertIsNone(backend.latest_outputs())
+                    self.assertEqual([s.sim_time_ms for s in backend.readbacks], [10])
+
+    def test_unfiltered_capture_is_available_but_disconnect_retires_readback(self):
+        backend = SilSocketBackend()
+        backend._sock = mock.Mock()
+        raw = SIL_OUTPUT_STATUS_STRUCT.pack(*NEUTRAL_PWMS, 1, 1, 20)
+        frame = (CAN_ID_SIL_OUTPUT_STATUS, raw)
+        with mock.patch("tools.can_stimulus_pkg.backends.recv_frames", return_value=[frame]):
+            self.assertEqual(backend.drain_frames(0, include_output_status=True), [frame])
+        self.assertTrue(backend.latest_outputs().brake_active)
+        self.assertEqual(backend.latest_outputs().solenoids, 1)
+        backend.close()
+        self.assertIsNone(backend.latest_outputs())
+
     def test_pump_keeps_intermediate_outputs_in_a_single_read(self):
         backend = ObservingSilBackend()
         backend._sock = mock.Mock()
@@ -2474,6 +2509,74 @@ class TestSimulatedRateClaims(unittest.TestCase):
         self.assertIn("unmeasured", result.detail.lower())
 
 
+class TestTelemetryClock(unittest.TestCase):
+    """A poll can deliver many snapshots, including a bad one between good ticks."""
+
+    STREAMS = (
+        ("monitor_node1_env", CAN_ID_ENV_TELEMETRY, env_payload()),
+        ("monitor_node2_depth", CAN_ID_NAV_TELEMETRY, nav_payload()),
+        ("monitor_node3_power", CAN_ID_POWER_TELEMETRY, power_payload()),
+    )
+
+    def monitor(self, stream, *batches):
+        method, can_id, payload = stream
+        backend = FakeBackend()
+        pending = iter(batches)
+        with mock.patch("tools.can_stimulus_pkg.tester.time") as clock:
+            clock.monotonic.return_value = 0.0
+
+            def drain(timeout_s):
+                clock.monotonic.return_value += timeout_s
+                frames, ticks = next(pending, (0, ()))
+                for _ in range(frames):
+                    backend.listener(can_id, payload)
+                return [status(sim_time_ms=tick) for tick in ticks]
+
+            backend.drain_outputs = drain
+            result = getattr(VehicleStimulusTester(backend), method)(duration_s=READ_POLL_S)
+        self.assertIsNone(backend.listener)
+        return result
+
+    def test_a_single_frozen_or_reversed_clock_cannot_pass_on_wall_time(self):
+        for stream in self.STREAMS:
+            for ticks in ((10,), (10, 10), (10, 20, 10, 30), (0, 0x80000000)):
+                with self.subTest(method=stream[0], ticks=ticks):
+                    result = self.monitor(stream, (2, ticks))
+                    self.assertFalse(result.passed, result.detail)
+                    self.assertIn("0x7FE", result.detail)
+                    self.assertIn("clock", result.detail)
+
+    def test_navigation_rate_uses_elapsed_time_across_uint32_wrap(self):
+        stream = self.STREAMS[1]
+        normal = self.monitor(stream, (2, (0xFFFFFFFA, 4, 14)))
+        self.assertTrue(normal.passed, normal.detail)
+        self.assertIn("100 Hz simulated", normal.detail)
+        starved = self.monitor(stream, (2, (0xFFFFFFFA, 994)))
+        self.assertFalse(starved.passed, starved.detail)
+        self.assertIn("only 2.0 Hz simulated", starved.detail)
+
+    def test_a_short_capture_cannot_hide_a_leak_or_latched_fault(self):
+        for method, can_id, payload, reason in (
+            ("monitor_node1_env", CAN_ID_ENV_TELEMETRY, env_payload(leak_flags=2), "leak_flags=0x02"),
+            ("monitor_node3_power", CAN_ID_POWER_TELEMETRY, power_payload(status_flags=1), "fault bit"),
+        ):
+            with self.subTest(method=method):
+                result = self.monitor((method, can_id, payload), (1, (10, 10)))
+                self.assertFalse(result.passed)
+                self.assertIn(reason, result.detail)
+
+    def test_slow_enclosure_and_power_streams_share_a_wrapping_clock(self):
+        for stream in (self.STREAMS[0], self.STREAMS[2]):
+            with self.subTest(method=stream[0]):
+                first = (1, (0xFFFFFFFA, 4))
+                result = self.monitor(stream, first, (1, (994,)))
+                self.assertTrue(result.passed, result.detail)
+                self.assertIn("1000 ms of SIMULATED time", result.detail)
+                reversed_tick = self.monitor(stream, first, (1, (3, 994)))
+                self.assertFalse(reversed_tick.passed, reversed_tick.detail)
+                self.assertIn("clock", reversed_tick.detail)
+
+
 class _EngineClockPowerStream:
     """
     A transport whose 0x300 cadence is driven by the ENGINE's clock, not the wall clock.
@@ -2849,11 +2952,12 @@ class TestStimulusVehicleCheckFailures(unittest.TestCase):
         self.assertIn("no 0x300 power telemetry", result.detail)
         self.assertIn("SIMULATED", result.detail)
         self.assertIn(
-            "dead power stream, not a slow host",
+            "dead power stream",
             result.detail,
             "a live engine clock with no telemetry is a fault, and the message must "
             f"not leave room for reading it as host timing: {result.detail!r}",
         )
+        self.assertNotIn("slow host", result.detail)
 
     def test_node3_power_fails_on_a_single_frame_when_there_is_no_clock_to_judge_it_by(self):
         """
@@ -3472,8 +3576,8 @@ class ObservingSilBackend(SilSocketBackend):
         self.sent_frames.append((time.monotonic(), can_id, bytes(payload)))
         super().send_frame(can_id, payload)
 
-    def _record(self, can_id, payload):
-        super()._record(can_id, payload)
+    def _record(self, can_id, payload, *, validate=False):
+        super()._record(can_id, payload, validate=validate)
         if can_id == CAN_ID_SIL_OUTPUT_STATUS:
             self.readbacks.append(self.latest_outputs())
         else:
@@ -4036,10 +4140,8 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
         record, and that every field carries the value the power slab computes
         from the plant-driven brick sensors. The tether current is a computed
         quotient, so it is asserted as a tight band with its derivation;
-        everything else is pinned exactly. The fault bit must be clear: a set bit
-        means the slab latched a fault and broadcast a 0x005 eFuse alert
-        (nodes/node3_power_slab/Core/Src/app.c:185-195), which would have
-        tripped this board's brake.
+        everything else is pinned exactly. The fault bit must be clear.
+        Alert delivery and the brake state need separate evidence.
         """
         with _engine(self.server_exe, self) as run:
             backend = run.backend
@@ -4104,9 +4206,7 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
                 self.assertEqual(
                     record.status_flags & 0x0001,
                     0,
-                    f"0x300 frame {index} latched a fault (status_flags=0x{record.status_flags:04X}); "
-                    "node3 app.c:185-195 would have broadcast a 0x005 eFuse alert that trips this "
-                    "board's brake (node2 app.c:121-126)",
+                    f"0x300 frame {index} latched a fault (status_flags=0x{record.status_flags:04X})",
                 )
             self.assertEqual(enabled, 4, "all four bricks must be on by the second 1 Hz snapshot")
         _assert_engine_reaped(self, run)

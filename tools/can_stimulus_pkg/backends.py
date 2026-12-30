@@ -200,6 +200,7 @@ class SilSocketBackend(_BaseBackend):
         process, self._process = self._process, None
         stop_server(process)
         self._pending.clear()
+        self._latest = None
 
     # -- framing -----------------------------------------------------------
     def set_frame_listener(self, listener):
@@ -245,42 +246,33 @@ class SilSocketBackend(_BaseBackend):
         """
         Decode every frame available inside one bounded read window.
 
-        Used by the polling loops so a telemetry monitor counts the frames that
-        really arrived instead of the ones a one-frame-at-a-time read happened to
-        reach.  The pending queue is emptied first so a backlog is never dropped.
-
-        ``include_output_status`` defaults to False, so this returns exactly what
-        :meth:`recv_frame` returns: 0x7FE snapshots are recorded into
-        ``latest_outputs()`` and withheld.  That is not pedantry - the channel is
-        a SIL-only mock-BSP readout and not a vehicle CAN message
-        (``CAN_ID_SIL_OUTPUT_STATUS``), and the engine publishes it every 10 ms tick
-        (``sil_bridge_server.c:339-359``), roughly ten times more often than any
-        telemetry frame, so a caller counting this list would report its counts
-        dominated by a mock channel.  Pass ``True`` to receive the raw stream
-        including 0x7FE; the decoded readback is available from
-        ``latest_outputs()`` either way.
+        Drain the pending queue first. The simulator publishes 0x7FE every
+        10 ms alongside navigation telemetry. Like :meth:`recv_frame`, this
+        records the simulated outputs for ``latest_outputs()`` and omits them
+        from vehicle traffic. Pass ``include_output_status=True`` for raw
+        capture. Use :meth:`drain_outputs` for validated readback.
         """
         return [frame for frame in self._drain(timeout_s) if self._wanted(frame[0], include_output_status)]
 
     def drain_outputs(self, timeout_s: float) -> List[OutputStatus]:
-        """Keep every 10 ms snapshot, even when TCP batches several into a single read."""
+        """Validate every snapshot used by a check, including queued and batched reads."""
         outputs = []
-        for can_id, _ in self._drain(timeout_s):
+        for can_id, _ in self._drain(timeout_s, validate=True):
             if can_id == CAN_ID_SIL_OUTPUT_STATUS:
                 outputs.append(self._latest)
         return outputs
 
-    def _drain(self, timeout_s: float) -> Iterator[Tuple[int, bytes]]:
+    def _drain(self, timeout_s: float, *, validate: bool = False) -> Iterator[Tuple[int, bytes]]:
         """Yield each frame immediately after recording it and notifying listeners."""
         if self._sock is None:
             raise ConnectionError("the SIL transport is not connected; call connect() first")
         while True:
-            frame = self._take_pending()
+            frame = self._take_pending(validate=validate)
             if frame is None:
                 break
             yield frame
         for can_id, payload in recv_frames(self._sock, max(0.0, timeout_s)):
-            self._record(can_id, payload)
+            self._record(can_id, payload, validate=validate)
             yield can_id, payload
 
     # -- drain plumbing, shared so the output-status rule has one home -------
@@ -296,12 +288,12 @@ class SilSocketBackend(_BaseBackend):
         """
         return include_output_status or can_id != CAN_ID_SIL_OUTPUT_STATUS
 
-    def _take_pending(self) -> Optional[Tuple[int, bytes]]:
+    def _take_pending(self, *, validate: bool = False) -> Optional[Tuple[int, bytes]]:
         """Pop and record the next already-decoded frame, or None if the queue is empty."""
         if not self._pending:
             return None
         can_id, payload = self._pending.pop(0)
-        self._record(can_id, payload)
+        self._record(can_id, payload, validate=validate)
         return can_id, payload
 
     def _fill_pending(self, deadline: float) -> bool:
@@ -322,11 +314,12 @@ class SilSocketBackend(_BaseBackend):
         self._pending.extend(drained)
         return True
 
-    def _record(self, can_id: int, payload: bytes) -> None:
+    def _record(self, can_id: int, payload: bytes, *, validate: bool = False) -> None:
         if can_id == CAN_ID_SIL_OUTPUT_STATUS:
-            # Raises ValueError on a short payload: a truncated snapshot is a
-            # failed check, never a silently zero-filled one.
-            self._latest = OutputStatus.decode(payload)
+            # Capture can inspect a contradictory frame. A check must reject
+            # it, and a decode failure must not leave the previous sample live.
+            self._latest = None
+            self._latest = OutputStatus.decode(payload, validate=validate)
             return
         if self._listener is not None:
             self._listener(can_id, payload)

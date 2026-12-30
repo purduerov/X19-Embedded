@@ -363,6 +363,16 @@ millisecond counter may wrap. For example, a request of 1750 µs represents
 +500 on the wire. At 600 units per second its ramp from neutral takes about
 833 ms of simulated time before the hold.
 
+All stimulus checks validate the size, pulse widths, brake flag and valve
+mask of every output snapshot they use. A brake report requires neutral
+pulses and a clear mask. Raw frame capture remains available for diagnosis.
+
+The telemetry monitors check every simulator tick, including intermediate
+ticks in one TCP read. A single tick, a repeated tick or a backwards step
+cannot establish a rate. The enclosure and power monitors allow a bounded
+extension on slow hosts to observe a repeat. Without a simulator clock
+the monitors use wall time and label the simulated rate unmeasured.
+
 After a thrust or valve probe sends a command, it requests release even if
 readback fails. A release request alone cannot confirm the output state.
 The emergency-stop check needs advancing readback after the unauthorized
@@ -376,7 +386,7 @@ with all eight channels neutral and the solenoid mask clear.
 | `--node2-thruster N US` | channel `N` held `US` past the 250 ms watchdog with the other seven neutral, then released |
 | `--node2-all US` | all eight channels held `US` past the watchdog, then released |
 | `--node2-solenoid MASK` | the mask energises one coil per valve, the board reports that mask back, then releases to `0x0000` |
-| `--node2-depth S` | `0x200` meets the design rate and ends with usable depth |
+| `--node2-depth S` | `0x200` reaches the 20 Hz minimum for this check and ends with usable depth. The design rate is 100 Hz. |
 | `--node3-power` | `0x300` power telemetry decodes, with status flags clear |
 | `--emergency-break` | the authorized `AA 55 01` frame latches the brake, an unauthorized `AA 56 01` is ignored, and a later 1800 us command does not resume thrust |
 | `--raw-send ID:HEX` | the write reached the transport; asserts nothing about the vehicle |

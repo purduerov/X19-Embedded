@@ -16,8 +16,8 @@ class OutputStatus(NamedTuple):
     sim_time_ms: int
 
     @classmethod
-    def decode(cls, payload: bytes) -> OutputStatus:
-        pwms, brake_active, solenoids, sim_time_ms = unpack_sil_output_status(payload)
+    def decode(cls, payload: bytes, *, validate: bool = False) -> OutputStatus:
+        pwms, brake_active, solenoids, sim_time_ms = unpack_sil_output_status(payload, validate=validate)
         return cls(tuple(pwms), brake_active, solenoids, sim_time_ms)
 
     def describe(self) -> str:

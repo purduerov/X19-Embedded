@@ -24,6 +24,7 @@ from tools.rov_can.protocol import (
     ThrusterCommand,
     SOLENOID_MASK_MAX,
     conflicting_solenoid_valve,
+    sil_tick_advanced,
 )
 from tools.rov_params import ROV_HEARTBEAT_TIMEOUT_MS
 
@@ -41,7 +42,7 @@ from .constants import (
     NEUTRAL_US,
     NUM_THRUSTERS,
     POST_ESTOP_PROBE_PWM_US,
-    POWER_TELEMETRY_SIM_PERIOD_MS,
+    SLOW_TELEMETRY_SIM_PERIOD_MS,
     ramp_seconds,
     RAMP_TIMEOUT_S,
     READ_POLL_S,
@@ -64,6 +65,67 @@ from .protocol import (
     validate_payload,
 )
 from .backends import _BaseBackend
+
+
+class _TelemetryWindow:
+    """Measure one stream against every 0x7FE tick, including ticks in the same read."""
+
+    def __init__(self, can_id: int) -> None:
+        self.can_id = can_id
+        self.payloads: List[bytes] = []
+        self.last_ms: Optional[int] = None
+        self.span_ms = 0
+        self.error: Optional[str] = None
+
+    def on_frame(self, frame_id: int, payload: bytes) -> None:
+        if frame_id == self.can_id:
+            self.payloads.append(payload)
+
+    def on_output(self, snapshot: OutputStatus) -> None:
+        if self.error:
+            return
+        now = snapshot.sim_time_ms
+        if self.last_ms is not None:
+            try:
+                if not sil_tick_advanced(self.last_ms, now):
+                    self.error = f"0x7FE clock repeated {now} ms"
+                    return
+            except ValueError:
+                self.error = f"0x7FE clock moved backwards or reset ({self.last_ms} to {now} ms)"
+                return
+            self.span_ms += (now - self.last_ms) & 0xFFFFFFFF
+        self.last_ms = now
+
+    def describe(self, duration_s: float) -> str:
+        if self.last_ms is not None:
+            return f"over {self.span_ms} ms of SIMULATED time"
+        return f"in {duration_s:g} s of WALL time. Without a 0x7FE clock the simulated rate is UNMEASURED"
+
+    def missing_repeat(self, duration_s: float) -> str:
+        """Explain why we cannot confirm a live 1 Hz stream on this clock."""
+        stream = "power" if self.can_id == CAN_ID_POWER_TELEMETRY else "environment"
+        label = f"0x{self.can_id:03X}"
+        received = f"no {label} {stream} telemetry" if not self.payloads else f"only one {label} frame"
+        if self.last_ms is None:
+            return (
+                f"{received} in {duration_s:g} s of WALL time, at least 2 are required. "
+                "Elapsed engine time could not be measured without 0x7FE. SIMULATED rate UNMEASURED."
+            )
+        if self.span_ms < SLOW_TELEMETRY_SIM_PERIOD_MS:
+            return (
+                f"{stream.capitalize()} telemetry budget expired after {self.span_ms} ms of SIMULATED time. "
+                f"Received {len(self.payloads)} of 2 required {label} frames in less than one "
+                f"{SLOW_TELEMETRY_SIM_PERIOD_MS} ms period."
+            )
+        if not self.payloads:
+            return (
+                f"{received} over {self.span_ms} ms of SIMULATED time. "
+                f"The advancing clock indicates a dead {stream} stream."
+            )
+        return (
+            f"{received} over {self.span_ms} ms of SIMULATED time. A second was due after "
+            f"{SLOW_TELEMETRY_SIM_PERIOD_MS} ms on the SIL bridge's time_get_ms() clock."
+        )
 
 
 class VehicleStimulusTester:
@@ -219,26 +281,30 @@ class VehicleStimulusTester:
     def _first_output(self, timeout_s: float) -> Optional[OutputStatus]:
         return self._await_output(lambda snapshot: True, timeout_s)
 
-    def _collect(
-        self,
-        can_id: int,
-        duration_s: float,
-        send: Optional[Callable[[], None]] = None,
-        on_output: Optional[Callable[[OutputStatus], None]] = None,
-    ) -> List[bytes]:
-        payloads: List[bytes] = []
-
-        def on_frame(frame_id: int, payload: bytes) -> None:
-            if frame_id == can_id:
-                payloads.append(payload)
-
+    def _collect_telemetry(self, can_id: int, duration_s: float) -> _TelemetryWindow:
+        """Allow one bounded extension for the two streams the SIL bridge limits to 1 Hz."""
+        window = _TelemetryWindow(can_id)
+        periodic = can_id in (CAN_ID_ENV_TELEMETRY, CAN_ID_POWER_TELEMETRY)
         self._pump(
-            time.monotonic() + max(0.0, duration_s),
-            send=send,
-            on_frame=on_frame,
-            on_output=on_output,
+            time.monotonic() + duration_s,
+            on_frame=window.on_frame,
+            on_output=window.on_output,
         )
-        return payloads
+        if (
+            periodic and len(window.payloads) < 2 and window.last_ms is not None
+            and not window.error and window.span_ms < SLOW_TELEMETRY_SIM_PERIOD_MS
+        ):
+            self._pump(
+                time.monotonic() + self._sim_period_wall_budget_s(),
+                on_frame=window.on_frame,
+                on_output=window.on_output,
+                until=lambda _: len(window.payloads) >= 2 or window.error is not None,
+            )
+        if window.last_ms is not None and not window.error and window.span_ms == 0:
+            window.error = "Only one 0x7FE clock sample arrived. Simulated time could not be measured."
+        if periodic and not window.error and len(window.payloads) < 2:
+            window.error = window.missing_repeat(duration_s)
+        return window
 
     def _no_readback_failure(self, name: str, timeout_s: float) -> CheckResult:
         return CheckResult(
@@ -326,7 +392,7 @@ class VehicleStimulusTester:
             "then released to neutral",
         )
 
-    def _sim_period_wall_budget_s(self, sim_period_ms: int = POWER_TELEMETRY_SIM_PERIOD_MS) -> float:
+    def _sim_period_wall_budget_s(self, sim_period_ms: int = SLOW_TELEMETRY_SIM_PERIOD_MS) -> float:
         """
         Wall-clock budget for the engine to live through ``sim_period_ms``.
 
@@ -342,38 +408,11 @@ class VehicleStimulusTester:
 
     # -- node 1: Pi shield -------------------------------------------------
     def monitor_node1_env(self, duration_s: float = 3.0) -> CheckResult:
-        """
-        Watch 0x210 enclosure telemetry from the Pi shield.
-
-        Asserts that at least two frames arrive in the window, that every frame
-        decodes as a full 17-byte ``EnvTelemetry`` record, that the values are
-        finite and physically plausible, and that no leak is flagged.  The count
-        of two is grounded in the server: the first 0x210 is sent immediately on
-        connect and the rest at 1 Hz (sil_bridge_server.c:376-382), so a 3.0 s
-        window must contain more than one.  A nonzero leak flag in a nominal
-        simulation is a genuine failure, because the shield would already have
-        broadcast an emergency break (node1 app.c:220-222).
-        """
+        """Check repeated, dry enclosure samples from 0x210, including the vacuum hold status."""
         name = "node1_env"
-        payloads = self._collect(CAN_ID_ENV_TELEMETRY, duration_s)
-        if not payloads:
-            return CheckResult(
-                name,
-                False,
-                f"no 0x210 environment telemetry within {duration_s:.1f} s; the Pi shield streams "
-                "it at 10 Hz (node1 app.c:159) and the server forwards the first frame immediately "
-                f"then 1 Hz (sil_bridge_server.c:376-382). Received nothing.",
-            )
-        if len(payloads) < 2:
-            return CheckResult(
-                name,
-                False,
-                f"only {len(payloads)} 0x210 frame(s) in {duration_s:.1f} s; the server emits the "
-                "first frame on connect and then one per second, so at least 2 are required to "
-                "distinguish a live stream from a single stale frame.",
-            )
+        window = self._collect_telemetry(CAN_ID_ENV_TELEMETRY, duration_s)
         try:
-            records = [EnvTelemetry.unpack(payload) for payload in payloads]
+            records = [EnvTelemetry.unpack(payload) for payload in window.payloads]
         except ValueError as exc:
             return CheckResult(
                 name, False, f"0x210 frame could not be decoded as EnvTelemetry: {exc}"
@@ -409,11 +448,13 @@ class VehicleStimulusTester:
                 )
             if record.enclosure_status != "OK":
                 return CheckResult(name, False, f"0x210 frame {index}: {record.enclosure_status}")
+        if window.error:
+            return CheckResult(name, False, window.error)
         last = records[-1]
         return CheckResult(
             name,
             True,
-            f"{len(records)} frame(s) decoded in {duration_s:.1f} s: "
+            f"{len(records)} frame(s) {window.describe(duration_s)}. "
             f"pressure={last.pressure_hpa:.2f} hPa humidity={last.humidity_pct:.1f} % "
             f"temperature={last.temperature_c:.1f} C leak_flags=0x{last.leak_flags:02X} "
             f"rail={last.rail_voltage_mv} mV @ {last.rail_current_ma} mA vacuum={last.vacuum_label}",
@@ -823,55 +864,27 @@ class VehicleStimulusTester:
         )
 
     def monitor_node2_depth(self, duration_s: float = 2.0) -> CheckResult:
-        """
-        Watch 0x200 navigation telemetry, which carries the depth reading.
-
-        The server forwards nav telemetry immediately at the board's 100 Hz rate
-        (``sil_bridge_server.c:372-375``, ``rov_parameters.h:66``), so a 2.0 s
-        window must carry a real stream.  Every frame must decode as a full
-        ``NavTelemetry`` record with finite values, and the depth must respect the
-        board's own acceptance range: ``app.c:228-234`` rejects anything below
-        -0.5 m and clamps a small negative reading to 0.0 m.
-
-        The 100 Hz is a *simulated* time rate, and the floor below is expressed in
-        that clock too.  The C engine sleeps 10 ms of wall time per 10 ms tick
-        (``sil_bridge_server.c:427``) and Windows ``Sleep`` has roughly 15.6 ms
-        granularity, so a host observes about 64 Hz of wall clock for a 100 Hz
-        stream; a floor in wall time would be a statement about the host's timer
-        as much as about the board.  Every 0x7FE snapshot carries the engine's own
-        clock, so the rate is measured against that and the wall figure is reported
-        beside it, labelled as wall.
-        """
+        """Check the 100 Hz navigation stream against the engine clock when available."""
         name = "node2_depth"
-        sim_ms: List[int] = []
-        payloads = self._collect(
-            CAN_ID_NAV_TELEMETRY,
-            duration_s,
-            on_output=lambda snapshot: sim_ms.append(snapshot.sim_time_ms),
-        )
+        window = self._collect_telemetry(CAN_ID_NAV_TELEMETRY, duration_s)
+        if window.error:
+            return CheckResult(name, False, window.error)
+        payloads = window.payloads
         if not payloads:
             return CheckResult(
-                name,
-                False,
-                f"no 0x200 navigation telemetry within {duration_s:.1f} s; node 2 streams it at "
-                "100 Hz (node2 app.c:218-262) and the server forwards it unthrottled "
-                "(sil_bridge_server.c:372-375). Received nothing.",
+                name, False,
+                f"no 0x200 navigation telemetry within {duration_s:g} s. The SIL bridge forwards "
+                "the 100 Hz Node 2 stream unthrottled.",
             )
         wall_hz = len(payloads) / max(1e-6, duration_s)
-        # Simulated span across the snapshots that bracket the window. A span of
-        # zero means a clock that did not move, which is not a rate at all, so the
-        # wall figure stands in and the message says which clock it came from.
-        sim_span_ms = sim_ms[-1] - sim_ms[0] if len(sim_ms) >= 2 else 0
-        sim_hz = len(payloads) / (sim_span_ms / 1000.0) if sim_span_ms > 0 else None
+        sim_hz = len(payloads) * 1000.0 / window.span_ms if window.span_ms else None
         measured_hz, clock = (sim_hz, "simulated") if sim_hz is not None else (wall_hz, "wall")
         if measured_hz < MIN_TELEMETRY_HZ:
             return CheckResult(
-                name,
-                False,
-                f"0x200 arrived at only {measured_hz:.1f} Hz {clock} ({len(payloads)} frames in "
-                f"{duration_s:.1f} s); the board is specified for 100 Hz (rov_parameters.h:66) and "
-                f"the server forwards it unthrottled, so anything under {MIN_TELEMETRY_HZ:.0f} Hz "
-                "is a broken stream",
+                name, False,
+                f"0x200 arrived at only {measured_hz:.1f} Hz {clock} "
+                f"({len(payloads)} frames {window.describe(duration_s)}). "
+                f"Below {MIN_TELEMETRY_HZ:.0f} Hz indicates a broken stream.",
             )
         try:
             records = [NavTelemetry.unpack(payload) for payload in payloads]
@@ -901,9 +914,8 @@ class VehicleStimulusTester:
                 return CheckResult(
                     name,
                     False,
-                    f"0x200 frame {index} reports depth {record.depth_meters:.3f} m; node 2 clamps a "
-                    "small negative reading to 0.0 m and rejects anything below -0.5 m "
-                    "(node2 app.c:228-234)",
+                    f"0x200 frame {index} reports depth {record.depth_meters:.3f} m. The MS5837 "
+                    "driver clamps a small negative reading to 0.0 m. Node 2 rejects negative depth.",
                 )
             if record.depth_meters > 300.0:
                 return CheckResult(
@@ -915,17 +927,9 @@ class VehicleStimulusTester:
         last = records[-1]
         if not last.depth_available:
             return CheckResult(name, False, "0x200 stream ended without a usable depth sample")
-        if sim_hz is None:
-            rate_text = (
-                f"{len(records)} frame(s) at {wall_hz:.0f} Hz wall in {duration_s:.1f} s; the "
-                "simulated rate is UNMEASURED because no 0x7FE output-status snapshot carried the "
-                "engine's clock, so the floor above was applied to wall time"
-            )
-        else:
-            rate_text = (
-                f"{len(records)} frame(s) at {sim_hz:.0f} Hz simulated ({wall_hz:.0f} Hz wall), "
-                f"measured over {sim_span_ms:.0f} ms of engine time, against the 100 Hz design rate"
-            )
+        rate_text = f"{len(records)} frame(s) at {wall_hz:.0f} Hz wall {window.describe(duration_s)}"
+        if sim_hz is not None:
+            rate_text += f" ({sim_hz:.0f} Hz simulated against the 100 Hz design rate)"
         return CheckResult(
             name,
             True,
@@ -935,145 +939,16 @@ class VehicleStimulusTester:
 
     # -- node 3: power slab -----------------------------------------------
     def monitor_node3_power(self, duration_s: float = 3.0) -> CheckResult:
-        """
-        Watch 0x300 power telemetry from the power slab.
+        """Check repeated 0x300 samples, rail readings, peak temperature and fault latch.
 
-        The server sends the first 0x300 immediately on connect and then one per
-        ``POWER_TELEMETRY_SIM_PERIOD_MS`` (1000 ms) of **simulated** time
-        in ``sil_bridge_server.c``, so "more than one frame arrived" is a
-        statement about the engine's own clock and nothing else.  Every frame must
-        decode as a full 20-byte ``PowerTelemetry`` record, the rails must sit in
-        their documented envelopes, the four 12 V brick currents must be present
-        and sane, and the fault bit (``status_flags & 0x0001``) must be clear.
-        The fault bit confirms the Node 3 latch. Alert delivery on 0x005 and
-        a brake indication in the SIL output snapshot are separate observations.
-
-        WHY THE WINDOW IS NOT COUNTED IN WALL TIME
-        ------------------------------------------
-        A 3.0 s *wall* window is 3.0 s of simulated time only on a host that keeps
-        up with the engine.  The engine advances the sim clock 10 ms per loop
-        iteration and then sleeps 10 ms (``sil_bridge_server.c:288,451``), so a
-        host that cannot hold that rate runs its sim clock slower than real time
-        in proportion to how far behind it falls.  At a third of real time a
-        3.0 s wall window covers 1000 ms of simulated time, which is exactly one
-        period: one 0x300 on connect and nothing else.  Counting frames in wall
-        time therefore fails a Power Slab that is streaming perfectly, and it
-        blames the slab for a shortfall that is entirely the host's.
-
-        So the count is judged against the sim span actually observed, from the
-        same ``latest_outputs().sim_time_ms`` readings ``monitor_node2_depth``
-        uses, and when that span is too short to contain a period the window is
-        extended on the engine's clock rather than the check failing.  The
-        extension is bounded by the file's usual slow-host budget and stops the
-        instant a second frame lands.
-
-        Possible outcomes:
-
-        * two or more frames, sim span at least one period -- the slab is
-          demonstrably alive and the frames are validated;
-        * fewer than two frames while the sim clock covered a full period -- a
-          genuinely starved stream, which still fails;
-        * fewer than two frames before the wall budget expires with less than
-          one simulated period observed -- fail with insufficient evidence;
-        * fewer than two frames and no usable sim clock (a transport with no
-          0x7FE readback, or one that published none) -- the rate is UNMEASURED,
-          the wall window stands, and the message says so instead of inventing a
-          simulated rate.  It still fails: a check that could not be run must not
-          report success.
+        The SIL bridge forwards the first available frame on connect and then one
+        per second of simulated time. Fault alert delivery and the brake need
+        independent evidence.
         """
         name = "node3_power"
-        payloads: List[bytes] = []
-        sim_ms: List[int] = []
-
-        def on_frame(frame_id: int, payload: bytes) -> None:
-            if frame_id == CAN_ID_POWER_TELEMETRY:
-                payloads.append(payload)
-
-        def on_output(snapshot: OutputStatus) -> None:
-            sim_ms.append(snapshot.sim_time_ms)
-
-        def sim_span() -> int:
-            return sim_ms[-1] - sim_ms[0] if len(sim_ms) >= 2 else 0
-
-        # First window: exactly what this check has always collected, so on a host
-        # whose engine keeps up the evidence gathered and the message are
-        # unchanged by this fix.
-        self._pump(time.monotonic() + duration_s, on_frame=on_frame, on_output=on_output)
-
-        span_ms = sim_span()
-        if len(payloads) < 2 and sim_ms and span_ms < POWER_TELEMETRY_SIM_PERIOD_MS:
-            # The engine's own clock has not yet covered one 0x300 period inside
-            # the caller's wall window, so the frame count carries no information
-            # about the stream. Keep pumping on the sim clock, bounded, and stop
-            # as soon as a second frame arrives.
-            self._pump(
-                time.monotonic() + self._sim_period_wall_budget_s(),
-                on_frame=on_frame,
-                on_output=on_output,
-                until=lambda _snapshot: len(payloads) >= 2,
-            )
-            span_ms = sim_span()
-
-        if len(payloads) < 2 and sim_ms and span_ms < POWER_TELEMETRY_SIM_PERIOD_MS:
-            return CheckResult(
-                name,
-                False,
-                f"Power telemetry budget expired after {span_ms} ms of SIMULATED time. "
-                f"Received {len(payloads)} of 2 required 0x300 frames. The engine did not "
-                f"cover a full {POWER_TELEMETRY_SIM_PERIOD_MS} ms period, so the repeat "
-                "cadence could not be verified.",
-            )
-
-        if not payloads:
-            if sim_ms:
-                detail = (
-                    f"no 0x300 power telemetry within {duration_s:.1f} s of wall time; node 3 "
-                    "publishes it at 20 Hz of its own clock (node3 app.c:78-207) and the server "
-                    "forwards the first frame immediately on accept and then one per "
-                    f"{POWER_TELEMETRY_SIM_PERIOD_MS} ms of SIMULATED time "
-                    "(sil_bridge_server.c:407-413). Received nothing, and the engine's clock did "
-                    f"advance {span_ms:.0f} ms of simulated time inside that window, so this is a "
-                    "dead power stream, not a slow host."
-                )
-            else:
-                detail = (
-                    f"no 0x300 power telemetry within {duration_s:.1f} s of wall time; node 3 "
-                    "publishes it at 20 Hz of its own clock (node3 app.c:78-207) and the server "
-                    "forwards the first frame immediately on accept and then one per "
-                    f"{POWER_TELEMETRY_SIM_PERIOD_MS} ms of SIMULATED time "
-                    "(sil_bridge_server.c:407-413). Received nothing, and this transport published "
-                    "no 0x7FE output-status snapshot, so the simulated rate could not be measured "
-                    "at all and the window above is wall time only."
-                )
-            return CheckResult(name, False, detail)
-        if len(payloads) < 2:
-            if sim_ms:
-                detail = (
-                    f"only {len(payloads)} 0x300 frame(s), and the engine's own clock advanced "
-                    f"{span_ms:.0f} ms of SIMULATED time during the window, so a second frame was "
-                    f"due within the {POWER_TELEMETRY_SIM_PERIOD_MS} ms design period and did not "
-                    "arrive. At least 2 are required to distinguish a live stream from a single "
-                    "stale frame. This is measured on the simulated clock on purpose: the server "
-                    "gates the repeat on "
-                    f"`now_ms - s_last_tx_pwr >= {POWER_TELEMETRY_SIM_PERIOD_MS}` where `now_ms` is "
-                    "time_get_ms() (sil_bridge_server.c:407-413), so a host whose engine runs "
-                    "slower than real time still gets a full period of engine time before this is "
-                    "called."
-                )
-            else:
-                detail = (
-                    f"only {len(payloads)} 0x300 frame(s) in {duration_s:.1f} s of WALL time, so "
-                    "at least 2 are required to distinguish a live stream from a single stale "
-                    "frame. The simulated rate is UNMEASURED because no 0x7FE output-status "
-                    "snapshot carried the engine's clock, so the wall figure is all there is; on "
-                    "the real SIL engine the repeat is gated on "
-                    f"{POWER_TELEMETRY_SIM_PERIOD_MS} ms of simulated time "
-                    "(sil_bridge_server.c:407-413) and a slow host would have been given the extra "
-                    "time it needs before this was called."
-                )
-            return CheckResult(name, False, detail)
+        window = self._collect_telemetry(CAN_ID_POWER_TELEMETRY, duration_s)
         try:
-            records = [PowerTelemetry.unpack(payload) for payload in payloads]
+            records = [PowerTelemetry.unpack(payload) for payload in window.payloads]
         except ValueError as exc:
             return CheckResult(
                 name, False, f"0x300 frame could not be decoded as PowerTelemetry: {exc}"
@@ -1131,24 +1006,13 @@ class VehicleStimulusTester:
                     f"0x300 frame {index} reports a peak temperature of "
                     f"{record.pcb_temp_c_tenths / 10.0:.1f} C",
                 )
+        if window.error:
+            return CheckResult(name, False, window.error)
         last = records[-1]
-        if sim_ms:
-            clock_text = (
-                f"{len(records)} frame(s) over {span_ms:.0f} ms of SIMULATED time, the engine's "
-                f"own clock, against the {POWER_TELEMETRY_SIM_PERIOD_MS} ms design period"
-            )
-        else:
-            # No 0x7FE, so the only span available is the caller's wall window. Say
-            # that rather than letting "decoded in 3.0 s" read as a cadence claim.
-            clock_text = (
-                f"{len(records)} frame(s) within {duration_s:.1f} s of WALL time; the simulated "
-                "rate is UNMEASURED because no 0x7FE output-status snapshot carried the engine's "
-                "clock"
-            )
         return CheckResult(
             name,
             True,
-            f"{clock_text}: tether="
+            f"{len(records)} frame(s) {window.describe(duration_s)}. tether="
             f"{last.tether_voltage_mv / 1000.0:.1f} V @ {last.tether_current_ma / 1000.0:.2f} A, "
             f"5 V rail={last.v5_voltage_mv / 1000.0:.2f} V @ {last.v5_current_ma / 1000.0:.2f} A, "
             f"12 V bricks={last.v12_current_ma} mA, max_temp={last.pcb_temp_c_tenths / 10.0:.1f} C, "
