@@ -4,19 +4,24 @@ import sys
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import tools.can_sniffer as sniffer
 
 try:
     import can
-    import tools.can_sniffer as sniffer
-    CAN_AVAILABLE = True
-except ImportError:
+except ModuleNotFoundError as error:
+    if error.name != "can":
+        raise
     can = None
-    sniffer = None
-    CAN_AVAILABLE = False
+
+requires_can = unittest.skipIf(can is None, "Install python-can to check message flags and the mocked bus.")
 
 
-@unittest.skipUnless(CAN_AVAILABLE, "python-can or tools.can_sniffer not available")
 class TestCanSniffer(unittest.TestCase):
 
     def test_commands_are_not_confirmation_and_invalid_frames_are_visible(self):
@@ -66,6 +71,7 @@ class TestCanSniffer(unittest.TestCase):
         str3 = sniffer._format_timestamp(ts3)
         self.assertEqual(str3, time.strftime("%H:%M:%S", time.localtime(ts3)))
 
+    @requires_can
     def test_decode_msg_handles_valid_messages(self):
         # Test decoding messages without exception
         msg_nav = can.Message(
@@ -98,6 +104,7 @@ class TestCanSniffer(unittest.TestCase):
         self.assertIn("T3:-200", out)
         self.assertIn("T5:-1000", out)
 
+    @requires_can
     def test_flagged_messages_are_diagnostics_even_when_the_bytes_match_a_stop(self):
         for flags, diagnostic in (
             ({"is_error_frame": True}, "error frame"),
@@ -117,6 +124,7 @@ class TestCanSniffer(unittest.TestCase):
             self.assertIn("EMERGENCY BREAK REQUEST", output.getvalue())
 
 
+    @requires_can
     def test_can_fd_padding_preserves_nav_timestamp_and_rail_values(self):
         nav = struct.pack("<Q8fB7x", 1234567, 1, 0, 0, 0, 0, 0, 0, 12.25, 3)
         env = struct.pack("<fffBHH3x", 1000, 44, 25, 0, 5200, 2500)
@@ -151,6 +159,7 @@ class TestCanSniffer(unittest.TestCase):
                     if expected != "Status=OK":
                         self.assertNotIn("Status=OK", out.getvalue())
 
+    @requires_can
     def test_open_failure_returns_nonzero_and_reports_interface(self):
         with (
             patch.object(sys, "argv", ["sniffer", "--interface", "missing"]),
@@ -160,6 +169,7 @@ class TestCanSniffer(unittest.TestCase):
             self.assertEqual(sniffer.main(), 1)
             self.assertIn("missing", err.getvalue())
 
+    @requires_can
     def test_interrupt_closes_bus(self):
         with patch.object(sys, "argv", ["sniffer"]), patch.object(can, "Bus") as bus:
             bus.return_value.__iter__.side_effect = KeyboardInterrupt()

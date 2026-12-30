@@ -10,7 +10,7 @@ import sys
 
 from tools import check_prereqs
 
-from . import ctest, sil_tests
+from . import ctest, python_tests, sil_tests
 from .build import build_target, generate_cubemx
 from .config import REPO_ROOT, TEST_NODES, TEST_SUITES, load_config, resolve_target, run_cmd
 from .discovery import (
@@ -114,13 +114,14 @@ Examples:
     subparsers.add_parser("devices", help="List connected ST-Link probes and serial COM ports")
 
     # 6. Test
-    test_p = subparsers.add_parser("test", help="Run host CTest suites or Python SIL checks")
+    test_p = subparsers.add_parser("test", help="Run host CTest, Python SIL or tooling checks")
     test_p.add_argument("-R", "--regex", help="Filter test suite by name regex")
     test_p.add_argument("--node", choices=[*TEST_NODES, "all"],
                         help="Only run tests labelled node:<node>")
     test_p.add_argument("--suite", choices=TEST_SUITES,
                         help="Only run tests labelled suite:<suite>")
-    test_p.add_argument("-k", "--filter", help="Literal substring of a Unity case name or Python SIL test ID")
+    test_p.add_argument("-k", "--filter", help="Literal substring of a Unity case name or Python test ID")
+    test_p.add_argument("--tools", action="store_true", help="Run offline Python tooling tests without building firmware")
     test_p.add_argument("--python-sil", choices=[*sil_tests.PATTERNS, "loopback"], nargs="?", const="all",
                         help="Build the local simulator and run Python checks. Any skipped test fails the run.")
     test_p.add_argument("--soak", type=float, metavar="SECONDS",
@@ -306,13 +307,19 @@ Examples:
                 test_p.error("--soak cannot be combined with test selections or filters.")
         elif args.seed is not None:
             test_p.error("--seed requires --soak.")
+        compact = args.compact or os.environ.get("ROV_COMPACT") == "1"
+        if args.tools:
+            if timed or args.python_sil or ctest_filter or args.preset is not None:
+                test_p.error("--tools runs separately from CTest, --preset, --python-sil and --soak. Use -k to filter.")
+            if not python_tests.run_tools(args.filter or "", compact, args.dry_run):
+                sys.exit(1)
+            return
         if args.python_sil and ctest_filter:
             test_p.error("--python-sil cannot be combined with --target, --node, --suite or -R. Use -k to filter.")
         if args.filter is None:
             args.filter = "" if args.python_sil else os.environ.get("ROV_TEST_FILTER", "")
         build_dir = _host_test_directory(args.preset) if args.preset is not None else "build-native"
 
-        compact = getattr(args, "compact", False) or os.environ.get("ROV_COMPACT") == "1"
         if args.preset:
             configure = ["cmake", "--preset", args.preset]
             build = ["cmake", "--build", "--preset", args.preset]

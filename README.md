@@ -239,6 +239,15 @@ leaves the worst-case stack requirement open.
 and a bounded diagnostic on failure. Set `ROV_COMPACT=1` for compact test and
 lint output throughout a session. Unset it and omit `--compact` for full logs.
 
+Use `python rov.py test --tools --compact` for the offline Python tooling
+suite used in CI. It needs Python 3.11 or newer, `python-can` and
+`clang-format`. It checks the CLI, hooks and offline workflows without
+building a simulator or connecting to a device. Run
+`python rov.py test --tools -k test_rov_lint --compact` to focus on lint.
+Use `--dry-run` to list the modules. Skips and empty selections fail.
+The DBC check runs separately with `python tests/test_dbc_fidelity.py`
+and needs `cantools`.
+
 Use `-R` to select CTest executables by regular expression. Use `-k` for a
 literal, case-sensitive substring of a Unity case registered with `ROV_RUN_TEST`.
 Node, suite, executable and case filters all apply together. A filtered run

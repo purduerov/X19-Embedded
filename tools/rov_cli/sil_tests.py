@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import fnmatch
-import glob
 import os
 import sys
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
+
+from .python_tests import run_checked
 
 PATTERNS = {
     "all": "test_*.py",
@@ -51,72 +51,29 @@ def selected_server(root: Path, build_dir: str) -> Path | None:
 
 
 def run(root: Path, build_dir: str, group: str, contains: str, compact: bool) -> bool:
-    import unittest
     from unittest.mock import patch
 
     executable = selected_server(root, build_dir)
     if executable is None:
         return False
 
-    loader = unittest.TestLoader()
-    missing = set()
-    if contains:
-        loader.testNamePatterns = ["*" + glob.escape(contains) + "*"]
-    elif group == "loopback":
-        missing = {name.partition(".")[0] for name in LOOPBACK}
+    required = set()
+    if group == "loopback":
+        required = {name.partition(".")[0] for name in LOOPBACK}
     elif "*" in PATTERNS[group]:
-        missing = set(fnmatch.filter(REQUIRED_MODULES, PATTERNS[group].removesuffix(".py")))
+        required = set(fnmatch.filter(REQUIRED_MODULES, PATTERNS[group].removesuffix(".py")))
 
-    class ModuleResult(unittest.TextTestResult):
-        def startTest(self, test):
-            missing.discard(type(test).__module__.rsplit(".", 1)[-1])
-            super().startTest(test)
-
-    with ExitStack() as stack:
-        stack.enter_context(patch.dict(os.environ, X19_SIL_SERVER=str(executable), ROV_TEST_FILTER=""))
-        if compact:
-            sink = stack.enter_context(open(os.devnull, "w"))
-            stack.enter_context(redirect_stdout(sink))
-            stack.enter_context(redirect_stderr(sink))
+    def load_suite(loader):
         if group == "loopback":
-            suite = loader.loadTestsFromNames([f"tests.sil_stimulus.{name}" for name in LOOPBACK])
+            return loader.loadTestsFromNames([f"tests.sil_stimulus.{name}" for name in LOOPBACK])
+        if group == "companion":
+            # This directory is intentionally outside single-repo discovery.
+            start = top = root / "tests/sil_companion_bridge"
         else:
-            if group == "companion":
-                # This directory is intentionally outside single-repo discovery.
-                start = top = root / "tests/sil_companion_bridge"
-            else:
-                start = root / "tests/sil_stimulus"
-                top = root
-            suite = loader.discover(str(start), pattern=PATTERNS[group], top_level_dir=str(top))
-        result = unittest.TextTestRunner(verbosity=2, resultclass=ModuleResult).run(suite)
+            start = root / "tests/sil_stimulus"
+            top = root
+        return loader.discover(str(start), pattern=PATTERNS[group], top_level_dir=str(top))
 
-    ran = result.testsRun
-    minimum = MIN_FULL_SUITE if group == "all" and not contains else 1
-    if result.wasSuccessful() and not (result.skipped or result.expectedFailures or missing) and ran >= minimum:
-        print(f"python SIL checks: ok={ran} skipped=0")
-        return True
-
-    print(f"Python SIL {group} ran {ran} tests, {len(result.skipped)} skipped, "
-          f"{len(result.failures)} failures, {len(result.errors)} errors.", file=sys.stderr)
-    if missing:
-        print("No tests ran from: " + ", ".join(sorted(missing)), file=sys.stderr)
-    if group == "companion" and result.errors:
-        print("The companion suite needs X19-Core, X19-Surface, pyzmq and protobuf. "
-              "See docs/sil_simulation_guide.md section 7.6.", file=sys.stderr)
-    if result.expectedFailures:
-        print(f"Expected failures cannot be counted as passing checks ({len(result.expectedFailures)}).", file=sys.stderr)
-    if not ran and not result.errors and not result.skipped:
-        print(f"No Python SIL tests matched {contains!r} in {group}.", file=sys.stderr)
-    elif minimum > 1 and ran < minimum:
-        print(f"Expected at least {minimum} tests in the full suite.", file=sys.stderr)
-    if compact:
-        problems = [*result.errors, *result.failures, *result.skipped, *result.expectedFailures]
-        problems.extend((case, "Unexpected success") for case in result.unexpectedSuccesses)
-        for case, detail in problems[:5]:
-            detail = detail.strip()
-            if len(detail) > 900:
-                detail = detail[:300] + "\n...\n" + detail[-590:]
-            print(f"{case.id()}\n{detail}", file=sys.stderr)
-        if len(problems) > 5:
-            print(f"{len(problems) - 5} more results omitted. Rerun without --compact.", file=sys.stderr)
-    return False
+    with patch.dict(os.environ, X19_SIL_SERVER=str(executable)):
+        return run_checked(load_suite, group, contains, compact, required=required,
+                           minimum=MIN_FULL_SUITE if group == "all" else 1)

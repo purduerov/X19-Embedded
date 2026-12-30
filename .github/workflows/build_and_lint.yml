@@ -207,10 +207,7 @@ jobs:
           }
           python -m py_compile tests/sil_dashboard/*.py tests/sil_companion_bridge/*.py tools/can_stimulus.py tools/can_stimulus_pkg/*.py tools/rov_can/*.py
           python rov.py can timing
-          python -m unittest -v \
-            tests/test_agent_harness.py tests/test_can_flash.py tests/test_firmware_image.py tests/test_can_sniffer.py \
-            tests/test_can_timing.py tests/test_readiness_report.py tests/test_rov_build.py tests/test_rov_context.py \
-            tests/test_rov_lint.py tests/test_rov_size.py tests/test_rov_sil.py
+          python rov.py test --tools
           python tests/test_dbc_fidelity.py
 
           # The local runner also checks discovery, skipped modules and empty selections.

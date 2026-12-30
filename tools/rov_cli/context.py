@@ -156,6 +156,8 @@ def show_context(topic: str) -> None:
         query = "timing"
     if query in ("python-sil", "python_sil"):
         query = "sil_tests"
+    if query in ("tools", "tooling"):
+        query = "python_tests"
     if query:
         hits = _lookup(query)
     else:
@@ -169,6 +171,8 @@ def show_context(topic: str) -> None:
     elif query == "timing":
         print(f"{launcher} can timing")
         print(f"{python} -m unittest tests.test_can_timing")
+    elif query == "python_tests":
+        print(f"{launcher} test --tools --compact")
     elif query in ("readiness", "check_readiness"):
         print(f"{launcher} test --target --compact")
         print(f"{python} -m unittest tests.test_readiness_report")

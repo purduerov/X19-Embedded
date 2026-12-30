@@ -160,6 +160,9 @@ class ContextTests(unittest.TestCase):
         self.assertNotIn("def valid_solenoid_mask", info)
 
     def test_tool_topics_suggest_their_offline_tests(self):
+        info = self.render(context.REPO_ROOT, "tools")
+        self.assertIn("tools/rov_cli/python_tests.py", info)
+        self.assertIn("test --tools --compact", info)
         for topic in ("size", "stack", "context", "build", "lint"):
             with self.subTest(topic=topic):
                 info = self.render(context.REPO_ROOT, topic)

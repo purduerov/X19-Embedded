@@ -88,6 +88,56 @@ class TestDashboardDiscovery(unittest.TestCase):
         self.assertNotIn("skipped=", result.stderr)
 
 
+class TestToolSelection(unittest.TestCase):
+    def test_tool_selection_does_not_configure_or_start_a_simulator(self):
+        with (
+            patch.object(sys, "argv", ["rov", "test", "--tools", "--compact", "-k", "test_case_filter_is_literal"]),
+            patch.object(cli, "run_cmd") as run, patch.object(sil_tests, "selected_server") as server,
+            patch.dict(os.environ, ROV_TEST_FILTER="unrelated", X19_SIL_SERVER="stale"),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            cli.main()
+        run.assert_not_called()
+        server.assert_not_called()
+        self.assertIn("tooling checks: ok=1 skipped=0", output.getvalue())
+
+    def test_tools_dry_run_lists_the_selection_without_importing_suites(self):
+        with (
+            patch.object(sys, "argv", ["rov", "test", "--tools", "--dry-run"]),
+            patch.object(unittest.TestLoader, "loadTestsFromNames") as loader,
+            patch.object(cli, "run_cmd") as run, redirect_stdout(io.StringIO()) as output,
+        ):
+            cli.main()
+        run.assert_not_called()
+        loader.assert_not_called()
+        self.assertIn("tests.test_agent_harness", output.getvalue())
+        self.assertIn("tests.test_rov_sil", output.getvalue())
+        self.assertNotIn("test_suite_manifest", output.getvalue())
+
+    def test_tools_reject_conflicting_build_commands(self):
+        for flags in (["--preset", "sil-debug"], ["--python-sil"], ["--soak", "60"], ["--target"],
+                      ["--node", "all"], ["--suite", "shared"], ["-R", "fuzz"]):
+            with (
+                self.subTest(flags=flags), patch.object(sys, "argv", ["rov", "test", "--tools", *flags]),
+                patch.object(cli, "run_cmd") as run, redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as caught,
+            ):
+                cli.main()
+            self.assertEqual(caught.exception.code, 2)
+            run.assert_not_called()
+
+    def test_missing_tooling_results_fail_even_if_another_module_passed(self):
+        suite = unittest.TestSuite([unittest.FunctionTestCase(lambda: None)])
+        with (
+            patch.object(sys, "argv", ["rov", "test", "--tools", "--compact"]),
+            patch.object(unittest.TestLoader, "loadTestsFromNames", return_value=suite),
+            redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as caught,
+        ):
+            cli.main()
+        self.assertEqual(caught.exception.code, 1)
+        self.assertIn("test_can_sniffer", error.getvalue())
+
+
 class TestSilSelection(unittest.TestCase):
     def test_soak_dry_run_selects_one_server_without_running_it(self):
         with (
