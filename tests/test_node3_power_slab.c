@@ -216,10 +216,17 @@ void test_node3_power_sequence_voltage_drop_resets_timer(void) {
     printf("[PASS] test_node3_power_sequence_voltage_drop_resets_timer\n");
 }
 
+/* Standalone sequencer tests supply the successful protection result
+ * normally provided by node3_app_step after the PMBus and CAN checks. */
+static void step_with_healthy_sample(void) {
+    power_sequence_step();
+    power_sequence_on_healthy_sample();
+}
+
 /**
  * Verify bricks enable one at a time at 50 ms intervals.
  *
- * Sequential enable is the inrush limit: five converters switched together would
+ * Sequential enable is the inrush limit: four converters switched together would
  * pull the tether down far enough to trip the undervoltage lockout.
  */
 void test_node3_power_sequence_brick_stagger(void) {
@@ -232,26 +239,28 @@ void test_node3_power_sequence_brick_stagger(void) {
     }
 
     mock_bsp_advance_time_ms(49U);
-    power_sequence_step();
+    step_with_healthy_sample();
     assert(!mock_bsp_is_power_brick_enabled(0U));
 
     mock_bsp_advance_time_ms(1U);
     power_sequence_step();
+    assert(mock_bsp_power_brick_enable_count() == 0U); /* Delay alone is insufficient. */
+    power_sequence_on_healthy_sample();
     assert(mock_bsp_is_power_brick_enabled(0U));
     assert(!mock_bsp_is_power_brick_enabled(1U));
 
     mock_bsp_advance_time_ms(50U);
-    power_sequence_step();
+    step_with_healthy_sample();
     assert(mock_bsp_is_power_brick_enabled(1U));
     assert(!mock_bsp_is_power_brick_enabled(2U));
 
     mock_bsp_advance_time_ms(50U);
-    power_sequence_step();
+    step_with_healthy_sample();
     assert(mock_bsp_is_power_brick_enabled(2U));
     assert(!mock_bsp_is_power_brick_enabled(3U));
 
     mock_bsp_advance_time_ms(50U);
-    power_sequence_step();
+    step_with_healthy_sample();
     assert(mock_bsp_is_power_brick_enabled(3U));
 
     assert(power_sequence_get_state() == PWR_SEQ_RUNNING);
@@ -271,9 +280,9 @@ void test_node3_power_sequence_emergency_fault(void) {
     advance_to_stagger_enable();
 
     mock_bsp_advance_time_ms(50U);
-    power_sequence_step();
+    step_with_healthy_sample();
     mock_bsp_advance_time_ms(50U);
-    power_sequence_step();
+    step_with_healthy_sample();
 
     assert(mock_bsp_is_power_brick_enabled(0U));
     assert(mock_bsp_is_power_brick_enabled(1U));
@@ -291,7 +300,7 @@ void test_node3_power_sequence_emergency_fault(void) {
      * converters with no operator action.
      */
     mock_bsp_advance_time_ms(1000U);
-    power_sequence_step();
+    step_with_healthy_sample();
 
     assert(power_sequence_get_state() == PWR_SEQ_FAULT);
     for (uint8_t i = 0U; i < TEST_NUM_POWER_BRICKS; i++) {
@@ -310,16 +319,16 @@ void test_node3_power_sequence_high_temp_fault(void) {
     advance_to_stagger_enable();
 
     mock_bsp_advance_time_ms(50U);
-    power_sequence_step();
+    step_with_healthy_sample();
     mock_bsp_advance_time_ms(50U);
-    power_sequence_step();
+    step_with_healthy_sample();
 
     assert(mock_bsp_is_power_brick_enabled(0U));
     assert(mock_bsp_is_power_brick_enabled(1U));
 
     mock_bsp_set_pcb_temperature_c(60.0f);
     mock_bsp_advance_time_ms(50U);
-    power_sequence_step();
+    step_with_healthy_sample();
 
     assert(power_sequence_get_state() == PWR_SEQ_FAULT);
 
@@ -330,37 +339,35 @@ void test_node3_power_sequence_high_temp_fault(void) {
     printf("[PASS] test_node3_power_sequence_high_temp_fault\n");
 }
 
-/**
- * Verify a node-level fault latches the sequencer, not just the pins.
- *
- * node3_app_step() clears the brick enable lines on a protection trip. That is
- * not sufficient on its own: PWR_SEQ_STAGGER_ENABLE would keep advancing and
- * re-enable a brick on the next 50 ms tick, so the shutdown would undo itself
- * within one stagger period. This drives the real app path and asserts the
- * state machine is latched too.
- */
-void test_node3_app_fault_latches_the_sequencer(void) {
+static void app_reach_stagger(uint32_t start_ms) {
     setup();
-
-    /* Nominal bricks, then one overcurrent on the 12 V rail. */
-    for (int i = 0; i < 4; ++i) {
-        mock_sensors_set_brick((uint8_t)i, 48.0f, 12.0f, 5.0f, 38.0f, 0);
-    }
-
+    mock_bsp_set_time_ms(start_ms);
     node3_app_init();
-    advance_to_stagger_enable();
+    node3_app_step();
+    node3_app_step();
+    mock_bsp_advance_time_ms(500U);
+    node3_app_step();
+    node3_app_step();
+    assert(power_sequence_get_state() == PWR_SEQ_STAGGER_ENABLE);
+    assert(mock_bsp_power_brick_enable_count() == 0U);
+}
 
+/* A protection fault must latch across future ticks, even when the overcurrent clears. */
+void test_node3_app_fault_latches_the_sequencer(void) {
+    app_reach_stagger(0U);
     mock_bsp_advance_time_ms(50U);
-    power_sequence_step();
-    power_sequence_step();
+    node3_app_step();
     assert(mock_bsp_is_power_brick_enabled(0U));
 
     /* Brick 2 to 28 A, above ROV_BRICK_MAX_CURRENT_A. */
+    assert(mock_bsp_power_brick_enable_count() == 1U);
     mock_sensors_set_brick(2, 48.0f, 12.0f, 28.0f, 45.0f, 0);
     mock_bsp_advance_time_ms(50U);
     node3_app_step();
 
     assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+    /* Never issue a second enable and then undo it in the same app step. */
+    assert(mock_bsp_power_brick_enable_count() == 1U);
     for (uint8_t i = 0U; i < TEST_NUM_POWER_BRICKS; i++) {
         assert(!mock_bsp_is_power_brick_enabled(i));
     }
@@ -383,15 +390,100 @@ void test_node3_app_fault_latches_the_sequencer(void) {
     printf("[PASS] test_node3_app_fault_latches_the_sequencer\n");
 }
 
+static void test_logic_dip_during_diagnostics(void) {
+    setup();
+    power_sequence_init();
+    power_sequence_step();
+    power_sequence_step();
+    mock_bsp_advance_time_ms(500U);
+    power_sequence_step();
+    assert(power_sequence_get_state() == PWR_SEQ_DIAGNOSTICS);
+
+    mock_bsp_set_logic_voltage_mv(5000U);
+    power_sequence_step();
+    mock_bsp_set_logic_voltage_mv(5200U);
+    mock_bsp_advance_time_ms(50U);
+    step_with_healthy_sample();
+    assert(mock_bsp_power_brick_enable_count() == 0U);
+    assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+}
+
+static void inject_stop(void) {
+    const uint8_t stop[] = {0xAAU, 0x55U};
+    assert(mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, stop, sizeof(stop)));
+}
+
+static void test_stop_arriving_during_power_sample(void) {
+    app_reach_stagger(0U);
+    mock_bsp_on_next_pmbus_read(inject_stop);
+    mock_bsp_advance_time_ms(50U);
+    node3_app_step();
+    assert(mock_bsp_power_brick_enable_count() == 0U);
+    assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 1U);
+    uint8_t data[64], len;
+    rov_power_telemetry_t power;
+    assert(mock_can_find_latest_tx(ROV_CAN_ID_POWER_TELEMETRY, data, &len));
+    assert(rov_can_unpack_power_telemetry(data, len, &power) == ROV_OK);
+    assert((power.status_flags & 1U) != 0U);
+}
+
+static void lose_can_bus(void) {
+    mock_can_set_bus_off(true);
+}
+
+static void test_stagger_waits_for_a_fresh_sample_after_bus_off(void) {
+    app_reach_stagger(0U);
+    mock_bsp_on_next_pmbus_read(lose_can_bus);
+    mock_bsp_advance_time_ms(50U);
+    node3_app_step();
+    assert(can_is_bus_off());
+    assert(mock_bsp_power_brick_enable_count() == 0U);
+    node3_app_step(); /* Start recovery. */
+    mock_bsp_advance_time_ms(1000U);
+    node3_app_step();
+    assert(!can_is_bus_off());
+    node3_app_step();
+    assert(mock_bsp_power_brick_enable_count() == 0U);
+    mock_bsp_advance_time_ms(50U);
+    node3_app_step();
+    assert(mock_bsp_power_brick_enable_count() == 1U);
+}
+
+static void test_stagger_rechecks_supply(void) {
+    const uint32_t invalid_mv[] = {0U, 5000U, UINT16_MAX + 1U, UINT32_MAX};
+    for (size_t i = 0U; i < sizeof(invalid_mv) / sizeof(invalid_mv[0]); ++i) {
+        app_reach_stagger(0U);
+        mock_bsp_advance_time_ms(50U);
+        power_sequence_step();
+        mock_bsp_set_logic_voltage_mv(invalid_mv[i]);
+        power_sequence_on_healthy_sample();
+        assert(mock_bsp_power_brick_enable_count() == 0U);
+        assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+    }
+}
+
+static void test_app_stagger_across_rollover(void) {
+    app_reach_stagger(UINT32_MAX - 524U);
+    for (uint8_t i = 0U; i < ROV_NUM_12V_BRICKS; ++i) {
+        mock_bsp_advance_time_ms(49U);
+        node3_app_step();
+        assert(mock_bsp_power_brick_enable_count() == i);
+        mock_bsp_advance_time_ms(1U);
+        node3_app_step();
+        assert(mock_bsp_power_brick_enable_count() == i + 1U);
+        assert(mock_bsp_is_power_brick_enabled(i));
+    }
+    assert(power_sequence_get_state() == PWR_SEQ_RUNNING);
+}
+
 static void test_received_stop(void) {
     const uint32_t ids[] = {ROV_CAN_ID_EMERGENCY_BREAK, ROV_CAN_ID_EFUSE_FAULT_ALERT};
     uint8_t frames[][2] = {{0xAA, 0x55}, {0xEF, 0x01}};
     for (unsigned i = 0; i < 2; ++i) {
-        setup();
-        node3_app_init();
-        advance_to_stagger_enable();
-        mock_bsp_advance_time_ms(50);
-        power_sequence_step();
+        app_reach_stagger(0U);
+        mock_bsp_advance_time_ms(50U);
+        node3_app_step();
         assert(mock_bsp_is_power_brick_enabled(0));
         mock_can_inject_rx(ids[i], frames[i], 1);
         mock_can_inject_rx(ids[i], frames[1 - i], 2);
@@ -447,18 +539,20 @@ static void test_missing_monitor_or_map(void) {
 
 static void test_pmbus_dropped_reads(void) {
     for (uint8_t failed = 0; failed < ROV_NUM_12V_BRICKS; ++failed) {
-        setup();
+        app_reach_stagger(0U);
         uint8_t addr = bsp_power_brick_address(failed);
-        node3_app_init();
         mock_bsp_pmbus_fail_reads(addr, 1U);
         mock_bsp_advance_time_ms(50U);
         node3_app_step();
+        assert(mock_bsp_power_brick_enable_count() == 1U);
         assert(power_sequence_get_state() != PWR_SEQ_FAULT);
         assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 0);
 
         mock_bsp_pmbus_fail_reads(addr, 2U);
         mock_bsp_advance_time_ms(50U);
         node3_app_step();
+        assert(mock_bsp_power_brick_enable_count() == 1U);
+        assert(!mock_bsp_is_power_brick_enabled(0U));
         assert(power_sequence_get_state() == PWR_SEQ_FAULT);
         assert(mock_can_count_tx_by_id(ROV_CAN_ID_EFUSE_FAULT_ALERT) == 1);
 
@@ -517,11 +611,9 @@ static void test_temperature_limits(void) {
 }
 
 static void test_power_fault_during_bus_off(void) {
-    setup();
-    node3_app_init();
-    advance_to_stagger_enable();
+    app_reach_stagger(0U);
     mock_bsp_advance_time_ms(50U);
-    power_sequence_step();
+    node3_app_step();
     assert(mock_bsp_is_power_brick_enabled(0U));
 
     mock_can_set_bus_off(true);
@@ -543,6 +635,10 @@ static void test_power_fault_during_bus_off(void) {
 }
 
 int main(void) {
+    test_app_stagger_across_rollover();
+    test_stop_arriving_during_power_sample();
+    test_stagger_waits_for_a_fresh_sample_after_bus_off();
+    test_stagger_rechecks_supply();
     test_power_fault_during_bus_off();
     test_received_stop();
     test_temperature_limits();
@@ -559,6 +655,7 @@ int main(void) {
     test_node3_power_sequence_emergency_fault();
     test_node3_power_sequence_high_temp_fault();
     test_node3_app_fault_latches_the_sequencer();
+    test_logic_dip_during_diagnostics();
     printf("All Node 3 SIL Tests Passed Successfully!\n");
     return 0;
 }

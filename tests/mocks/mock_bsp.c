@@ -26,6 +26,7 @@ static bool g_mock_i2c_word_addressed[MOCK_I2C_NUM_ADDRS];
 static uint8_t g_mock_i2c_ptr[MOCK_I2C_NUM_ADDRS];
 static rov_status_t g_mock_i2c_fault = ROV_OK;
 static uint8_t g_pmbus_fault_address, g_pmbus_reads_to_drop;
+static void (*g_pmbus_read_event)(void);
 static bool g_mock_i2c_present[MOCK_I2C_NUM_ADDRS];
 static bool g_mock_led_state = false;
 static uint32_t g_mock_led_toggle_count = 0;
@@ -37,7 +38,8 @@ static bool g_mock_leak_probes[2] = {false, false};
 static bool g_mock_emergency_brake_tripped = false;
 static bool g_mock_brake_stuck;
 static bool g_auto_advance_delay = true;
-static bool g_mock_brick_enabled[4] = {false, false, false, false};
+static bool g_mock_brick_enabled[ROV_NUM_12V_BRICKS];
+static uint32_t g_mock_brick_enable_count;
 static uint32_t g_mock_logic_voltage_mv = 5200;
 static float g_mock_logic_current_a = 2.0f;
 static uint8_t g_brick_addresses[ROV_NUM_12V_BRICKS];
@@ -57,6 +59,7 @@ void mock_bsp_reset(void) {
     memset(g_mock_i2c_present, 0, sizeof(g_mock_i2c_present));
     g_mock_i2c_fault = ROV_OK;
     g_pmbus_reads_to_drop = 0U;
+    g_pmbus_read_event = NULL;
 
     for (int i = 0; i < ROV_NUM_THRUSTERS; i++) {
         g_mock_pwm_us[i] = ROV_PWM_STOP_US;
@@ -69,9 +72,8 @@ void mock_bsp_reset(void) {
     g_mock_brake_stuck = false;
     g_mock_dshot_init_ok = true;
     g_auto_advance_delay = true;
-    for (int i = 0; i < 4; i++) {
-        g_mock_brick_enabled[i] = false;
-    }
+    g_mock_brick_enable_count = 0U;
+    memset(g_mock_brick_enabled, 0, sizeof(g_mock_brick_enabled));
     g_mock_logic_voltage_mv = 5200;
     g_mock_logic_current_a = 2.0f;
     /* Synthetic addresses only. The physical board requires a verified map. */
@@ -335,15 +337,18 @@ bool mock_bsp_is_emergency_brake_tripped(void) {
 }
 
 void bsp_power_brick_enable(uint8_t brick_idx) {
-    if (brick_idx < 4) {
+    ++g_mock_brick_enable_count;
+    if (brick_idx < ROV_NUM_12V_BRICKS) {
         g_mock_brick_enabled[brick_idx] = true;
     }
 }
 
+uint32_t mock_bsp_power_brick_enable_count(void) {
+    return g_mock_brick_enable_count;
+}
+
 void bsp_power_brick_disable_all(void) {
-    for (int i = 0; i < 4; i++) {
-        g_mock_brick_enabled[i] = false;
-    }
+    memset(g_mock_brick_enabled, 0, sizeof(g_mock_brick_enabled));
 }
 
 uint8_t bsp_power_brick_address(uint8_t index) {
@@ -524,6 +529,10 @@ void mock_bsp_pmbus_fail_reads(uint8_t address, uint8_t count) {
     g_pmbus_reads_to_drop = count;
 }
 
+void mock_bsp_on_next_pmbus_read(void (*event)(void)) {
+    g_pmbus_read_event = event;
+}
+
 /* Represent the sample at the highest precision the signed 11-bit mantissa allows. */
 static bool mock_linear11(float value, uint16_t *word) {
     if (!isfinite(value)) {
@@ -545,6 +554,11 @@ static bool mock_brick_response(uint8_t addr, uint8_t command, uint16_t *raw_wor
         ++index;
     if (!raw_word || !addr || index == ROV_NUM_12V_BRICKS) {
         return false;
+    }
+    if (g_pmbus_read_event) {
+        void (*event)(void) = g_pmbus_read_event;
+        g_pmbus_read_event = NULL;
+        event();
     }
     if (g_pmbus_reads_to_drop > 0U && addr == g_pmbus_fault_address) {
         --g_pmbus_reads_to_drop;

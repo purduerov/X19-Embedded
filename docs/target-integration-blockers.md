@@ -12,6 +12,18 @@ are strapped active. The board has no independent MCU cutoff and no logic
 rail monitor. Its INA237 measures the 48 V tether. See the
 [Power Slab wiring and datasheet review](board_findings.md#x19-power-slab-board-node-3).
 
+The [Node 3 sequencer](../nodes/node3_power_slab/Core/Src/power_sequence.c)
+checks shutdown conditions on every loop. After the 500 ms logic-rail
+qualification it checks the supply again during diagnostics. Only a successful
+20 Hz protection sample followed by a CAN stop check can advance the stagger
+sequence. A bus-off indication defers new enable requests until a fresh sample
+after recovery. Each request starts a new delay of at least 50 ms.
+
+Run `python rov.py test -R "^test_node3_power_slab$" --compact` to exercise
+the simulated sequence. The mock counts every enable request because the
+final disabled state can hide a request canceled within the same step. These
+checks cannot establish electrical cutoff or worst-case response time.
+
 ## Missing generated startup and board configuration
 
 `nodes/node1_pi_shield/Core/Src/main.c` and

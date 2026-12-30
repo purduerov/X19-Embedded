@@ -15,6 +15,16 @@ static uint32_t g_state_start_ms = 0U;
 static uint8_t g_next_brick = 0U;
 static bool g_logic_stable_started = false;
 
+static bool logic_voltage_ready(void) {
+    uint32_t mv = power_get_logic_voltage_mv();
+    /* A value outside the telemetry range is already a protection fault. */
+    return mv > LOGIC_MIN_VOLTAGE_MV && mv <= UINT16_MAX;
+}
+
+static bool supply_ready(void) {
+    return power_lm74700_is_ok() && logic_voltage_ready();
+}
+
 static void enter_fault_state(void) {
     /**
      * This must be the first action.
@@ -65,9 +75,7 @@ void power_sequence_step(void) {
     }
 
     case PWR_SEQ_WAIT_LOGIC_STABLE: {
-        uint32_t logic_voltage_mv = bsp_get_logic_voltage_mv();
-
-        if (logic_voltage_mv > LOGIC_MIN_VOLTAGE_MV) {
+        if (logic_voltage_ready()) {
             /*
              * Start the 500 ms timer only when the logic rail
              * first rises above 5.0 V.
@@ -85,10 +93,7 @@ void power_sequence_step(void) {
                 g_state = PWR_SEQ_DIAGNOSTICS;
             }
         } else {
-            /*
-             * Voltage dropped to or below 5.0 V.
-             * The full 500 ms stability period must restart.
-             */
+            /* The full 500 ms stability period must restart. */
             g_logic_stable_started = false;
         }
 
@@ -96,9 +101,7 @@ void power_sequence_step(void) {
     }
 
     case PWR_SEQ_DIAGNOSTICS: {
-        bool diode_ok = bsp_lm74700_status_ok();
-
-        if (!diode_ok) {
+        if (!supply_ready()) {
             enter_fault_state();
             break;
         }
@@ -110,36 +113,10 @@ void power_sequence_step(void) {
         break;
     }
 
-    case PWR_SEQ_STAGGER_ENABLE: {
-        if (!bsp_lm74700_status_ok() || bsp_get_logic_voltage_mv() <= LOGIC_MIN_VOLTAGE_MV) {
-            enter_fault_state();
-            break;
-        }
-
-        /*
-         * Enable one brick every 50 ms.
-         */
-        if ((now - g_state_start_ms) >= BRICK_STAGGER_TIME_MS) {
-            bsp_power_brick_enable(g_next_brick);
-
-            g_next_brick++;
-            g_state_start_ms = now;
-
-            if (g_next_brick >= ROV_NUM_12V_BRICKS) {
-                g_state = PWR_SEQ_RUNNING;
-            }
-        }
-
-        break;
-    }
-
+    case PWR_SEQ_STAGGER_ENABLE:
     case PWR_SEQ_RUNNING: {
-        /*
-         * Continue monitoring critical safety conditions.
-         */
-        if (!bsp_lm74700_status_ok() || bsp_get_logic_voltage_mv() <= LOGIC_MIN_VOLTAGE_MV) {
+        if (!supply_ready()) {
             enter_fault_state();
-            break;
         }
 
         break;
@@ -158,6 +135,26 @@ void power_sequence_step(void) {
         enter_fault_state();
         break;
     }
+    }
+}
+
+void power_sequence_on_healthy_sample(void) {
+    if (g_state != PWR_SEQ_STAGGER_ENABLE) {
+        return;
+    }
+    /* The monitor transactions can take time. Recheck the supply before
+     * changing an output and count the next delay from the actual request. */
+    if (!supply_ready()) {
+        enter_fault_state();
+        return;
+    }
+    if (time_get_ms() - g_state_start_ms >= BRICK_STAGGER_TIME_MS) {
+        bsp_power_brick_enable(g_next_brick);
+        ++g_next_brick;
+        g_state_start_ms = time_get_ms();
+        if (g_next_brick >= ROV_NUM_12V_BRICKS) {
+            g_state = PWR_SEQ_RUNNING;
+        }
     }
 }
 

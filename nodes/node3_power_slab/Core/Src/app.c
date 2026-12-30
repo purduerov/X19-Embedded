@@ -73,13 +73,8 @@ void node3_app_init(void) {
     bsp_init();
     safety_service_init();
 
-    /*
-     * Before anything else: all four 12 V converter bricks must be off, and the
-     * sequencer must be latched into a state where it is not about to enable
-     * them. power_sequence_init() disables them as its first action, so calling
-     * it here -- ahead of the CAN bring-up below -- means the bricks are never
-     * briefly enabled while the rest of init runs.
-     */
+    /* Request all four converters off before CAN bring-up. Board wiring
+     * and the power-up state of the enable inputs are unverified. */
     power_sequence_init();
 
     g_can_recovery = (can_recovery_t){0};
@@ -94,6 +89,24 @@ void node3_app_init(void) {
     }
 }
 
+/* A busy FIFO must not turn the bounded receive loop into permission to
+ * enable a converter. Only an observed empty queue passes this check. */
+static bool node3_poll_stops(void) {
+    uint32_t id;
+    uint8_t data[64], len;
+    for (unsigned i = 0; i < 32U; ++i) {
+        if (!can_receive(&id, data, &len)) {
+            return true;
+        }
+        if (len >= 2U && ((id == ROV_CAN_ID_EMERGENCY_BREAK && data[0] == 0xAA && data[1] == 0x55) ||
+                          (id == ROV_CAN_ID_EFUSE_FAULT_ALERT && data[0] == 0xEF && data[1] == 0x01))) {
+            power_sequence_emergency_stop();
+            return false;
+        }
+    }
+    return false;
+}
+
 void node3_app_step(void) {
     bsp_watchdog_kick();
     uint32_t current_time = time_get_ms();
@@ -106,16 +119,8 @@ void node3_app_step(void) {
 
     can_service_bus_off(&g_can_recovery, current_time);
 
-    /* Check for a stop before the sequencer can enable another converter. */
-    uint32_t id;
-    uint8_t data[64], len;
-    for (unsigned i = 0; i < 32U && can_receive(&id, data, &len); ++i) {
-        if (len >= 2U && ((id == ROV_CAN_ID_EMERGENCY_BREAK && data[0] == 0xAA && data[1] == 0x55) ||
-                          (id == ROV_CAN_ID_EFUSE_FAULT_ALERT && data[0] == 0xEF && data[1] == 0x01))) {
-            power_sequence_emergency_stop();
-            break;
-        }
-    }
+    /* Act on a waiting emergency before any sensor transactions. */
+    node3_poll_stops();
     power_sequence_step();
     bool sequence_fault = power_sequence_get_state() == PWR_SEQ_FAULT;
     if (sequence_fault) {
@@ -233,10 +238,16 @@ void node3_app_step(void) {
         sample.tether_current_ma = node3_to_u16(tether_current_ma);
         sample.pcb_temp_c = temp_valid ? max_temp_c_tenths : 0;
 
-        if (fault_detected) {
+        if (fault_detected && !sequence_fault) {
+            power_sequence_emergency_stop();
+        } else if (!fault_detected && node3_poll_stops() && !g_can_recovery.offline && !can_is_bus_off()) {
+            /* A stop could arrive while reading the converters. Never start
+             * another one before this sample has passed every check. */
+            power_sequence_on_healthy_sample();
+        }
+        if (power_sequence_get_state() == PWR_SEQ_FAULT) {
             sample.status_flags = 0x0001U;
             if (!sequence_fault) {
-                power_sequence_emergency_stop();
                 node3_report_fault();
             }
         }
