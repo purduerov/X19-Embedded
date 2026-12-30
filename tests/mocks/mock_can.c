@@ -21,6 +21,7 @@ typedef struct {
     can_rx_mode_t rx_mode;
     bool is_bus_off;
     bool rx_fail;
+    unsigned reads_until_failure;
     bool tx_fail;
 } mock_node_bus_state_t;
 
@@ -167,7 +168,14 @@ void mock_can_set_bus_off(bool bus_off) {
 }
 
 void mock_can_set_rx_fail(bool fail) {
-    g_nodes[node_to_index(g_current_node)].rx_fail = fail;
+    mock_node_bus_state_t *st = &g_nodes[node_to_index(g_current_node)];
+    st->rx_fail = fail;
+    st->reads_until_failure = 0;
+}
+
+void mock_can_fail_rx_after(unsigned frames) {
+    mock_can_set_rx_fail(true);
+    g_nodes[node_to_index(g_current_node)].reads_until_failure = frames;
 }
 
 void mock_can_set_tx_fail(bool fail) {
@@ -246,7 +254,9 @@ can_poll_result_t can_poll(uint32_t *id, uint8_t *data, uint8_t *len) {
         return CAN_POLL_EMPTY;
     }
     if (st->rx_fail) {
-        return CAN_POLL_ERROR;
+        if (st->reads_until_failure == 0)
+            return CAN_POLL_ERROR;
+        --st->reads_until_failure;
     }
 
     mock_can_frame_t *frame = &fifo->queue[fifo->head];

@@ -70,6 +70,9 @@ void mock_bsp_set_dshot_init_ok(bool ok);
  */
 uint16_t mock_bsp_get_solenoid_mask(void);
 
+/** Union of coils selected since mock_bsp_reset(), including brief pulses. */
+uint16_t mock_bsp_get_solenoid_history(void);
+
 /**
  * @brief Inject wet/dry state on floor leak probe (0 or 1).
  */

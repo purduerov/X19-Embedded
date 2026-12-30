@@ -491,13 +491,19 @@ either command to a larger frame. A wrong-length throttle cannot refresh
 the Node 2 watchdog. A wrong-length valve command clears the simulated coils.
 Both decoders still ignore reserved bits in a two-byte solenoid capture.
 
-Node 2 handles at most 32 receive frames per step. A backlog from the
-arming interval can cross the three-second boundary. When that happens,
-the node discards motion until an online poll finds no more frames. The
-same rule applies after bus-off, even if the controller recovers quickly.
+Node 2 makes at most 32 receive polls per step. One poll must see both
+queues empty before the node can apply motion. If all 32 polls return
+frames, even valid commands in that batch are discarded and the outputs
+return to neutral. A later release could still be waiting. Node 2 ignores
+motion through the first healthy drain, including across arming or bus-off.
 The next fresh thrust command can then restore the heartbeat. Emergency
-and eFuse alerts are still handled while draining. The simulator keeps
-pre-fault traffic in its queues to exercise this behavior.
+and eFuse alerts are still handled while draining.
+
+A valve release takes effect immediately. Node 2 waits until the batch
+and DShot service succeed before applying a nonzero mask. For example,
+a request for coil 1 followed by a release in the same batch leaves coil 1
+off for the entire step if it started off. The mock tracks every selected
+coil so a brief pulse cannot disappear behind the final output snapshot.
 
 When the controller reports a pending frame but cannot read it, Node 2
 clears thrust and coils and waits for the queue to drain. Node 3 requires

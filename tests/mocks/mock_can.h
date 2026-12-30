@@ -85,6 +85,9 @@ void mock_can_set_bus_off(bool bus_off);
 /** Fail reads from a nonempty FIFO without consuming the queued frame. */
 void mock_can_set_rx_fail(bool fail);
 
+/** Fail after this many successful reads until mock_can_set_rx_fail(false). */
+void mock_can_fail_rx_after(unsigned frames);
+
 /**
  * @brief Enable or disable TX mailbox exhaustion failure.
  */

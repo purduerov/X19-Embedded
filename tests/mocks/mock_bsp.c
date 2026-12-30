@@ -34,6 +34,7 @@ static uint16_t g_mock_pwm_us[ROV_NUM_THRUSTERS];
 static uint16_t g_mock_dshot_frames[ROV_NUM_THRUSTERS];
 static bool g_mock_dshot_init_ok = true;
 static uint16_t g_mock_solenoid_mask = 0;
+static uint16_t g_mock_solenoid_history;
 static bool g_mock_leak_probes[2] = {false, false};
 static bool g_mock_emergency_brake_tripped = false;
 static bool g_mock_brake_stuck;
@@ -66,6 +67,7 @@ void mock_bsp_reset(void) {
         g_mock_dshot_frames[i] = 0U;
     }
     g_mock_solenoid_mask = 0;
+    g_mock_solenoid_history = 0;
     g_mock_leak_probes[0] = false;
     g_mock_leak_probes[1] = false;
     g_mock_emergency_brake_tripped = false;
@@ -136,6 +138,10 @@ void mock_bsp_set_dshot_init_ok(bool ok) {
 
 uint16_t mock_bsp_get_solenoid_mask(void) {
     return g_mock_solenoid_mask;
+}
+
+uint16_t mock_bsp_get_solenoid_history(void) {
+    return g_mock_solenoid_history;
 }
 
 void mock_bsp_set_leak_probe(uint8_t probe_idx, bool wet) {
@@ -295,6 +301,7 @@ uint16_t bsp_pwm_get_us(uint8_t channel) {
 
 void bsp_solenoid_set(uint16_t mask) {
     g_mock_solenoid_mask = rov_solenoid_has_conflict(mask) ? 0U : mask & ROV_SOLENOID_MASK;
+    g_mock_solenoid_history |= g_mock_solenoid_mask;
 }
 
 uint16_t bsp_solenoid_get(void) {
