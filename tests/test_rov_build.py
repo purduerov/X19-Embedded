@@ -54,8 +54,10 @@ class PrerequisiteTests(unittest.TestCase):
             redirect_stdout(io.StringIO()) as output,
         ):
             setup_dev_env.step_toolchain(dry_run=True)
-        for package in ("gcc-arm-none-eabi", "binutils-arm-none-eabi", "libnewlib-arm-none-eabi"):
-            self.assertIn(package, output.getvalue())
+        for token in ("--no-install-recommends", "gcc-arm-none-eabi", "binutils-arm-none-eabi",
+                      "libnewlib-arm-none-eabi"):
+            self.assertIn(token, output.getvalue())
+            self.assertIn(token, check_prereqs.INSTALL_HINTS["arm-none-eabi-gcc"])
 
     def test_host_check_json_probes_only_native_tools_and_accepts_missing_optional_tools(self):
         def lookup(name):

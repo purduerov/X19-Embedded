@@ -31,7 +31,10 @@ jobs:
       - name: Install Toolchain Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi ninja-build clang clang-format libclang-rt-dev
+          # The host gateway needs C++. Firmware links only C and assembly.
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ninja-build clang clang-format libclang-rt-dev \
+            gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
 
       - name: Check Code Formatting (clang-format)
         run: |

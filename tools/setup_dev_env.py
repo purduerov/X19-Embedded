@@ -33,7 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tools.check_prereqs import find_arm_gcc, find_cube_programmer, main as check_main, platform_key
+from tools.check_prereqs import LINUX_ARM_INSTALL, find_arm_gcc, find_cube_programmer, main as check_main, platform_key
 
 EXTENSIONS_JSON = REPO_ROOT / ".vscode" / "extensions.json"
 
@@ -47,7 +47,7 @@ TOOLCHAIN_COMMANDS = {
     "Windows": [["winget", "install", "-e", "--id", "Arm.GnuArmEmbeddedToolchain",
                  "--accept-source-agreements", "--accept-package-agreements"]],
     "Darwin": [["brew", "install", "--cask", "gcc-arm-embedded"]],
-    "Linux": [["sudo", "apt-get", "install", "-y", "gcc-arm-none-eabi", "binutils-arm-none-eabi", "libnewlib-arm-none-eabi"]],
+    "Linux": [list(LINUX_ARM_INSTALL)],
 }
 
 INSTALL_HINT = {

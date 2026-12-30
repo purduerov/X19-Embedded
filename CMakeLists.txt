@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ROV-Embedded C CXX ASM)
+project(ROV-Embedded C ASM)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Auto-detect ccache for fast rebuilds across targets
@@ -91,6 +91,9 @@ if(CMAKE_CROSSCOMPILING AND NOT WIN32)
         add_subdirectory(nodes/node3_power_slab)
     endif()
 else()
+    # Only the desktop gateway uses C++. Enabling it on bare metal also
+    # makes CMake link a probe against the optional Arm C++ runtime.
+    enable_language(CXX)
     add_subdirectory(tests)
     add_subdirectory(tools/pi_gateway)
 endif()

@@ -21,8 +21,12 @@ Use CMake 3.22 or newer and Ninja for host and M4 development. The C542 project 
   ```
 - **Linux (Ubuntu / Debian / WSL2)**:
   ```bash
-  sudo apt update && sudo apt install -y cmake ninja-build clang gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi build-essential python3-pip
-  pip3 install -r requirements.txt
+  sudo apt update
+  sudo apt install -y cmake ninja-build clang clang-format build-essential python3 python3-venv
+  sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
+  python3 -m venv .venv
+  source .venv/bin/activate
+  python -m pip install -r requirements.txt
   sudo usermod -a -G dialout $USER
   ```
 

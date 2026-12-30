@@ -108,6 +108,12 @@ CUBE_PROGRAMMER_PATTERNS = {
     ],
 }
 
+# Keep the target Newlib libraries explicit. The C++ gateway runs on the host.
+LINUX_ARM_INSTALL = (
+    "sudo", "apt-get", "install", "-y", "--no-install-recommends",
+    "gcc-arm-none-eabi", "binutils-arm-none-eabi", "libnewlib-arm-none-eabi",
+)
+
 INSTALL_HINTS = {
     "clang": "Install Clang with its C++ driver for the host SIL presets.",
     "cmake": (
@@ -121,7 +127,7 @@ INSTALL_HINTS = {
     "arm-none-eabi-gcc": (
         "Use the Arm GNU Toolchain with Newlib and its nano and nosys specs.\n"
         "           macOS:   brew install --cask gcc-arm-embedded\n"
-        "           Linux:   sudo apt install gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi\n"
+        f"           Linux:   {' '.join(LINUX_ARM_INSTALL)}\n"
         "           Windows: choco install gcc-arm-embedded  (or winget install Arm.GnuArmEmbeddedToolchain)"
     ),
     "STM32_Programmer_CLI": (

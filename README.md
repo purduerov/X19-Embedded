@@ -72,7 +72,9 @@ python -m pip install -r requirements.txt
 
 ```bash
 # 1. Install build tools, native compiler, and ARM cross-compiler:
-sudo apt update && sudo apt install -y cmake ninja-build clang gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi build-essential python3 python3-venv
+sudo apt update
+sudo apt install -y cmake ninja-build clang clang-format build-essential python3 python3-venv
+sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
 
 # 2. Use Python 3.10 or newer for this checkout
 python3 -m venv .venv
