@@ -83,6 +83,20 @@ void test_ina237_driver(void) {
     assert(mock_bsp_i2c_get_word(INA237_TEST_ADDR, 0x08u) == 0u);
     assert(mock_bsp_i2c_get_word(INA237_TEST_ADDR, 0x09u) == 0u);
 
+    /* The upper twelve bits encode temperature. All sixteen encode current or voltage. */
+    for (uint32_t word = 0; word <= UINT16_MAX; ++word) {
+        int32_t current = (int32_t)word - (word >= 32768U ? 65536 : 0);
+        int32_t temp = (int32_t)(word / 16U) - (word >= 32768U ? 4096 : 0);
+        mock_bsp_i2c_set_word(INA237_TEST_ADDR, 0x05U, (uint16_t)word);
+        mock_bsp_i2c_set_word(INA237_TEST_ADDR, 0x06U, (uint16_t)word);
+        mock_bsp_i2c_set_word(INA237_TEST_ADDR, 0x07U, (uint16_t)word);
+        assert(ina237_read_power(&dev) == ROV_OK);
+        float expected_v = word < 32768U ? (float)word / 320.0f : 0.0f;
+        assert(fabsf(dev.bus_voltage_v - expected_v) < 0.00001f);
+        assert(dev.die_temp_c == (float)temp / 8.0f);
+        assert(fabsf(dev.shunt_current_a - (float)current / 2000.0f) < 0.00001f);
+    }
+
     printf("[PASS] test_ina237_driver\n");
 }
 

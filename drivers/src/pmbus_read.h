@@ -2,6 +2,7 @@
 #ifndef ROV_PMBUS_READ_H
 #define ROV_PMBUS_READ_H
 
+#include "register_decode.h"
 #include "rov_i2c.h"
 
 static inline bool pmbus_transport_valid(const rov_i2c_bus_t *bus, uint8_t addr) {
@@ -13,7 +14,7 @@ static inline bool pmbus_read_word(const rov_i2c_bus_t *bus, uint8_t addr, uint8
     if (bus->read_command(bus->ctx, addr, command, bytes, sizeof(bytes)) != ROV_OK) {
         return false;
     }
-    *word = (uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8U);
+    *word = read_u16_le(bytes);
     return true;
 }
 

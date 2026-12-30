@@ -6,21 +6,15 @@
 
 #include "pmbus_brick.h"
 #include "pmbus_read.h"
+#include "register_decode.h"
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>
 
 float pmbus_linear11_to_float(uint16_t raw_value) {
-    int16_t exponent = (int16_t)((int8_t)((raw_value >> 11) & 0x1F));
-    if (exponent > 15) {
-        exponent -= 32;
-    }
-    int16_t mantissa = (int16_t)(raw_value & 0x07FF);
-    if (mantissa > 1023) {
-        mantissa -= 2048;
-    }
-    float result = (float)mantissa;
-    return ldexpf(result, exponent);
+    int exponent = decode_signed_field((uint32_t)raw_value >> 11U, 5U);
+    int16_t mantissa = decode_signed_field(raw_value, 11U);
+    return ldexpf((float)mantissa, exponent);
 }
 
 rov_status_t pmbus_brick_init(pmbus_brick_dev_t *dev, const rov_i2c_bus_t *bus, uint8_t pmbus_addr) {
@@ -90,8 +84,5 @@ bool pmbus_status_has_thermal_fault(uint16_t status_word) {
 }
 
 float pmbus_linear16_to_float(uint16_t raw_value, int8_t exponent) {
-    uint8_t encoded_exp = (uint8_t)exponent & 0x1FU;
-    int16_t exp = (encoded_exp & 0x10U) != 0U ? (int16_t)encoded_exp - 32 : (int16_t)encoded_exp;
-
-    return ldexpf((float)raw_value, (int)exp);
+    return ldexpf((float)raw_value, decode_signed_field((uint8_t)exponent, 5U));
 }

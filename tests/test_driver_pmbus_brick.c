@@ -241,7 +241,24 @@ static void test_wire_transactions(void) {
     assert(dev.output_voltage_v == 10.5f);
 }
 
+static void test_all_linear_encodings(void) {
+    /* Cover both signed fields of LINEAR11 and every VOUT_MODE exponent. */
+    for (unsigned field = 0; field < 32U; ++field) {
+        int exponent = (int)field - (field >= 16U ? 32 : 0);
+        float scale = exponent < 0 ? 1.0f / (float)(1U << (unsigned)-exponent) : (float)(1U << (unsigned)exponent);
+        for (uint32_t raw = 0; raw <= UINT16_MAX; ++raw) {
+            assert(pmbus_linear16_to_float((uint16_t)raw, (int8_t)field) == (float)raw * scale);
+            if (raw < 2048U) {
+                int mantissa = (int)raw - (raw >= 1024U ? 2048 : 0);
+                uint16_t word = (uint16_t)(field * 2048U + raw);
+                assert(pmbus_linear11_to_float(word) == (float)mantissa * scale);
+            }
+        }
+    }
+}
+
 int main(void) {
+    test_all_linear_encodings();
     printf("Running PMBus Brick Driver Unit Tests...\n");
 
     mock_bsp_reset();

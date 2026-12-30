@@ -5,6 +5,7 @@
  */
 
 #include "bme280.h"
+#include "register_decode.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -41,14 +42,6 @@ static rov_status_t bme280_check_id(bme280_dev_t *dev) {
     }
 
     return ROV_OK;
-}
-
-static uint16_t read_u16_le(const uint8_t *p) {
-    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
-}
-
-static int16_t read_s16_le(const uint8_t *p) {
-    return (int16_t)read_u16_le(p);
 }
 
 static rov_status_t bme280_read_calibration(bme280_dev_t *dev) {
@@ -104,10 +97,10 @@ static rov_status_t bme280_read_calibration(bme280_dev_t *dev) {
      * H4 and H5 are signed 12-bit values whose bits are split
      * across registers E4, E5, and E6.
      */
-    dev->calib.dig_H4 = (int16_t)((int8_t)calib2[3] * 16 + (calib2[4] & 0x0F));
-    dev->calib.dig_H5 = (int16_t)((int8_t)calib2[5] * 16 + (calib2[4] >> 4));
+    dev->calib.dig_H4 = decode_signed_field(((uint32_t)calib2[3] << 4U) | (calib2[4] & 0x0FU), 12U);
+    dev->calib.dig_H5 = decode_signed_field(((uint32_t)calib2[5] << 4U) | ((uint32_t)calib2[4] >> 4U), 12U);
 
-    dev->calib.dig_H6 = (int8_t)calib2[6];
+    dev->calib.dig_H6 = (int8_t)decode_signed_field(calib2[6], 8U);
 
     /*
      * These coefficients are required by the compensation formulas.
@@ -276,7 +269,7 @@ static uint32_t bme280_compensate_pressure(const bme280_dev_t *dev, int32_t adc_
 
     var2 = ((int64_t)dev->calib.dig_P8 * p) >> 19;
 
-    p = ((p + var1 + var2) >> 8) + dev->calib.dig_P7 * 16;
+    p = ((p + var1 + var2) >> 8) + (int64_t)dev->calib.dig_P7 * 16;
 
     return (p > 0 && p <= UINT32_MAX) ? (uint32_t)p : 0u;
 }
@@ -346,11 +339,9 @@ rov_status_t bme280_read_all(bme280_dev_t *dev) {
      * Pressure and temperature are stored as 20-bit values.
      * Humidity is stored as a 16-bit value.
      */
-    adc_p = ((int32_t)data[0] << 12) | ((int32_t)data[1] << 4) | ((int32_t)data[2] >> 4);
-
-    adc_t = ((int32_t)data[3] << 12) | ((int32_t)data[4] << 4) | ((int32_t)data[5] >> 4);
-
-    adc_h = ((int32_t)data[6] << 8) | (int32_t)data[7];
+    adc_p = (int32_t)(read_u24_be(data) >> 4U);
+    adc_t = (int32_t)(read_u24_be(data + 3) >> 4U);
+    adc_h = read_u16_be(data + 6);
 
     /*
      * A skipped conversion leaves every raw register at the power-on sentinel

@@ -74,6 +74,15 @@ void test_ina226_driver(void) {
     assert(ina226_read_power(&dev) == ROV_ERROR);
     assert(dev.voltage_v == 0.0f && dev.current_a < -40.95f);
 
+    /* Every signed shunt word, including both endpoints and negative one. */
+    mock_bsp_i2c_set_word(INA226_TEST_ADDR, 0x02U, 4000U);
+    for (uint32_t word = 0; word <= UINT16_MAX; ++word) {
+        int32_t counts = (int32_t)word - (word >= 32768U ? 65536 : 0);
+        mock_bsp_i2c_set_word(INA226_TEST_ADDR, 0x01U, (uint16_t)word);
+        assert(ina226_read_power(&dev) == ROV_OK);
+        assert(fabsf(dev.current_a - (float)counts * 0.00125f) < 0.00001f);
+    }
+
     printf("[PASS] test_ina226_driver\n");
 }
 

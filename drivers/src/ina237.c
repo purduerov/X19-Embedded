@@ -5,6 +5,7 @@
  */
 
 #include "ina237.h"
+#include "register_decode.h"
 
 #include <string.h>
 
@@ -35,7 +36,7 @@
 #define INA237_DIE_TEMP_LSB_C    0.125f    /* 0.125 C per count */
 
 static rov_status_t ina237_configure_adc(ina237_dev_t *dev) {
-    const uint8_t config[2] = {(uint8_t)(INA237_ADC_CONFIG_CONTINUOUS >> 8),
+    const uint8_t config[2] = {(uint8_t)(INA237_ADC_CONFIG_CONTINUOUS >> 8U),
                                (uint8_t)(INA237_ADC_CONFIG_CONTINUOUS & 0xFFu)};
 
     return rov_i2c_mem_write(dev->bus, dev->i2c_addr, INA237_REG_ADC_CONFIG, config, sizeof(config));
@@ -59,8 +60,8 @@ rov_status_t ina237_init(ina237_dev_t *dev, const rov_i2c_bus_t *bus, uint8_t i2
         return status;
     }
 
-    uint16_t rounded = (uint16_t)(calibration + 0.5f);
-    uint8_t data[2] = {(uint8_t)(rounded >> 8), (uint8_t)(rounded & 0xFFu)};
+    uint32_t rounded = (uint32_t)(calibration + 0.5f);
+    uint8_t data[2] = {(uint8_t)(rounded >> 8U), (uint8_t)(rounded & 0xFFu)};
     return rov_i2c_mem_write(dev->bus, dev->i2c_addr, INA237_REG_SHUNT_CAL, data, sizeof(data));
 }
 
@@ -101,17 +102,17 @@ rov_status_t ina237_read_power(ina237_dev_t *dev) {
         return status;
     }
 
-    vbus = (int16_t)(((uint16_t)vbus_raw[0] << 8) | (uint16_t)vbus_raw[1]);
-    current = (int16_t)(((uint16_t)current_raw[0] << 8) | (uint16_t)current_raw[1]);
-    power = ((uint32_t)power_raw[0] << 16) | ((uint32_t)power_raw[1] << 8) | (uint32_t)power_raw[2];
-    temp = (int16_t)(((uint16_t)temp_raw[0] << 8) | (uint16_t)temp_raw[1]);
+    vbus = read_s16_be(vbus_raw);
+    current = read_s16_be(current_raw);
+    power = read_u24_be(power_raw);
+    temp = read_s12_be_msb(temp_raw);
 
     dev->bus_voltage_v = (vbus > 0) ? ((float)vbus * INA237_BUS_VOLTAGE_LSB_V) : 0.0f;
     dev->shunt_current_a = (float)current * dev->current_lsb_a;
     dev->power_w = (float)power * (0.2f * dev->current_lsb_a);
 
     /* Die temperature is 12-bit two's complement, left-justified in 16 bits. */
-    dev->die_temp_c = (float)(int16_t)(temp >> 4) * INA237_DIE_TEMP_LSB_C;
+    dev->die_temp_c = (float)temp * INA237_DIE_TEMP_LSB_C;
 
     return ROV_OK;
 }

@@ -305,6 +305,30 @@ static void test_compensation(void) {
     assert(dev.pressure_hpa > 1006.4f && dev.pressure_hpa < 1006.7f);
 }
 
+static void test_signed_humidity_trim(void) {
+    bme280_dev_t dev;
+    setup_bme280();
+    for (uint32_t raw = 0; raw <= UINT16_MAX; ++raw) {
+        /* H2 is little endian. H4 and H5 share one byte but have independent signs. */
+        uint32_t h4 = raw % 4096U;
+        uint32_t h5 = raw / 16U;
+        uint32_t h6 = raw % 256U;
+        uint8_t trim[] = {(uint8_t)raw,
+                          (uint8_t)(raw / 256U),
+                          0U,
+                          (uint8_t)(h4 / 16U),
+                          (uint8_t)(16U * (h5 % 16U) + h4 % 16U),
+                          (uint8_t)(h5 / 16U),
+                          (uint8_t)h6};
+        mock_bsp_i2c_set_regs(BME280_TEST_ADDR, BME280_REG_CALIB26, trim, sizeof(trim));
+        assert(bme280_init(&dev, bsp_i2c_bus()) == ROV_OK);
+        assert(dev.calib.dig_H2 == (int32_t)raw - (raw >= 32768U ? 65536 : 0));
+        assert(dev.calib.dig_H4 == (int32_t)h4 - (h4 >= 2048U ? 4096 : 0));
+        assert(dev.calib.dig_H5 == (int32_t)h5 - (h5 >= 2048U ? 4096 : 0));
+        assert(dev.calib.dig_H6 == (int32_t)h6 - (h6 >= 128U ? 256 : 0));
+    }
+}
+
 static void test_negative_trim_coefficients(void) {
     bme280_dev_t dev;
     uint8_t signed_humidity[] = {0x80u, 0xF1u, 0xFFu};
@@ -589,6 +613,7 @@ void test_bme280_driver(void) {
     test_wrong_chip_id();
     test_invalid_calibration();
     test_compensation();
+    test_signed_humidity_trim();
     test_negative_trim_coefficients();
     test_corrupt_trim_rejects_unrepresentable_pressure();
     test_humidity_reference_vector();

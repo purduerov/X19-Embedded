@@ -6,6 +6,7 @@
 
 #include "ms5837.h"
 #include "bsp_time.h"
+#include "register_decode.h"
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>
@@ -40,7 +41,7 @@ static bool ms5837_read_prom_word(const ms5837_dev_t *dev, uint8_t index, uint16
         return false;
     }
 
-    *value = (uint16_t)(((uint16_t)data[0] << 8U) | data[1]);
+    *value = read_u16_be(data);
 
     return true;
 }
@@ -57,7 +58,7 @@ static bool ms5837_read_adc(const ms5837_dev_t *dev, uint32_t *value) {
         return false;
     }
 
-    uint32_t adc = ((uint32_t)data[0] << 16U) | ((uint32_t)data[1] << 8U) | (uint32_t)data[2];
+    uint32_t adc = read_u24_be(data);
     if (adc == 0U) {
         return false;
     }

@@ -5,6 +5,7 @@
  */
 
 #include "ina226.h"
+#include "register_decode.h"
 
 #include <math.h>
 #include <string.h>
@@ -22,10 +23,6 @@
 /* Fixed conversion factors. */
 #define INA226_SHUNT_VOLTAGE_LSB_V 0.0000025f /* 2.5 uV per count */
 #define INA226_BUS_VOLTAGE_LSB_V   0.00125f   /* 1.25 mV per count */
-
-static uint16_t read_u16_be(const uint8_t *p) {
-    return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
-}
 
 static rov_status_t ina226_check_id(ina226_dev_t *dev) {
     uint8_t manufacturer_raw[2] = {0u, 0u};
@@ -99,7 +96,7 @@ rov_status_t ina226_read_power(ina226_dev_t *dev) {
         return status;
     }
 
-    vshunt = (int16_t)read_u16_be(vshunt_raw);
+    vshunt = read_s16_be(vshunt_raw);
 
     dev->voltage_v = (float)vbus * INA226_BUS_VOLTAGE_LSB_V;
     dev->current_a = ((float)vshunt * INA226_SHUNT_VOLTAGE_LSB_V) / dev->shunt_resistor_ohms;
