@@ -4,23 +4,13 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+from tools.check_prereqs import find_llvm_tool
 
-CLANG_FORMAT_PATHS = [
-    Path(r"C:\msys64\ucrt64\bin\clang-format.exe"),
-    Path(r"C:\Program Files\LLVM\bin\clang-format.exe"),
-    Path(r"C:\Program Files (x86)\LLVM\bin\clang-format.exe"),
-    Path("/usr/bin/clang-format"),
-    Path("/usr/local/bin/clang-format"),
-    Path("/opt/homebrew/bin/clang-format"),
-    Path("/opt/homebrew/opt/llvm/bin/clang-format"),
-    Path("/usr/local/opt/llvm/bin/clang-format"),
-]
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 PROJECT_SOURCE_DIRS = [
     "nodes",
@@ -56,17 +46,6 @@ EXCLUDE_SEGMENTS = {
 }
 
 VALID_EXTENSIONS = {".c", ".h", ".cpp", ".hpp"}
-
-
-def find_llvm_tool(name: str) -> Path | None:
-    """Look for a clang utility on PATH and in common LLVM installations."""
-    if path := shutil.which(name):
-        return Path(path)
-    for formatter in CLANG_FORMAT_PATHS:
-        candidate = Path(str(formatter).replace("clang-format", name))
-        if candidate.is_file():
-            return candidate
-    return None
 
 
 def find_clang_format() -> Path | None:

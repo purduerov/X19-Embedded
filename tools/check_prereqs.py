@@ -204,6 +204,21 @@ def find_cube_programmer() -> Path | None:
     return _find_installed(CUBE_PROGRAMMER_PATTERNS.get(platform_key(), []))
 
 
+def find_llvm_tool(name: str) -> Path | None:
+    """Use the same LLVM installation for diagnostics, formatting and lint."""
+    if path := shutil.which(name):
+        return Path(path)
+    platform = platform_key()
+    if platform == "Windows":
+        directories = [r"C:\msys64\ucrt64\bin", r"C:\Program Files\LLVM\bin", r"C:\Program Files (x86)\LLVM\bin"]
+        name += ".exe"
+    else:
+        directories = ["/usr/bin", "/usr/local/bin"]
+        if platform == "Darwin":
+            directories += ["/opt/homebrew/bin", "/opt/homebrew/opt/llvm/bin", "/usr/local/opt/llvm/bin"]
+    return _find_installed([Path(directory) / name for directory in directories])
+
+
 def toml_parser():
     """Check the same interpreter and TOML dependency used to load rov.toml."""
     if sys.version_info < (3, 10):
@@ -307,11 +322,7 @@ def _check_tools(scope: str) -> dict:
         else:
             record(package, error="Module not found", required=False)
 
-    formatter = shutil.which("clang-format")
-    if not formatter and platform_key() == "Windows":
-        formatter = _find_installed([Path(r"C:\msys64\ucrt64\bin\clang-format.exe"),
-                                     Path(r"C:\Program Files\LLVM\bin\clang-format.exe")])
-    command("clang-format", formatter, required=False)
+    command("clang-format", find_llvm_tool("clang-format"), required=False)
     command("ccache", shutil.which("ccache"), required=False)
     failed = [name for name, info in tools.items() if not info["ok"] and info["required"]]
     optional = [name for name, info in tools.items() if not info["ok"] and not info["required"]]

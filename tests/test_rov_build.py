@@ -837,13 +837,40 @@ class TestCTestSelection(unittest.TestCase):
 
 
 class FormatCheckTests(unittest.TestCase):
-    def test_homebrew_llvm_is_detected_when_its_bin_directory_is_off_path(self):
+    def test_setup_and_formatter_agree_on_off_path_homebrew_llvm(self):
         for prefix in ["/opt/homebrew", "/usr/local"]:
             tool = Path(prefix) / "opt/llvm/bin/clang-format"
-            with self.subTest(prefix=prefix), patch.object(formatting.shutil, "which", return_value=None), patch.object(
-                Path, "is_file", lambda p: p == tool
+            with (
+                self.subTest(prefix=prefix),
+                patch.object(check_prereqs, "platform_key", return_value="Darwin"),
+                patch.object(check_prereqs.shutil, "which", return_value=None),
+                patch.object(check_prereqs, "_first_line", return_value="clang-format version 21"),
+                patch.object(Path, "is_file", lambda p: p == tool),
+                patch.object(os, "access", return_value=True),
             ):
                 self.assertEqual(formatting.find_clang_format(), tool)
+                row = check_prereqs._check_tools("host")["tools"]["clang-format"]
+                self.assertTrue(row["ok"])
+                self.assertEqual(row["path"], str(tool))
+
+    def test_non_executable_llvm_installation_is_ignored(self):
+        with (
+            patch.object(check_prereqs.shutil, "which", return_value=None),
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(os, "access", return_value=False),
+        ):
+            self.assertIsNone(formatting.find_clang_format())
+
+    def test_windows_llvm_prefers_path_then_matching_executable(self):
+        tool = Path(r"C:\Program Files\LLVM\bin") / "clang-tidy.exe"
+        with (
+            patch.object(check_prereqs, "platform_key", return_value="Windows"),
+            patch.object(check_prereqs.shutil, "which", side_effect=["explicit.exe", None]),
+            patch.object(Path, "is_file", lambda p: p == tool),
+            patch.object(os, "access", return_value=True),
+        ):
+            self.assertEqual(formatting.find_clang_format(), Path("explicit.exe"))
+            self.assertEqual(formatting.find_llvm_tool("clang-tidy"), tool)
 
     def run_check(self, files, results):
         with patch.object(formatting, "find_clang_format", return_value=Path("clang-format")), patch.object(
