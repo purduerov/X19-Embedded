@@ -140,7 +140,7 @@ x19_add_node_test(NAME test_rov_i2c SUITE shared
 
 x19_add_node_test(NAME test_timesync SUITE shared
     SOURCES test_timesync.c
-    LIBS rov_shared rov_mocks
+    LIBS rov_shared
 )
 
 # Board Support Package (BSP) Tests
@@ -502,14 +502,7 @@ add_executable(sil_sandbox
     sil_sandbox_main.c
     ${SANDBOX_FILE_ABS}
 )
-target_link_libraries(sil_sandbox PRIVATE
-    rov_mocks
-    rov_shared
-    rov_drivers
-)
-if(NOT WIN32 OR MINGW)
-    target_link_libraries(sil_sandbox PRIVATE m)
-endif()
+target_link_libraries(sil_sandbox PRIVATE rov_mocks)
 
 # Pi Gateway Kinematics & Gateway Host Verification
 add_test(NAME test_pi_gateway_mix COMMAND pi_gateway --test-mix)

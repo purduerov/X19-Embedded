@@ -4,7 +4,6 @@
  * @organization Purdue ROV
  */
 
-#include "mock_bsp.h"
 #include "rov_parameters.h"
 #include "rov_timesync.h"
 #include <assert.h>
