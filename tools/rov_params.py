@@ -1,4 +1,4 @@
-"""Centralized ROV parameters parsed directly from shared/include/rov_parameters.h."""
+"""Read numeric limits from the firmware's parameter and safety headers."""
 
 from __future__ import annotations
 
@@ -6,8 +6,9 @@ import re
 from pathlib import Path
 from typing import Dict, Union
 
-_HEADER_PATH = Path(__file__).resolve().parents[1] / "shared" / "include" / "rov_parameters.h"
-_DEFINE_RE = re.compile(r"^\s*#define\s+(ROV_[A-Z0-9_]+)\s+\(([^)]+)\)")
+_INCLUDE = Path(__file__).resolve().parents[1] / "shared" / "include"
+# Accept a complete literal definition, never the leading term of an expression.
+_DEFINE_RE = re.compile(r"\s*#define\s+(ROV_[A-Z0-9_]+)\s+\(([^)]+)\)\s*(?://.*|/\*.*\*/\s*)?")
 _REQUIRED_KEYS = (
     "ROV_HEARTBEAT_TIMEOUT_MS",
     "ROV_THROTTLE_MIN",
@@ -17,6 +18,12 @@ _REQUIRED_KEYS = (
     "ROV_PWM_MIN_US",
     "ROV_PWM_MAX_US",
     "ROV_PWM_STOP_US",
+    "ROV_TETHER_MAX_CURRENT_A",
+    "ROV_TETHER_MAX_POWER_W",
+    "ROV_LOGIC_RAIL_MAX_CURRENT_A",
+    "ROV_LOGIC_RAIL_MAX_POWER_W",
+    "ROV_NUM_12V_BRICKS",
+    "ROV_BRICK_MAX_CURRENT_A",
 )
 
 
@@ -31,24 +38,25 @@ def _parse_literal(raw: str) -> Union[int, float, None]:
     return None
 
 
-def _load_params() -> Dict[str, Union[int, float]]:
-    if not _HEADER_PATH.is_file():
-        raise RuntimeError(f"Authoritative header not found: {_HEADER_PATH}")
+def _load_params(header: Path, required: tuple[str, ...]) -> Dict[str, Union[int, float]]:
+    if not header.is_file():
+        raise RuntimeError(f"Authoritative header not found: {header}")
     params: Dict[str, Union[int, float]] = {}
-    for line in _HEADER_PATH.read_text(encoding="utf-8").splitlines():
-        match = _DEFINE_RE.match(line)
+    for line in header.read_text(encoding="utf-8").splitlines():
+        match = _DEFINE_RE.fullmatch(line)
         if not match:
             continue
         name, raw_val = match.groups()
         parsed = _parse_literal(raw_val)
         if parsed is not None:
             params[name] = parsed
-    missing = [k for k in _REQUIRED_KEYS if k not in params]
+    missing = [k for k in required if k not in params]
     if missing:
-        raise RuntimeError(f"Missing required constants in {_HEADER_PATH}: {', '.join(missing)}")
+        raise RuntimeError(f"Missing required numeric constants in {header}: {', '.join(missing)}")
     return params
 
 
-PARAMS: Dict[str, Union[int, float]] = _load_params()
+PARAMS = _load_params(_INCLUDE / "rov_parameters.h", _REQUIRED_KEYS)
+PARAMS.update(_load_params(_INCLUDE / "rov_safety.h", ("ROV_PCB_MAX_SAFE_TEMP_C", "ROV_BRICK_MAX_SAFE_TEMP_C")))
 globals().update(PARAMS)
 HEARTBEAT_TIMEOUT_S: float = float(PARAMS["ROV_HEARTBEAT_TIMEOUT_MS"]) / 1000.0

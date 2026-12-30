@@ -419,10 +419,19 @@ with all eight channels neutral and the solenoid mask clear.
 | `--node2-all US` | all eight channels held `US` past the watchdog, then released |
 | `--node2-solenoid MASK` | the mask energises one coil per valve, the board reports that mask back, then releases to `0x0000` |
 | `--node2-depth S` | `0x200` reaches the 20 Hz minimum for this check and ends with usable depth. The design rate is 100 Hz. |
-| `--node3-power` | `0x300` power telemetry decodes, with status flags clear |
+| `--node3-power` | Repeated `0x300` samples have clear flags and plausible rail, load and peak temperature readings. |
 | `--emergency-break` | the authorized `AA 55 01` frame latches the brake, an unauthorized `AA 56 01` is ignored, and a later 1800 us command does not resume thrust |
 | `--raw-send ID:HEX` | the write reached the transport; asserts nothing about the vehicle |
 | `--sniff S` | decodes standard data frames for `S` seconds and excludes the SIL-only `0x7FE` channel |
+
+The power check reads current and power limits from `rov_parameters.h`.
+It allows for rounding to mV and mA when checking tether and logic rail
+power. The frame carries each converter's current but omits its output
+voltage, so this check cannot verify individual converter wattage.
+The peak temperature has no sensor ID. A converter may legitimately
+exceed the lower PCB threshold. A peak at or above both thresholds in
+`rov_safety.h` fails the check even with a clear fault bit. A passing
+report cannot establish which sensor provided the peak or verify cutoff.
 
 ### Migrating Node 2 commands
 

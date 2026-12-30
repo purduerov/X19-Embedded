@@ -26,7 +26,17 @@ from tools.rov_can.protocol import (
     conflicting_solenoid_valve,
     sil_tick_advanced,
 )
-from tools.rov_params import ROV_HEARTBEAT_TIMEOUT_MS
+from tools.rov_params import (
+    ROV_BRICK_MAX_CURRENT_A,
+    ROV_BRICK_MAX_SAFE_TEMP_C,
+    ROV_HEARTBEAT_TIMEOUT_MS,
+    ROV_LOGIC_RAIL_MAX_CURRENT_A,
+    ROV_LOGIC_RAIL_MAX_POWER_W,
+    ROV_NUM_12V_BRICKS,
+    ROV_PCB_MAX_SAFE_TEMP_C,
+    ROV_TETHER_MAX_CURRENT_A,
+    ROV_TETHER_MAX_POWER_W,
+)
 
 from .constants import (
     COMMAND_PERIOD_S,
@@ -940,6 +950,48 @@ class VehicleStimulusTester:
         )
 
     # -- node 3: power slab -----------------------------------------------
+    @staticmethod
+    def _power_sample_error(record: PowerTelemetry) -> Optional[str]:
+        # A failed measurement can be encoded as zero. Interpret flags first.
+        if record.faulted:
+            return (
+                f"has the fault bit set (status_flags=0x{record.status_flags:04X}). "
+                "Node 3 latched a fault. Check the 0x005 alert and simulated brake readback separately."
+            )
+        if record.status_flags:
+            return f"has unknown status_flags=0x{record.status_flags:04X}"
+
+        # The voltage ranges are monitor plausibility checks. The current and
+        # power limits come from rov_parameters.h.
+        if not 40000 <= record.tether_voltage_mv <= 60000:
+            return f"reports a tether of {record.tether_voltage_mv} mV, outside the 40-60 V range"
+        if not 4000 <= record.v5_voltage_mv <= 7000:
+            return f"reports a 5 V rail of {record.v5_voltage_mv} mV, outside the 4.0-7.0 V range"
+        for rail, mv, ma, limit_a, limit_w in (
+            ("tether", record.tether_voltage_mv, record.tether_current_ma,
+             ROV_TETHER_MAX_CURRENT_A, ROV_TETHER_MAX_POWER_W),
+            ("5 V rail", record.v5_voltage_mv, record.v5_current_ma,
+             ROV_LOGIC_RAIL_MAX_CURRENT_A, ROV_LOGIC_RAIL_MAX_POWER_W),
+        ):
+            if ma > limit_a * 1000:
+                return f"reports a {rail} current of {ma} mA, above the {limit_a:g} A limit"
+            # Node 3 rounds to mV and mA. Require an overload even at the
+            # bottom of both rounding intervals, allowing for float32 math.
+            lower_w = (mv - 0.5) * max(0, ma - 0.5) / 1e6
+            if lower_w > limit_w and not math.isclose(lower_w, limit_w, rel_tol=1e-6):
+                return f"reports {mv} mV and {ma} mA on the {rail}, above the {limit_w:g} W limit"
+        if len(record.v12_current_ma) != ROV_NUM_12V_BRICKS:
+            return f"requires {ROV_NUM_12V_BRICKS} brick currents, got {len(record.v12_current_ma)}"
+        for brick, ma in enumerate(record.v12_current_ma, start=1):
+            if ma > ROV_BRICK_MAX_CURRENT_A * 1000:
+                return f"12 V brick {brick} draws {ma} mA, above the {ROV_BRICK_MAX_CURRENT_A:g} A limit"
+        # The wire format omits the source of the maximum temperature. Only
+        # a peak at or above both thresholds proves a trip regardless of source.
+        peak = record.pcb_temp_c_tenths / 10.0
+        if not -40.0 <= peak < max(ROV_BRICK_MAX_SAFE_TEMP_C, ROV_PCB_MAX_SAFE_TEMP_C):
+            return f"reports a peak temperature of {peak:.1f} C"
+        return None
+
     def monitor_node3_power(self, duration_s: float = 3.0) -> CheckResult:
         """Check repeated 0x300 samples, rail readings, peak temperature and fault latch.
 
@@ -956,58 +1008,9 @@ class VehicleStimulusTester:
                 name, False, f"0x300 frame could not be decoded as PowerTelemetry: {exc}"
             )
         for index, record in enumerate(records):
-            # A failed measurement can be encoded as zero. Report a latched
-            # protection fault before interpreting any of the sensor fields.
-            if record.faulted:
-                return CheckResult(
-                    name,
-                    False,
-                    f"0x300 frame {index} has the fault bit set (status_flags=0x{record.status_flags:04X}). "
-                    "Node 3 latched a fault. Check the 0x005 alert and simulated brake readback separately.",
-                )
-            if not 40000 <= record.tether_voltage_mv <= 60000:
-                return CheckResult(
-                    name,
-                    False,
-                    f"0x300 frame {index} reports a tether of {record.tether_voltage_mv} mV, outside "
-                    "the 40-60 V tether envelope (rov_parameters.h:17)",
-                )
-            if not 4000 <= record.v5_voltage_mv <= 7000:
-                return CheckResult(
-                    name,
-                    False,
-                    f"0x300 frame {index} reports a 5 V rail of {record.v5_voltage_mv} mV, outside "
-                    "the 4.0-7.0 V logic rail envelope (rov_parameters.h:21)",
-                )
-            if record.tether_current_ma > 25000:
-                return CheckResult(
-                    name,
-                    False,
-                    f"0x300 frame {index} reports a tether current of {record.tether_current_ma} mA, "
-                    "above the 25 A limit (rov_parameters.h:18)",
-                )
-            if len(record.v12_current_ma) != 4:
-                return CheckResult(
-                    name,
-                    False,
-                    f"0x300 frame {index} carries {len(record.v12_current_ma)} 12 V brick reading(s); "
-                    "4 are required (rov_parameters.h:25)",
-                )
-            for brick, current_ma in enumerate(record.v12_current_ma, start=1):
-                if current_ma > 25000:
-                    return CheckResult(
-                        name,
-                        False,
-                        f"0x300 frame {index} 12 V brick {brick} draws {current_ma} mA, above the "
-                        "25 A limit (rov_parameters.h:26)",
-                    )
-            if not -400 <= record.pcb_temp_c_tenths <= 1200:
-                return CheckResult(
-                    name,
-                    False,
-                    f"0x300 frame {index} reports a peak temperature of "
-                    f"{record.pcb_temp_c_tenths / 10.0:.1f} C",
-                )
+            problem = self._power_sample_error(record)
+            if problem:
+                return CheckResult(name, False, f"0x300 frame {index} {problem}")
         if window.error:
             return CheckResult(name, False, window.error)
         last = records[-1]

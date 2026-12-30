@@ -3024,6 +3024,39 @@ class TestStimulusVehicleCheckFailures(unittest.TestCase):
         self.assertFalse(result.passed)
         self.assertIn("peak temperature", result.detail)
 
+    def test_node3_power_detects_unflagged_overloads_and_unknown_flags(self):
+        for changes, detail in (
+            (dict(v5_current_ma=9601), "9.6 A"),
+            (dict(v5_voltage_mv=5500, v5_current_ma=9200), "50 W"),
+            (dict(tether_voltage_mv=52000, tether_current_ma=24000), "1200 W"),
+            (dict(v12_current_ma=(100, 100, 25001, 100)), "brick 3"),
+            (dict(pcb_temp_c_tenths=850), "peak temperature"),
+            (dict(status_flags=2), "0x0002"),
+        ):
+            with self.subTest(**changes):
+                result = self._telemetry_tester(
+                    CAN_ID_POWER_TELEMETRY, power_payload(**changes)
+                ).monitor_node3_power(duration_s=0.05)
+                self.assertFalse(result.passed, result.detail)
+                self.assertIn(detail, result.detail)
+
+    def test_node3_power_allows_limits_and_rounding_of_the_wire_readings(self):
+        for changes in (
+            dict(v5_current_ma=9600, v5_voltage_mv=5200),
+            dict(tether_current_ma=25000, tether_voltage_mv=48000),
+            dict(v12_current_ma=(0, 0, 0, 25000)),
+            # 1200 W / 52 V = 23076.923... mA. Node 3 rounds to 23077 mA.
+            dict(tether_current_ma=23077, tether_voltage_mv=52000),
+            # The peak may be a converter. The lower PCB limit cannot be
+            # applied to this field without knowing the source sensor.
+            dict(pcb_temp_c_tenths=849),
+        ):
+            with self.subTest(**changes):
+                result = self._telemetry_tester(
+                    CAN_ID_POWER_TELEMETRY, power_payload(**changes)
+                ).monitor_node3_power(duration_s=0.05)
+                self.assertTrue(result.passed, result.detail)
+
     # -- node2_depth ------------------------------------------------------
     def test_node2_depth_fails_when_nothing_arrives(self):
         result = VehicleStimulusTester(FakeBackend()).monitor_node2_depth(duration_s=0.05)
