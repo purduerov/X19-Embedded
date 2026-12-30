@@ -40,12 +40,12 @@ set(required app_main node${NODE}_app_init node${NODE}_app_step
 if(NODE STREQUAL "1")
     list(APPEND required can_send_emergency bsp_leak_probe_read)
 elseif(NODE STREQUAL "2")
-    list(APPEND required can_receive time_get_us bsp_dshot_init bsp_dshot_service)
+    list(APPEND required can_poll time_get_us bsp_dshot_init bsp_dshot_service)
     if(PROFILE STREQUAL "c542")
         list(APPEND required HAL_TIM_ErrorCallback LPDMA1_CH0_IRQHandler LPDMA1_CH1_IRQHandler)
     endif()
 else()
-    list(APPEND required can_receive can_send_emergency bsp_get_logic_current_a bsp_power_brick_address
+    list(APPEND required can_poll can_send_emergency bsp_get_logic_current_a bsp_power_brick_address
         bsp_power_brick_enable bsp_power_brick_disable_all bsp_get_logic_voltage_mv bsp_lm74700_status_ok)
 endif()
 

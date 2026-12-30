@@ -228,10 +228,15 @@ static void test_invalid_bus_arguments_preserve_queued_stops(void) {
     assert(!can_receive(&id, NULL, &len));
     assert(!can_receive(NULL, received, &len));
     assert(!can_receive(&id, received, NULL));
-    assert(can_receive(&id, received, &len));
+    assert(can_poll(&id, NULL, &len) == CAN_POLL_ERROR);
+    mock_can_set_rx_fail(true);
+    assert(can_poll(&id, received, &len) == CAN_POLL_ERROR);
+    assert(!can_receive(&id, received, &len));
+    mock_can_set_rx_fail(false);
+    assert(can_poll(&id, received, &len) == CAN_POLL_FRAME);
     assert(id == ROV_CAN_ID_EMERGENCY_BREAK && len == sizeof(stop));
     assert(memcmp(received, stop, sizeof(stop)) == 0);
-    assert(!can_receive(&id, received, &len));
+    assert(can_poll(&id, received, &len) == CAN_POLL_EMPTY);
 
     /* Bad injection arguments must not consume any of the three safety slots. */
     for (unsigned i = 0; i < 3U; ++i) {

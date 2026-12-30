@@ -74,31 +74,26 @@ bool can_send_emergency(uint32_t id, const uint8_t *data, uint8_t len) {
     return can_send(id, data, len);
 }
 
-bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
-    if (hcan1.Instance != CAN1 || data == NULL) {
-        return false;
+can_poll_result_t can_poll(uint32_t *id, uint8_t *data, uint8_t *len) {
+    if (hcan1.Instance != CAN1 || !id || !data || !len) {
+        return CAN_POLL_ERROR;
     }
 
     if (HAL_CAN_GetRxFifoFillLevel(&hcan1, CAN_RX_FIFO0) == 0) {
-        return false;
+        return CAN_POLL_EMPTY;
     }
 
     CAN_RxHeaderTypeDef rx_header;
     if (HAL_CAN_GetRxMessage(&hcan1, CAN_RX_FIFO0, &rx_header, data) != HAL_OK) {
-        return false;
+        return CAN_POLL_ERROR;
     }
 
     if (rx_header.IDE != CAN_ID_STD || rx_header.RTR != CAN_RTR_DATA || rx_header.DLC > 8U) {
-        return false;
+        return CAN_POLL_IGNORED;
     }
-    if (id != NULL) {
-        *id = rx_header.StdId;
-    }
-    if (len != NULL) {
-        *len = (uint8_t)rx_header.DLC;
-    }
-
-    return true;
+    *id = rx_header.StdId;
+    *len = (uint8_t)rx_header.DLC;
+    return CAN_POLL_FRAME;
 }
 
 bool can_is_bus_off(void) {

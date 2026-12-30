@@ -674,6 +674,38 @@ static void test_inhibited_commands_cannot_survive_a_full_receive_batch(void) {
     }
 }
 
+static void test_receive_failure_clears_motion_and_discards_backlog(void) {
+    setup();
+    node2_app_init();
+    complete_esc_arming();
+    const uint8_t thrust[sizeof(rov_thruster_cmd_t)] = {0x58, 0x02};
+    const uint8_t valve[sizeof(rov_solenoid_cmd_t)] = {1U};
+    for (unsigned attempt = 0; attempt < 2U; ++attempt) {
+        assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+        assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+        mock_bsp_advance_time_ms(10U);
+        node2_app_step();
+        assert(mock_bsp_get_pwm_us(0U) > ROV_PWM_STOP_US && mock_bsp_get_solenoid_mask() == 1U);
+
+        assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+        assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+        if (attempt) {
+            const uint8_t stop[] = {0xAA, 0x55};
+            assert(mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, stop, sizeof(stop)));
+        }
+        mock_can_set_rx_fail(true);
+        mock_bsp_advance_time_ms(10U);
+        node2_app_step();
+        assert(mock_bsp_get_pwm_us(0U) == ROV_PWM_STOP_US && mock_bsp_get_solenoid_mask() == 0U);
+        assert(!mock_bsp_is_emergency_brake_tripped());
+        mock_can_set_rx_fail(false);
+        mock_bsp_advance_time_ms(10U);
+        node2_app_step();
+        assert(mock_bsp_get_pwm_us(0U) == ROV_PWM_STOP_US && mock_bsp_get_solenoid_mask() == 0U);
+        assert(mock_bsp_is_emergency_brake_tripped() == (attempt != 0U));
+    }
+}
+
 static void test_stop_has_space_even_when_the_command_fifo_is_full(void) {
     const uint32_t ids[] = {ROV_CAN_ID_EMERGENCY_BREAK, ROV_CAN_ID_EFUSE_FAULT_ALERT};
     const uint8_t stops[][2] = {{0xAA, 0x55}, {0xEF, 0x01}};
@@ -697,6 +729,7 @@ static void test_stop_has_space_even_when_the_command_fifo_is_full(void) {
 }
 
 int main(void) {
+    test_receive_failure_clears_motion_and_discards_backlog();
     test_inhibited_commands_cannot_survive_a_full_receive_batch();
     test_stop_has_space_even_when_the_command_fifo_is_full();
     test_control_board_acceptance_filters();

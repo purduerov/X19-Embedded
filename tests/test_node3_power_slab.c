@@ -621,6 +621,19 @@ static void test_peak_temperature_and_partial_samples(void) {
     assert(power.tether_voltage_mv == 0U && power.tether_current_ma == 0U);
 }
 
+static void test_unread_stop_blocks_converter_enable(void) {
+    app_reach_stagger(0U);
+    const uint8_t stop[] = {0xAA, 0x55};
+    assert(mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, stop, sizeof(stop)));
+    mock_can_set_rx_fail(true);
+    next_power_sample();
+    assert(mock_bsp_power_brick_enable_count() == 0U);
+    mock_can_set_rx_fail(false);
+    node3_app_step();
+    assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+    assert(mock_bsp_power_brick_enable_count() == 0U);
+}
+
 static void test_individual_power_limits(void) {
     app_reach_stagger(0U);
     /* Both channels are at their power limits with current to spare.
@@ -698,6 +711,7 @@ static void test_power_fault_during_bus_off(void) {
 }
 
 int main(void) {
+    test_unread_stop_blocks_converter_enable();
     test_app_stagger_across_rollover();
     test_stop_arriving_during_power_sample();
     test_stagger_waits_for_a_fresh_sample_after_bus_off();

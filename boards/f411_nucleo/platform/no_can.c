@@ -22,11 +22,11 @@ bool can_send_emergency(uint32_t id, const uint8_t *data, uint8_t len) {
     return can_send(id, data, len);
 }
 
-bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
+can_poll_result_t can_poll(uint32_t *id, uint8_t *data, uint8_t *len) {
     (void)id;
     (void)data;
     (void)len;
-    return false;
+    return CAN_POLL_ERROR;
 }
 
 bool can_is_bus_off(void) {

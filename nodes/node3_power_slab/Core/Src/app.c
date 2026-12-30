@@ -110,8 +110,11 @@ static bool node3_poll_stops(void) {
     uint32_t id;
     uint8_t data[64], len;
     for (unsigned i = 0; i < 32U; ++i) {
-        if (!can_receive(&id, data, &len)) {
-            return true;
+        can_poll_result_t result = can_poll(&id, data, &len);
+        if (result == CAN_POLL_IGNORED)
+            continue;
+        if (result != CAN_POLL_FRAME) {
+            return result == CAN_POLL_EMPTY;
         }
         if (len >= 2U && ((id == ROV_CAN_ID_EMERGENCY_BREAK && data[0] == 0xAA && data[1] == 0x55) ||
                           (id == ROV_CAN_ID_EFUSE_FAULT_ALERT && data[0] == 0xEF && data[1] == 0x01))) {

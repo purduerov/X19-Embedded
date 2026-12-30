@@ -141,8 +141,18 @@ void node2_app_step(void) {
     uint8_t rx_len;
 
     for (uint32_t frame_budget = 0; frame_budget < 32U; frame_budget++) {
-        if (!can_receive(&rx_id, rx_data, &rx_len)) {
+        can_poll_result_t result = can_poll(&rx_id, rx_data, &rx_len);
+        if (result == CAN_POLL_EMPTY) {
             g_discard_queued_motion = g_can_recovery.offline;
+            break;
+        }
+        if (result == CAN_POLL_IGNORED)
+            continue;
+        if (result != CAN_POLL_FRAME) {
+            /* A stop may still be unread. Invalidate any earlier command
+             * in this batch and drain the backlog when reads recover. */
+            g_safety_state.heartbeat_initialized = false;
+            g_discard_queued_motion = true;
             break;
         }
         if (rx_len >= 2U && ((rx_id == ROV_CAN_ID_EMERGENCY_BREAK && rx_data[0] == 0xAA && rx_data[1] == 0x55) ||

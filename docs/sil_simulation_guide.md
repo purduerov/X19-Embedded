@@ -496,6 +496,12 @@ The next fresh thrust command can then restore the heartbeat. Emergency
 and eFuse alerts are still handled while draining. The simulator keeps
 pre-fault traffic in its queues to exercise this behavior.
 
+When the controller reports a pending frame but cannot read it, Node 2
+clears thrust and coils and waits for the queue to drain. Node 3 requires
+an empty stop queue before requesting another converter enable. The host
+tests inject a read failure with a stop still queued and verify that the
+stop is handled when reads resume.
+
 The dashboard, stimulus reports and sniffer use the CAN database's valve
 numbers 1 through 5. Channels 0 through 9 are bit positions. For example,
 0x0201 requests valve 1 extend and valve 5 retract. A decoded command

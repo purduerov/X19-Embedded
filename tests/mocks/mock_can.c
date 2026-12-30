@@ -20,6 +20,7 @@ typedef struct {
     mock_can_fifo_t safety;
     can_rx_mode_t rx_mode;
     bool is_bus_off;
+    bool rx_fail;
     bool tx_fail;
 } mock_node_bus_state_t;
 
@@ -165,6 +166,10 @@ void mock_can_set_bus_off(bool bus_off) {
     g_nodes[cur_idx].is_bus_off = bus_off;
 }
 
+void mock_can_set_rx_fail(bool fail) {
+    g_nodes[node_to_index(g_current_node)].rx_fail = fail;
+}
+
 void mock_can_set_tx_fail(bool fail) {
     uint8_t cur_idx = node_to_index(g_current_node);
     g_nodes[cur_idx].tx_fail = fail;
@@ -229,16 +234,19 @@ bool can_send_emergency(uint32_t id, const uint8_t *data, uint8_t len) {
     return can_send(id, data, len);
 }
 
-bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
+can_poll_result_t can_poll(uint32_t *id, uint8_t *data, uint8_t *len) {
     if (!id || !data || !len) {
-        return false;
+        return CAN_POLL_ERROR;
     }
     uint8_t cur_idx = node_to_index(g_current_node);
     mock_node_bus_state_t *st = &g_nodes[cur_idx];
     /* Stops take priority even when reading a backlog during bus-off. */
     mock_can_fifo_t *fifo = st->safety.count ? &st->safety : &st->normal;
     if (fifo->count == 0) {
-        return false;
+        return CAN_POLL_EMPTY;
+    }
+    if (st->rx_fail) {
+        return CAN_POLL_ERROR;
     }
 
     mock_can_frame_t *frame = &fifo->queue[fifo->head];
@@ -248,7 +256,7 @@ bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
 
     fifo->head = (fifo->head + 1) % MOCK_CAN_QUEUE_SIZE;
     fifo->count--;
-    return true;
+    return CAN_POLL_FRAME;
 }
 
 /* The mock models bus-off but has no hardware error counters. */

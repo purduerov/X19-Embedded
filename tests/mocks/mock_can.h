@@ -82,6 +82,9 @@ uint32_t mock_can_count_tx_by_id(uint32_t target_id);
  */
 void mock_can_set_bus_off(bool bus_off);
 
+/** Fail reads from a nonempty FIFO without consuming the queued frame. */
+void mock_can_set_rx_fail(bool fail);
+
 /**
  * @brief Enable or disable TX mailbox exhaustion failure.
  */

@@ -92,31 +92,31 @@ bool can_send_emergency(uint32_t id, const uint8_t *data, uint8_t len) {
     return can_send(id, data, len);
 }
 
-bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
+can_poll_result_t can_poll(uint32_t *id, uint8_t *data, uint8_t *len) {
     if (!id || !data || !len) {
-        return false;
+        return CAN_POLL_ERROR;
     }
 
     uint32_t fifo = FDCAN_RX_FIFO1;
     if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, fifo) == 0U) {
         fifo = FDCAN_RX_FIFO0;
         if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, fifo) == 0U)
-            return false;
+            return CAN_POLL_EMPTY;
     }
 
     FDCAN_RxHeaderTypeDef rx_header;
     if (HAL_FDCAN_GetRxMessage(&hfdcan1, fifo, &rx_header, data) != HAL_OK) {
-        return false;
+        return CAN_POLL_ERROR;
     }
 
     if (rx_header.IdType != FDCAN_STANDARD_ID || rx_header.RxFrameType != FDCAN_DATA_FRAME) {
-        return false;
+        return CAN_POLL_IGNORED;
     }
     *id = rx_header.Identifier;
     uint32_t dlc_code = rx_header.DataLength & 0x0FU;
     static const uint8_t dlc_to_bytes[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64};
     *len = dlc_to_bytes[dlc_code];
-    return true;
+    return CAN_POLL_FRAME;
 }
 
 bool can_is_bus_off(void) {
