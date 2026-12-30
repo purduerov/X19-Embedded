@@ -8,9 +8,13 @@ Scoped to the vehicle SIL nodes (pi_shield, control_board, power_slab): the
 `rnd` and `sandbox` entries in rov.toml have no x19_add_node_test target.
 """
 import re
-import tomllib
 import unittest
 from pathlib import Path
+
+try:
+    import tomllib
+except ImportError:
+    import tomli as tomllib  # Python 3.10
 
 ROOT = Path(__file__).resolve().parent.parent
 CMAKE_FILE = ROOT / "tests" / "CMakeLists.txt"

@@ -29,9 +29,11 @@ class TestCompanionWorkspace(unittest.TestCase):
             (checkout / package).mkdir(parents=True)
             (checkout / schema).parent.mkdir(parents=True)
             (checkout / schema).touch()
-        self.enterContext(patch.dict(os.environ, {
+        workspace = patch.dict(os.environ, {
             "X19_WORKSPACE_ROOT": str(self.root), "X19_CORE_DIR": "", "X19_SURFACE_DIR": "",
-        }))
+        })
+        workspace.start()
+        self.addCleanup(workspace.stop)
 
     def test_one_root_can_contain_both_workspace_layouts(self):
         self.assertEqual(workspace_paths.find_x19_repo_dir("X19-Core"), self.core)

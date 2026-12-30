@@ -26,7 +26,9 @@ class LintTests(unittest.TestCase):
         self.src.write_text("int x;\n", encoding="utf-8")
         (self.root / ".clang-format").write_text("BasedOnStyle: LLVM\n", encoding="utf-8")
         for module in (cli, formatting, check_invariants):
-            self.enterContext(patch.object(module, "REPO_ROOT", self.root))
+            root_patch = patch.object(module, "REPO_ROOT", self.root)
+            root_patch.start()
+            self.addCleanup(root_patch.stop)
 
     def invoke(self, *args):
         with patch.object(sys, "argv", ["rov", "lint", *args]), patch.object(

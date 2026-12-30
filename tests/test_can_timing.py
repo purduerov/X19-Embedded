@@ -75,11 +75,26 @@ class TestTransportSelection(unittest.TestCase):
                 transport.open_transport(sil="")
             with self.assertRaises(ValueError):
                 transport.open_transport(interface="")
-            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                cli.build_parser().parse_args(["--sil", "localhost", "-i", "can0", "estop"])
+            for options in (["--sil", "localhost", "-i", "can0"], ["-i", "can0", "--sil", "localhost"]):
+                with self.subTest(options=options), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    cli.build_parser().parse_args([*options, "estop"])
             physical.assert_not_called()
             transport.open_transport()
             physical.assert_called_once_with("can0")
+
+    def test_default_interface_only_applies_when_omitted(self):
+        parser = cli.build_parser()
+        with (
+            patch.object(transport, "SocketCanTransport") as physical,
+            patch.object(transport, "SilTcpTransport") as tcp,
+            redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(cli.run(parser.parse_args(["-i", "", "estop"])), 2)
+            physical.assert_not_called()
+            self.assertEqual(cli.run(parser.parse_args(["estop"])), 0)
+            self.assertEqual(cli.run(parser.parse_args(["--interface", "can1", "estop"])), 0)
+            self.assertEqual(physical.call_args_list, [call("can0"), call("can1")])
+            tcp.assert_not_called()
 
     def test_invalid_command_is_refused_before_either_connection(self):
         parser = cli.build_parser()

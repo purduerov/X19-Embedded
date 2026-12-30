@@ -105,7 +105,9 @@ def cmd_pwm(t, values: List[int], hz: float, seconds: float) -> int:
 def build_parser(p: Optional[argparse.ArgumentParser] = None) -> argparse.ArgumentParser:
     p = p or argparse.ArgumentParser(prog="rov can")
     target = p.add_mutually_exclusive_group()
-    target.add_argument("-i", "--interface", default="can0", help="SocketCAN interface (default can0)")
+    # Older argparse can treat an explicit value identical to the default
+    # as omitted for mutual exclusion. Apply the default after parsing.
+    target.add_argument("-i", "--interface", help="SocketCAN interface (default can0)")
     target.add_argument("--sil", metavar="HOST[:PORT]", help="use the SIL bridge, with :PORT for loopback")
     sub = p.add_subparsers(dest="can_action", required=True)
     timing = sub.add_parser("timing", help="check CAN clock and bit timing offline")
@@ -137,7 +139,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         if args.can_action == "send":
             data = checked_payload(args.can_id, bytes.fromhex(args.hexdata), physical=args.sil is None)
-        with open_transport(args.interface, args.sil) as t:
+        interface = "can0" if args.interface is None else args.interface
+        with open_transport(interface, args.sil) as t:
             if args.can_action == "sniff":
                 return cmd_sniff(t, args.seconds)
             if args.can_action == "estop":
