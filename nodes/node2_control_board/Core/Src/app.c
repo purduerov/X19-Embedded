@@ -117,10 +117,13 @@ void node2_app_step(void) {
         g_last_ramp_time = current_time;
     }
 
-    /* A queued command must not hide a timeout during a delayed loop iteration. */
-    if (g_esc_state == ESC_STATE_ACTIVE && g_safety_state.heartbeat_initialized &&
+    /* A queued heartbeat can start the next ramp. Keep the timeout visible
+     * for this whole step, including any valve requests behind that heartbeat. */
+    const bool watchdog_stop =
+        g_esc_state == ESC_STATE_ACTIVE && g_safety_state.heartbeat_initialized &&
         rov_safety_is_heartbeat_lost(&g_safety_state, current_time) &&
-        (!g_safety_state.watchdog_expired || current_time - g_last_ramp_time > ROV_HEARTBEAT_TIMEOUT_MS)) {
+        (!g_safety_state.watchdog_expired || current_time - g_last_ramp_time > ROV_HEARTBEAT_TIMEOUT_MS);
+    if (watchdog_stop) {
         g_safety_state.watchdog_expired = true;
         node2_force_neutral();
         g_last_ramp_time = current_time;
@@ -228,7 +231,7 @@ void node2_app_step(void) {
     if (g_esc_state != ESC_STATE_DISARMED && !bsp_dshot_service()) {
         node2_latch_emergency();
     }
-    if (pending_coils != 0U && node2_accepts_motion() && !heartbeat_lost)
+    if (pending_coils != 0U && !watchdog_stop && node2_accepts_motion() && !heartbeat_lost)
         solenoid_set_mask(pending_coils);
 
     /* 100 Hz Navigation Telemetry Stream (0x200) */

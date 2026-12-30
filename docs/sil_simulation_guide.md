@@ -519,6 +519,12 @@ a request for coil 1 followed by a release in the same batch leaves coil 1
 off for the entire step if it started off. The mock tracks every selected
 coil so a brief pulse cannot disappear behind the final output snapshot.
 
+On the step that detects heartbeat expiry, all coils remain off even if
+the queue already contains a valid thrust frame and a new valve mask.
+The thrust frame can start the next ramp. Reopening a valve requires a
+later request while the heartbeat is valid. The limit is inclusive at
+250 ms. At 100 Hz the first expired tick is 260 ms.
+
 When the controller reports a pending frame but cannot read it, Node 2
 clears thrust and coils and waits for the queue to drain. Node 3 requires
 an empty stop queue before requesting another converter enable. The host

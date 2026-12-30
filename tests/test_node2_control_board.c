@@ -535,6 +535,50 @@ static void test_oversize_commands_cannot_feed_watchdog_or_select_a_valve(void) 
     assert(mock_bsp_get_solenoid_mask() == 0U);
 }
 
+static void test_heartbeat_recovery_cannot_hide_valve_release(void) {
+    const uint32_t gaps[] = {250U, 251U, 260U, 500U};
+    const uint8_t thrust[sizeof(rov_thruster_cmd_t)] = {0x58U, 0x02U}; /* +600 */
+    const uint8_t initial[sizeof(rov_solenoid_cmd_t)] = {2U};
+    const uint8_t change[sizeof(rov_solenoid_cmd_t)] = {1U};
+    for (unsigned wrap = 0; wrap < 2; ++wrap) {
+        for (unsigned i = 0; i < sizeof(gaps) / sizeof(gaps[0]); ++i) {
+            setup();
+            node2_app_init();
+            complete_esc_arming();
+            if (wrap)
+                mock_bsp_set_time_ms(UINT32_MAX - 120U);
+            mock_bsp_advance_time_ms(10U);
+            assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+            assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, initial, sizeof(initial)));
+            node2_app_step();
+            assert(mock_bsp_get_solenoid_mask() == 2U);
+
+            /* A delayed loop sees a new heartbeat and both coil requests in
+             * the same receive batch that must release the previous mask. */
+            mock_bsp_advance_time_ms(gaps[i]);
+            assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+            assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, initial, sizeof(initial)));
+            assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, change, sizeof(change)));
+            node2_app_step();
+            if (gaps[i] <= ROV_HEARTBEAT_TIMEOUT_MS) {
+                assert(mock_bsp_get_solenoid_mask() == 1U);
+                continue;
+            }
+            assert(mock_bsp_get_pwm_us(0U) == ROV_PWM_STOP_US);
+            assert(mock_bsp_get_solenoid_mask() == 0U);
+            assert(mock_bsp_get_solenoid_history() == 2U);
+            mock_bsp_advance_time_ms(10U);
+            node2_app_step();
+            assert(mock_bsp_get_pwm_us(0U) > ROV_PWM_STOP_US);
+            assert(mock_bsp_get_solenoid_mask() == 0U);
+            assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, change, sizeof(change)));
+            mock_bsp_advance_time_ms(10U);
+            node2_app_step();
+            assert(mock_bsp_get_solenoid_mask() == 1U);
+        }
+    }
+}
+
 static void test_expired_heartbeat_cannot_reopen_valves_after_tick_wrap(void) {
     setup();
     node2_app_init();
@@ -830,6 +874,7 @@ int main(void) {
     test_node2_1ms_slew_accumulator_and_reverse();
     test_node2_heartbeat_timeout_failsafe();
     test_oversize_commands_cannot_feed_watchdog_or_select_a_valve();
+    test_heartbeat_recovery_cannot_hide_valve_release();
     test_expired_heartbeat_cannot_reopen_valves_after_tick_wrap();
     test_node2_emergency_break_cutoff();
     test_node2_solenoid_command();
