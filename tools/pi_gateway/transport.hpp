@@ -12,8 +12,9 @@ struct CanFrame {
     uint8_t data[64]{0};
 };
 
-// A quiet bus is normal. EOF and I/O faults must end the command stream.
-enum class ReceiveResult { Frame, Idle, Error };
+// Only Idle means the receive queue was drained. Pending covers an
+// interrupted read or a partial frame. EOF and I/O faults end the stream.
+enum class ReceiveResult { Frame, Idle, Pending, Error };
 
 class ICanTransport {
   public:

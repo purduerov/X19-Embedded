@@ -115,10 +115,10 @@ class TestGateway(unittest.TestCase):
     def test_explicit_neutral_does_not_become_a_heartbeat(self):
         self.assertEqual(self._capture("--cycles", "4", "--thrust", *(["0"] * 6)), [self.NEUTRAL])
 
-    def _inject_after_first_command(self, payload):
+    def _inject_after_first_command(self, payload, *, release_only=False):
         self.listener.listen()
-        with subprocess.Popen([self.gateway, "--sil", f"127.0.0.1:{self.port}", "--cycles", "10",
-                               "--rate", "20", *self.THRUST],
+        with subprocess.Popen([self.gateway, "--sil", f"127.0.0.1:{self.port}", "--cycles", "7",
+                               "--rate", "12", *self.THRUST],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
             conn, _ = self.listener.accept()
             with conn, conn.makefile("rb") as stream:
@@ -135,12 +135,25 @@ class TestGateway(unittest.TestCase):
             self.assertTrue(frames)
             self.assertEqual(frames[-1], self.NEUTRAL)
             self.assertTrue(all(frame == self.FORWARD for frame in frames[:-1]))
+            if release_only:
+                self.assertEqual(frames, [self.NEUTRAL])
         self.assertNotIn("DISARMED", err)
         return err
 
     def test_emergency_request_inhibits_the_gateway(self):
         frame = can.pack_sil_can_frame(can.CAN_ID_EMERGENCY_BREAK, can.EMERGENCY_FRAME)
-        self.assertIn("emergency stop request", self._inject_after_first_command(frame))
+        self.assertIn("emergency stop request", self._inject_after_first_command(frame, release_only=True))
+
+    def test_stop_behind_a_full_receive_batch_blocks_refresh(self):
+        batch = can.pack_sil_can_frame(can.CAN_ID_ENV_TELEMETRY, b"") * 32
+        stop = can.pack_sil_can_frame(can.CAN_ID_EMERGENCY_BREAK, can.EMERGENCY_FRAME)
+        err = self._inject_after_first_command(batch + stop, release_only=True)
+        self.assertIn("emergency stop request", err)
+
+    def test_incomplete_packet_blocks_refresh_until_release(self):
+        stop = can.pack_sil_can_frame(can.CAN_ID_EMERGENCY_BREAK, can.EMERGENCY_FRAME)
+        err = self._inject_after_first_command(stop[:40], release_only=True)
+        self.assertNotIn("emergency stop request", err)
 
     def test_fault_after_noise_and_bad_lengths_is_still_read(self):
         # An invalid length must not be truncated into an apparently valid stop.

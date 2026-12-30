@@ -230,10 +230,15 @@ class PiGateway {
                   << " Hz\n";
         while (!interrupted) {
             const auto start = Clock::now();
+            bool drained = false;
             for (int i = 0; i < 32; ++i) {
                 CanFrame frame;
                 const auto result = transport.receive(frame);
                 if (result == ReceiveResult::Idle) {
+                    drained = true;
+                    break;
+                }
+                if (result == ReceiveResult::Pending) {
                     break;
                 }
                 if (result == ReceiveResult::Error) {
@@ -246,26 +251,34 @@ class PiGateway {
             // Every valid 0x100, even zero throttle, refreshes Node 2's
             // watchdog. Release once and let it expire to clear solenoids.
             if (state != State::Monitor) {
-                const bool release = inhibited || interrupted || (moving && Clock::now() >= deadline);
+                const bool release = inhibited || interrupted || Clock::now() >= deadline;
                 if (release && state == State::Pending) {
                     std::cerr << "[PiGateway] Input inhibited or expired before transmission\n";
                     return false;
                 }
-                if (!send_throttle(release ? rov_thruster_cmd_t{} : command)) {
-                    return false;
+                // A stop can be in a partial packet or just past the batch
+                // limit. Wait for Idle before starting or refreshing a sample.
+                if (drained || release) {
+                    if (!send_throttle(release ? rov_thruster_cmd_t{} : command)) {
+                        return false;
+                    }
+                    state = moving && !release ? State::Holding : State::Monitor;
                 }
-                state = moving && !release ? State::Holding : State::Monitor;
             }
 
             // A slow monitor rate must not postpone the one-shot release.
             const auto next = start + period;
-            std::this_thread::sleep_until(state == State::Holding ? std::min(next, deadline) : next);
+            std::this_thread::sleep_until(state == State::Monitor ? next : std::min(next, deadline));
             if (cycles > 0) {
                 --cycles;
                 if (cycles == 0) {
                     break;
                 }
             }
+        }
+        if (state == State::Pending) {
+            std::cerr << "[PiGateway] Exited before transmission\n";
+            return false;
         }
         return state != State::Holding || send_throttle({});
     }

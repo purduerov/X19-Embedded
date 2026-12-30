@@ -262,7 +262,11 @@ displaces its previous client. Linux `--can` selects a real SocketCAN
 interface and is never used by these tests.
 
 The gateway listens by default. `--thrust` supplies a single six-axis
-sample in the range −1 to +1. A moving sample expires after 250 ms.
+sample in the range −1 to +1. The sample expires after 250 ms, including
+connection time. Each cycle reads at most 32 frames. A full batch, a
+partial simulator packet or an interrupted read delays the first command
+and any refresh until the gateway observes an empty queue. The gateway
+returns 1 if it cannot submit the sample before expiry or exit.
 Expiry, a recognized stop or a normal exit releases held thrust with
 one neutral frame. Sending neutral continuously would refresh Node 2's
 watchdog and could keep solenoid commands active. `--rate` accepts

@@ -90,13 +90,22 @@ bool connect_sil(socket_handle_t sock, const sockaddr_in &address) {
 #endif
 }
 
-bool transient_read_error() {
+ReceiveResult read_error(bool partial = false) {
 #ifdef _WIN32
     const int error = WSAGetLastError();
-    return error == WSAEWOULDBLOCK || error == WSAEINTR;
+    const bool interrupted = error == WSAEINTR;
+    const bool empty = error == WSAEWOULDBLOCK;
 #else
-    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+    const bool interrupted = errno == EINTR;
+    const bool empty = errno == EAGAIN || errno == EWOULDBLOCK;
 #endif
+    if (interrupted) {
+        return ReceiveResult::Pending;
+    }
+    if (!empty) {
+        return ReceiveResult::Error;
+    }
+    return partial ? ReceiveResult::Pending : ReceiveResult::Idle;
 }
 
 #pragma pack(push, 1)
@@ -205,10 +214,10 @@ class SilTcpTransport final : public ICanTransport {
         }
         const auto n = ::recv(sock, reinterpret_cast<char *>(rx_buf + rx_len), sizeof(rx_buf) - rx_len, 0);
         if (n <= 0) {
-            return n < 0 && transient_read_error() ? ReceiveResult::Idle : ReceiveResult::Error;
+            return n < 0 ? read_error(rx_len != 0) : ReceiveResult::Error;
         }
         rx_len += static_cast<size_t>(n);
-        return extract_buffered_frame(frame) ? ReceiveResult::Frame : ReceiveResult::Idle;
+        return extract_buffered_frame(frame) ? ReceiveResult::Frame : ReceiveResult::Pending;
     }
 };
 
@@ -273,8 +282,8 @@ class SocketCanTransport final : public ICanTransport {
     ReceiveResult receive(CanFrame &frame) override {
         struct canfd_frame raw{};
         const auto count = recv(sock, &raw, sizeof(raw), MSG_DONTWAIT);
-        if (count < 0 && transient_read_error()) {
-            return ReceiveResult::Idle;
+        if (count < 0) {
+            return read_error();
         }
         if ((count != CAN_MTU && count != CANFD_MTU) || raw.len > (count == CAN_MTU ? CAN_MAX_DLEN : CANFD_MAX_DLEN)) {
             return ReceiveResult::Error;
