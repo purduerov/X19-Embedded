@@ -21,7 +21,9 @@ extern "C" {
 #define ROV_PCB_MAX_SAFE_TEMP_C              (50.0f)
 #define ROV_BRICK_MAX_SAFE_TEMP_C            (85.0f)
 
-#define ROV_SOLENOID_MASK ((1U << ROV_NUM_SOLENOID_CHANNELS) - 1U)
+ROV_STATIC_ASSERT(ROV_NUM_SOLENOID_CHANNELS == 2 * ROV_NUM_SOLENOIDS && ROV_NUM_SOLENOID_CHANNELS <= 16,
+                  "Each solenoid needs two channels in the 16-bit command");
+#define ROV_SOLENOID_MASK ((1U << (unsigned)ROV_NUM_SOLENOID_CHANNELS) - 1U)
 
 /* Each pair is one valve. The same interlock applies to the CAN decoder,
  * actuator service and raw board writes, including direct diagnostics. */

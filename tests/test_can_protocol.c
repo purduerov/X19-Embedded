@@ -192,14 +192,27 @@ void test_power_telemetry_pack_unpack(void) {
 
 void test_invalid_arguments(void) {
     uint8_t buffer[10];
-    rov_thruster_cmd_t cmd;
-    size_t len = 0;
+    rov_thruster_cmd_t cmd = {0};
+    size_t len = sizeof(buffer);
 
     assert(rov_can_pack_thruster_cmd(NULL, buffer, sizeof(buffer), &len) == ROV_ERR_INVALID_ARG);
+    assert(len == 0);
     assert(rov_can_unpack_thruster_cmd(buffer, 5, &cmd) == ROV_ERR_INVALID_ARG);
+    assert(rov_can_pack_thruster_cmd(&cmd, buffer, sizeof(buffer), NULL) == ROV_ERR_INVALID_ARG);
+    assert(rov_can_pack_thruster_cmd(&cmd, NULL, sizeof(cmd), &len) == ROV_ERR_INVALID_ARG);
+    len = sizeof(buffer);
 
     /* Negative test cases: Buffer capacity too small */
     assert(rov_can_pack_thruster_cmd(&cmd, buffer, 5, &len) == ROV_ERR_INVALID_ARG);
+    assert(len == 0);
+
+    rov_solenoid_cmd_t sol = {0};
+    len = sizeof(buffer);
+    assert(rov_can_pack_solenoid_cmd(&sol, buffer, 1, &len) == ROV_ERR_INVALID_ARG);
+    assert(len == 0);
+    assert(rov_can_pack_solenoid_cmd(&sol, NULL, sizeof(buffer), &len) == ROV_ERR_INVALID_ARG);
+    assert(rov_can_pack_solenoid_cmd(NULL, buffer, sizeof(buffer), &len) == ROV_ERR_INVALID_ARG);
+    assert(rov_can_pack_solenoid_cmd(&sol, buffer, sizeof(buffer), NULL) == ROV_ERR_INVALID_ARG);
 
     /* Zero-initialised: the pack functions take a `const` pointer, so reading
        through one to an uninitialised object is undefined behaviour even when
@@ -232,38 +245,29 @@ void test_invalid_arguments(void) {
     printf("[PASS] test_invalid_arguments\n");
 }
 
-void test_security_pwm_bounds(void) {
-    rov_thruster_cmd_t original;
-    for (int i = 0; i < 8; i++) {
-        original.throttle[i] = 0;
+static void test_throttle_bounds(void) {
+    static const int16_t invalid[] = {INT16_MIN, ROV_THROTTLE_MIN - 1, ROV_THROTTLE_MAX + 1, INT16_MAX};
+    uint8_t buffer[sizeof(rov_thruster_cmd_t)];
+    for (size_t channel = 0; channel < ROV_NUM_THRUSTERS; ++channel) {
+        for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+            rov_thruster_cmd_t cmd = {.throttle = {100, -100}};
+            cmd.throttle[channel] = invalid[i];
+            size_t len = sizeof(buffer);
+            memset(buffer, 0xA5, sizeof(buffer));
+            assert(rov_can_pack_thruster_cmd(&cmd, buffer, sizeof(buffer), &len) == ROV_ERR_INVALID_ARG);
+            assert(len == 0);
+            for (size_t b = 0; b < sizeof(buffer); ++b)
+                assert(buffer[b] == 0xA5);
+
+            /* A malformed peer can still put these bytes on the wire. */
+            memcpy(buffer, &cmd, sizeof(cmd));
+            rov_thruster_cmd_t decoded = cmd;
+            assert(rov_can_unpack_thruster_cmd(buffer, sizeof(buffer), &decoded) == ROV_ERR_INVALID_ARG);
+            for (size_t c = 0; c < ROV_NUM_THRUSTERS; ++c)
+                assert(decoded.throttle[c] == 0);
+        }
     }
-
-    original.throttle[3] = 1001;
-
-    uint8_t buffer[64];
-    size_t len = 0;
-    rov_status_t status = rov_can_pack_thruster_cmd(&original, buffer, sizeof(buffer), &len);
-    assert(status == ROV_OK);
-
-    rov_thruster_cmd_t decoded;
-    status = rov_can_unpack_thruster_cmd(buffer, len, &decoded);
-    assert(status == ROV_ERR_INVALID_ARG);
-    for (int i = 0; i < 8; i++) {
-        assert(decoded.throttle[i] == 0);
-    }
-
-    original.throttle[3] = 0;
-    original.throttle[5] = -1001;
-    status = rov_can_pack_thruster_cmd(&original, buffer, sizeof(buffer), &len);
-    assert(status == ROV_OK);
-
-    status = rov_can_unpack_thruster_cmd(buffer, len, &decoded);
-    assert(status == ROV_ERR_INVALID_ARG);
-
-    (void)status;
-    (void)len;
-    (void)decoded;
-    printf("[PASS] test_security_pwm_bounds\n");
+    printf("[PASS] test_throttle_bounds\n");
 }
 
 void test_solenoid_cmd_pack_unpack(void) {
@@ -277,16 +281,21 @@ void test_solenoid_cmd_pack_unpack(void) {
     assert(rov_can_unpack_solenoid_cmd(buffer, len, &decoded) == ROV_OK);
     assert(decoded.solenoid_mask == 0x0255);
 
-    /* Test 10-bit mask clamping */
+    /* Never send reserved bits. Keep legacy receive masking for captured frames. */
     original.solenoid_mask = 0xFC01;
-    assert(rov_can_pack_solenoid_cmd(&original, buffer, sizeof(buffer), &len) == ROV_OK);
-    assert(rov_can_unpack_solenoid_cmd(buffer, len, &decoded) == ROV_OK);
+    assert(rov_can_pack_solenoid_cmd(&original, buffer, sizeof(buffer), &len) == ROV_ERR_INVALID_ARG);
+    assert(len == 0 && buffer[0] == 0x55 && buffer[1] == 0x02);
+    uint8_t reserved[] = {0x01, 0xFC};
+    assert(rov_can_unpack_solenoid_cmd(reserved, sizeof(reserved), &decoded) == ROV_OK);
     assert(decoded.solenoid_mask == 0x0001);
 
     /* The two coils for a valve are mutually exclusive at the protocol boundary. */
     original.solenoid_mask = 0x0003;
-    assert(rov_can_pack_solenoid_cmd(&original, buffer, sizeof(buffer), &len) == ROV_OK);
-    assert(rov_can_unpack_solenoid_cmd(buffer, len, &decoded) == ROV_ERR_INVALID_ARG);
+    len = sizeof(buffer);
+    assert(rov_can_pack_solenoid_cmd(&original, buffer, sizeof(buffer), &len) == ROV_ERR_INVALID_ARG);
+    assert(len == 0 && buffer[0] == 0x55 && buffer[1] == 0x02);
+    uint8_t conflict[] = {0x03, 0x00};
+    assert(rov_can_unpack_solenoid_cmd(conflict, sizeof(conflict), &decoded) == ROV_ERR_INVALID_ARG);
     assert(decoded.solenoid_mask == 0);
 
     (void)len;
@@ -304,7 +313,7 @@ int main(void) {
     test_env_telemetry_pack_unpack();
     test_power_telemetry_pack_unpack();
     test_invalid_arguments();
-    test_security_pwm_bounds();
+    test_throttle_bounds();
     printf("All CAN Protocol Tests Passed Successfully!\n");
     return 0;
 }

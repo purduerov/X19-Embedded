@@ -372,6 +372,11 @@ For received throttle, the simulated pulse-width display rounds odd
 magnitudes toward zero. Signed values of −1 and +1 both display as 1500 µs
 but keep their original wire values. Only signed zero requests a stop.
 
+The C command packers enforce the same signed throttle and solenoid limits.
+Check for `ROV_OK` before sending. On rejection the packed length is zero
+and the buffer still holds its previous bytes. Both decoders continue to
+ignore reserved solenoid bits in older captures.
+
 The dashboard, stimulus reports and sniffer use the CAN database's valve
 numbers 1 through 5. Channels 0 through 9 are bit positions. For example,
 0x0201 requests valve 1 extend and valve 5 retract. A decoded command

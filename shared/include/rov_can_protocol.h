@@ -54,10 +54,15 @@ rov_status_t rov_can_pack_time_sync_resp(const rov_time_sync_resp_t *resp, uint8
                                          size_t *packed_len);
 rov_status_t rov_can_unpack_time_sync_resp(const uint8_t *buffer, size_t len, rov_time_sync_resp_t *resp);
 
+/* Both command packers validate the entire command before writing. On
+ * failure they leave the buffer untouched and zero a supplied packed_len.
+ * Thruster values are signed throttle units, with zero for stop. */
 rov_status_t rov_can_pack_thruster_cmd(const rov_thruster_cmd_t *cmd, uint8_t *buffer, size_t max_len,
                                        size_t *packed_len);
 rov_status_t rov_can_unpack_thruster_cmd(const uint8_t *buffer, size_t len, rov_thruster_cmd_t *cmd);
 
+/* Transmit only the ten defined bits. Legacy receivers ignore reserved
+ * bits. Both directions reject two active coils on the same valve. */
 rov_status_t rov_can_pack_solenoid_cmd(const rov_solenoid_cmd_t *cmd, uint8_t *buffer, size_t max_len,
                                        size_t *packed_len);
 rov_status_t rov_can_unpack_solenoid_cmd(const uint8_t *buffer, size_t len, rov_solenoid_cmd_t *cmd);
