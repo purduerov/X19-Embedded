@@ -138,6 +138,12 @@ attached, select a serial number when prompted or use `--serial-number`
 on the command line. A missing or duplicate serial stops selection.
 The tool passes the selected serial to [CubeProgrammer](https://dev.st.com/stm32cube-docs/prog/2.23.0/en/docs/markup/CubeProg_Command_Lines.html).
 
+The serial monitor requires a unique port at the best matching priority.
+Use `--port` to name the serial device when detection is ambiguous. Empty
+selectors and invalid monitor timeouts fail before a build or flash.
+The [C542 RTT monitor](cubemx2_workflow.md#live-rtt-behavior) is separate
+and advances a read offset in target memory.
+
 Named SWD tasks compare the reported chip, package and flash capacity,
 when present, with the configured MCU. The three vehicle tasks share
 the C542CCT6 model check. It cannot distinguish nodes or verify a file's

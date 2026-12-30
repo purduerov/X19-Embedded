@@ -112,8 +112,8 @@ Examples:
     mon_p.add_argument("--port", help="Serial port device path (auto-detected if omitted)")
     mon_p.add_argument("--baud", type=int, default=default_baud, help=f"Serial baud rate (default: {default_baud})")
     mon_p.add_argument("-t", "--timeout", type=float, default=None, help="Monitor timeout in seconds (auto-exits after duration)")
-    mon_p.add_argument("--rtt", action="store_true", help="Stream SEGGER RTT output over ST-Link SWD (no UART/VCP needed)")
-    mon_p.add_argument("--elf", default=None, help="Optional ELF path for resolving _SEGGER_RTT symbol address")
+    mon_p.add_argument("--rtt", action="store_true", help="Stream C542 RTT over SWD and advance the read offset in target RAM")
+    mon_p.add_argument("--elf", default=None, help="Require the _SEGGER_RTT symbol in this ELF for --rtt")
     mon_p.add_argument("-s", "--serial-number", default=None, help="Target ST-Link serial number")
 
     # 5. Devices
@@ -214,8 +214,30 @@ Examples:
 
     args = parser.parse_args()
 
+    # The run command flashes before it starts monitoring. Reject invalid
+    # monitor options before selecting a probe, building or programming.
+    if args.command in ("run", "monitor", "flash") and args.serial_number is not None:
+        if not args.serial_number or any(c.isspace() for c in args.serial_number):
+            parser.error("--serial-number needs a nonempty serial number without spaces.")
+    if args.command in ("run", "monitor"):
+        if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout < 0):
+            parser.error("--timeout needs a finite, non-negative number of seconds.")
+        if not isinstance(args.baud, int) or isinstance(args.baud, bool) or args.baud <= 0:
+            parser.error("--baud needs a positive integer.")
+        if args.port is not None and not args.port.strip():
+            parser.error("--port needs a device name.")
+    if args.command == "monitor":
+        if args.rtt and args.port is not None:
+            parser.error("--rtt uses SWD. Omit --port or select serial monitoring.")
+        if args.elf is not None and not args.rtt:
+            parser.error("--elf requires --rtt.")
+
     # Resolve target and board for build, flash, and run commands
     if args.command in ("build", "flash", "run"):
+        for option in ("target", "board", "node", "file"):
+            value = getattr(args, option)
+            if value is not None and not value.strip():
+                parser.error(f"Empty {option}. Omit the argument to use the default.")
         if args.file and args.target and args.target != "sandbox":
             parser.error("Use a positional target or --file, not both.")
         if args.file and args.node and args.node != "sandbox":

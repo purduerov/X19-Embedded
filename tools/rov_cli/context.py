@@ -99,7 +99,8 @@ def _matches(query: str, patterns: tuple[str, ...], limit: int) -> list[str]:
 def _lookup(query: str) -> list[str]:
     # CubeMX2 uses the project name in source paths and the MCU in the tests.
     source_query = {"c542": "stm32c5_mx2", "loopback": "sil_tests"}.get(query, query)
-    test_query = {"rov_safety": "safety", "_run_compact": "compactoutputtests"}.get(query, query)
+    test_query = {"rov_safety": "safety", "_run_compact": "compactoutputtests",
+                  "rtt": "rov_monitor", "_segger_rtt": "rov_monitor"}.get(query, query)
     # Mock implementations should only compete with board code for explicit SIL queries.
     simulation = query.startswith(("mock_", "sil_", "rov_run_test", "rov_test_main"))
     headers = ("tests/mocks/*.h", "tests/harness/*.h") if simulation else ()
@@ -287,6 +288,11 @@ def show_context(topic: str) -> None:
         print(f"{python} -m unittest tests.test_rov_size")
     elif query in ("context", "build", "lint"):
         print(f"{python} -m unittest tests.test_rov_{query}")
+    elif query in ("monitor", "open_monitor", "match_serial_port", "rtt", "_segger_rtt", "open_rtt_monitor", "platform_rtt"):
+        if query == "rtt":
+            # Also used for round-trip time in the clock synchronization code.
+            print(f"{launcher} test --suite shared --compact")
+        print(f"{python} -m unittest tests.test_rov_monitor")
     elif query in ("pi_gateway", "gateway"):
         print(f"{launcher} test --suite gateway --compact")
         print(f"{launcher} test --python-sil gateway --compact")

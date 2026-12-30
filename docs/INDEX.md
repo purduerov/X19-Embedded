@@ -22,7 +22,7 @@ Use this index to locate authoritative documentation on demand instead of loadin
 - [Offline end-to-end tests](../TEST_INFRA.md) covers isolated builds, loopback tests and strict JSON reports.
 - [G474 application images and host protocol](../bootloader/README.md) covers the development layout, preflight checks and proposed CAN transfer.
 
-- [cubemx2_workflow.md](cubemx2_workflow.md) — STM32CubeMX2 (`1.2.0`) + HAL2 teammate workflow (`rov.py generate stm32c5_mx2`, build, flash, and `--rtt` monitor).
+- [cubemx2_workflow.md](cubemx2_workflow.md) — STM32CubeMX2 (`1.2.0`) + HAL2 workflow, offline builds, regeneration and C542 RTT limits.
 - [sil_simulation_guide.md](sil_simulation_guide.md) — Host SIL simulation architecture, Python dashboard/stimulus, and Streamlit version contract (`streamlit>=1.40,<2`).
 - [vscode-embedded-workflow.md](vscode-embedded-workflow.md) — VS Code tasks, launch configs, and STM32 debugging setup.
 

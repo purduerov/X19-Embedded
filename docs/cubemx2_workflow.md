@@ -48,22 +48,44 @@ on `stm32c5_mx2.elf`, including both DMA interrupts and the TIM error callback.
 The root M33 library preset does not produce this image. A successful link
 cannot verify the physical cutoff, CAN timing, GPIO levels or watchdog behavior.
 
-## Teammate Flow After `git pull`
+## After a pull
 
-1. **Generate / restore ST HAL2 & DFP packs locally:**
-   ```bash
-   python rov.py generate stm32c5_mx2
-   ```
-2. **Build (`CMake` + `arm-none-eabi-gcc`):**
-   ```bash
-   cube --cwd boards/stm32c5_mx2 cmake --preset debug_GCC_STM32C542CCT6
-   cube --cwd boards/stm32c5_mx2 cmake --build --preset debug_GCC_STM32C542CCT6
-   ```
-3. **Flash via ST-Link SWD:**
-   ```bash
-   STM32_Programmer_CLI -c port=SWD mode=UR reset=HWrst -d boards/stm32c5_mx2/build/debug_GCC_STM32C542CCT6/stm32c5_mx2.elf -v -rst
-   ```
-4. **Live `printf()` without UART (RTT over SWD, for targets linking `platform_rtt.c`):**
-   ```bash
-   python rov.py monitor --rtt
-   ```
+Build the checked-in project with the commands above. Regenerate with
+`python rov.py generate stm32c5_mx2` only when changing the CubeMX2 project.
+Inspect the generated diff and rebuild before reviewing the change.
+
+**Treat all four 12 V outputs as potentially live at power-up.** Programming,
+resetting and live debugging are separate bench operations. See the
+[board blockers](target-integration-blockers.md) and
+[C542 recovery limits](c542-recovery.md) before connecting a board.
+The [editor and SWD guide](vscode-embedded-workflow.md#vehicle-programming-limits)
+explains probe selection and its limits.
+
+## Check RTT support offline
+
+Compiling [platform_rtt.c](../boards/stm32c5_mx2/platform/platform_rtt.c) alone
+does not guarantee a live terminal. The linker discards the unused RTT
+control block in the current C542 Debug image. Check the final ELF for a
+defined data symbol named `_SEGGER_RTT`. For example, in a POSIX shell run
+
+```sh
+arm-none-eabi-nm -n boards/stm32c5_mx2/build/debug_GCC_STM32C542CCT6/stm32c5_mx2.elf | grep ' [Dd] _SEGGER_RTT$'
+python -m unittest tests.test_rov_monitor
+```
+
+No matching symbol means this image offers no terminal through that port.
+The offline tests use simulated memory and serial ports.
+
+## Live RTT behavior
+
+**`monitor --rtt` writes to target RAM.** After displaying a batch it advances
+the read offset of the C542 terminal ring over SWD. A second reader, reset
+or reflash can race those operations. Stop monitoring before changing the
+image. Serial monitoring uses a separate transport.
+
+An explicit `--elf` must resolve one initialized `_SEGGER_RTT` symbol.
+Without it the monitor checks the default Debug ELF, then scans the C542's
+64 KiB SRAM if the symbol is unavailable. It rejects ambiguous matches,
+known board model conflicts, invalid buffer addresses and incomplete reads.
+It checks the live control block before and after reading the ring. These
+checks cannot establish that the target is running the intended image.

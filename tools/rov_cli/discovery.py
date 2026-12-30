@@ -224,16 +224,11 @@ def detect_connected_board(probes: list[dict] | None = None) -> tuple[str | None
 
 
 def match_serial_port(probe_sn: str | None = None) -> str | None:
-    """Correlate an ST-Link probe serial number to its CDC-ACM Virtual COM Port."""
-    if sys.platform == "darwin" and not probe_sn:
-        cu_ports = sorted(glob.glob("/dev/cu.usbmodem*") + glob.glob("/dev/cu.usbserial*"))
-        if cu_ports:
-            return cu_ports[0]
-
-    if serial is None:
+    """Return the unique best match. Only an omitted serial permits fallback."""
+    if probe_sn is not None and not probe_sn.strip():
         return None
 
-    ports = list(serial.tools.list_ports.comports())
+    ports = list(serial.tools.list_ports.comports()) if serial is not None else []
 
     # On macOS, /dev/tty.* blocks waiting for DCD; remap to /dev/cu.*
     for p in ports:
@@ -243,32 +238,26 @@ def match_serial_port(probe_sn: str | None = None) -> str | None:
                 p.device = cu_candidate
 
     # A requested serial must never silently select somebody else's port.
-    if probe_sn:
+    if probe_sn is not None:
         matches = [p.device for p in ports if p.serial_number and p.serial_number.casefold() == probe_sn.casefold()]
         return matches[0] if len(matches) == 1 else None
 
-    # 2. Match any STMicroelectronics CDC USB device (VID: 0x0483)
-    for port in ports:
-        if getattr(port, "vid", None) == 0x0483:
-            return port.device
+    def unique(devices: set[str]) -> str | None:
+        return next(iter(devices)) if len(devices) == 1 else None
 
-    # 3. Match descriptions or device paths containing STLink, STM32, or usbmodem (macOS)
-    for port in ports:
-        desc = (port.description or "").lower()
-        dev = (port.device or "").lower()
-        if "stlink" in desc or "stm32" in desc or "virtual com" in desc or "usbmodem" in desc or "usbmodem" in dev:
-            return port.device
+    # Stop at the strongest matching tier even when it is ambiguous.
+    stm = {p.device for p in ports if getattr(p, "vid", None) == 0x0483}
+    if stm:
+        return unique(stm)
+    named = {p.device for p in ports
+             if any(token in (p.description or "").lower() for token in ("stlink", "stm32", "virtual com", "usbmodem"))
+             or "usbmodem" in p.device.lower()}
+    if named:
+        return unique(named)
 
-    # 4. Fallback for macOS / Linux CDC devices
-    for port in ports:
-        dev = (port.device or "").lower()
-        if "/dev/cu.usb" in dev or "/dev/ttyacm" in dev:
-            return port.device
-
-    # 5. Linux /dev/ttyACM* glob fallback
-    if sys.platform.startswith("linux"):
-        acm_ports = sorted(glob.glob("/dev/ttyACM*"))
-        if acm_ports:
-            return acm_ports[0]
-
-    return None
+    devices = {p.device for p in ports if p.device.lower().startswith(("/dev/cu.usb", "/dev/ttyacm"))}
+    if sys.platform == "darwin":
+        devices.update(glob.glob("/dev/cu.usbmodem*") + glob.glob("/dev/cu.usbserial*"))
+    elif sys.platform.startswith("linux"):
+        devices.update(glob.glob("/dev/ttyACM*"))
+    return unique(devices)

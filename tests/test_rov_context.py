@@ -131,6 +131,7 @@ class ContextTests(unittest.TestCase):
             ("readiness", "tests/hardware/check_readiness.py", "test --target --compact", "test_readiness_report"),
             ("python-sil", "tools/rov_cli/sil_tests.py", "test --python-sil all --compact", "test_rov_sil"),
             ("loopback", "tools/rov_cli/sil_tests.py", "test --python-sil loopback --compact", "test_rov_sil"),
+            ("rtt", "tools/rov_cli/rtt.py", "test --suite shared --compact", "test_rov_monitor"),
         ):
             with self.subTest(topic=topic):
                 info = self.render(context.REPO_ROOT, topic)
