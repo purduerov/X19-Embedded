@@ -38,6 +38,8 @@ class TestStimulusCLI(unittest.TestCase):
 
     def test_usage_errors_exit_two_before_opening_transport(self):
         for args in ((), ("--unknown",), ("--node2-thruster", "1"), ("--node2-solenoid", "zzz"),
+                     ("--sniff", "inf"), ("--sniff", "nan"), ("--sniff", "-1"),
+                     ("--node2-depth", "1e400"), ("--node2-depth", "nan"), ("--node2-depth", "-1"),
                      ("--port", "0", "--node1-env"), ("--port", "65536", "--node1-env")):
             with self.subTest(args=args):
                 result = run_cli(*args)

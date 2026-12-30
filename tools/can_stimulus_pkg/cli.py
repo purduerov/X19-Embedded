@@ -5,6 +5,7 @@ CLI argument parsing and command dispatch for can_stimulus.
 from __future__ import annotations
 
 import argparse
+import math
 from typing import Callable, List, Optional, Tuple
 
 from tools.rov_can.sil import validate_port
@@ -37,6 +38,13 @@ def _tcp_port(value: str) -> int:
         return validate_port(int(value))
     except ValueError as exc:
         raise argparse.ArgumentTypeError("SIL port must be from 1 through 65535") from exc
+
+
+def _duration(value: str) -> float:
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError("duration must be finite and non-negative")
+    return seconds
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -87,7 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--node2-all", type=int, metavar="PULSE_US", help="drive all eight thruster channels"
     )
     parser.add_argument(
-        "--node2-depth", type=float, metavar="SECONDS", help="monitor 0x200 depth telemetry"
+        "--node2-depth", type=_duration, metavar="SECONDS", help="monitor 0x200 depth telemetry"
     )
     parser.add_argument(
         "--node2-solenoid",
@@ -105,7 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="write an exact ID:HEX frame. Physical CAN requires a representable CAN FD byte count",
     )
     parser.add_argument(
-        "--sniff", type=float, metavar="SECONDS", help="decode and print every frame for a while"
+        "--sniff", type=_duration, metavar="SECONDS", help="count frames and print the first five per ID"
     )
     parser.add_argument(
         "--auto", action="store_true", help="run the whole vehicle smoke sequence"

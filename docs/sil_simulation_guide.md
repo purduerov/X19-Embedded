@@ -436,7 +436,12 @@ with all eight channels neutral and the solenoid mask clear.
 | `--node3-power` | Repeated `0x300` samples have clear flags and plausible rail, load and peak temperature readings. |
 | `--emergency-break` | the authorized `AA 55 01` frame latches the brake, an unauthorized `AA 56 01` is ignored, and a later 1800 us command does not resume thrust |
 | `--raw-send ID:HEX` | the write reached the transport; asserts nothing about the vehicle |
-| `--sniff S` | decodes standard data frames for `S` seconds and excludes the SIL-only `0x7FE` channel |
+| `--sniff S` | Counts standard data frames for `S` seconds, prints up to five examples per ID and excludes the SIL-only `0x7FE` channel. |
+
+Use finite, nonnegative seconds for `--sniff` and `--node2-depth`. An empty
+capture cannot pass. The telemetry checks validate samples as they arrive,
+keeping counters, the latest reading and the first sample error. An
+intermediate fault still fails the check even when the last sample is healthy.
 
 The power check reads current and power limits from `rov_parameters.h`.
 It allows for rounding to mV and mA when checking tether and logic rail

@@ -23,6 +23,7 @@ Run from the repository root::
 """
 
 import contextlib
+import gc
 import inspect
 import io
 import re
@@ -33,6 +34,7 @@ import sys
 import threading
 import time
 import unittest
+import weakref
 from pathlib import Path
 from typing import NamedTuple
 from unittest import mock
@@ -2642,6 +2644,72 @@ class TestTelemetryClock(unittest.TestCase):
                     self.assertFalse(result.passed, result.detail)
                     self.assertIn("0x7FE", result.detail)
                     self.assertIn("clock", result.detail)
+
+    def test_passive_checks_do_not_retain_the_capture(self):
+        class Packet(bytearray):
+            pass
+
+        class Tick:
+            def __init__(self, ms):
+                self.sim_time_ms = ms
+
+        for method, ident, data in (*self.STREAMS, ("sniff", CAN_ID_NAV_TELEMETRY, nav_payload())):
+            backend = FakeBackend()
+            start = []
+            with (
+                self.subTest(method=method),
+                mock.patch("tools.can_stimulus_pkg.tester.time") as clock,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                clock.monotonic.return_value = 0.0
+
+                def drain(timeout_s):
+                    clock.monotonic.return_value += timeout_s
+                    packet = Packet(data)
+                    tick = Tick(round(clock.monotonic.return_value * 1000))
+                    backend.listener(ident, packet)
+                    if not start:
+                        start.extend((weakref.ref(packet), weakref.ref(tick)))
+                    elif tick.sim_time_ms == 200:
+                        # Check while still capturing, before the pump can discard its return value.
+                        gc.collect()
+                        self.assertIsNone(start[0](), "first raw packet still retained")
+                        self.assertIsNone(start[1](), "first simulator tick still retained")
+                        start.append(True)
+                    return [tick]
+
+                backend.drain_outputs = drain
+                result = getattr(VehicleStimulusTester(backend), method)(duration_s=0.25)
+                self.assertTrue(result.passed, result.detail)
+                self.assertEqual(len(start), 3)
+                self.assertIsNone(backend.listener)
+
+    def test_one_bad_sample_between_good_batches_is_reported_with_its_index(self):
+        for stream, bad, message in (
+            (self.STREAMS[0], env_payload(leak_flags=2), "leak_flags=0x02"),
+            (self.STREAMS[1], nav_payload(depth_meters=-1.0), "negative depth"),
+            (self.STREAMS[2], power_payload(status_flags=1), "fault bit"),
+        ):
+            method, ident, good = stream
+            frames = [(ident, good)] * 80 + [(ident, bad)] + [(ident, good)] * 80
+            with self.subTest(method=method):
+                backend = FakeBackend(frames=frames)
+                result = getattr(VehicleStimulusTester(backend), method)(duration_s=0.06)
+                self.assertFalse(result.passed)
+                self.assertIn("frame 80", result.detail)
+                self.assertIn(message, result.detail)
+                self.assertIsNone(backend.listener)
+
+    def test_an_unbounded_deadline_is_rejected_before_the_first_read_or_write(self):
+        for deadline in (float("nan"), float("inf"), -float("inf")):
+            with self.subTest(deadline=deadline):
+                backend = FakeBackend()
+                backend.drain_outputs = mock.Mock(side_effect=AssertionError("unbounded receive"))
+                send = mock.Mock()
+                with self.assertRaises(ValueError):
+                    VehicleStimulusTester(backend)._pump(deadline, send)
+                send.assert_not_called()
+                backend.drain_outputs.assert_not_called()
 
     def test_navigation_rate_uses_elapsed_time_across_uint32_wrap(self):
         stream = self.STREAMS[1]

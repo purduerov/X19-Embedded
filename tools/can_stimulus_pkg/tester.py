@@ -7,7 +7,7 @@ from __future__ import annotations
 import math
 import time
 from contextlib import contextmanager
-from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Generic, Iterator, List, Optional, Sequence, Tuple, TypeVar
 
 from tools.rov_can.protocol import (
     CAN_ID_EMERGENCY_BREAK,
@@ -77,19 +77,44 @@ from .protocol import (
 from .backends import _BaseBackend
 
 
-class _TelemetryWindow:
-    """Measure one stream against every 0x7FE tick, including ticks in the same read."""
+_Record = TypeVar("_Record", EnvTelemetry, NavTelemetry, PowerTelemetry)
 
-    def __init__(self, can_id: int) -> None:
+
+class _TelemetryWindow(Generic[_Record]):
+    """Count, decode and check one stream without retaining its capture."""
+
+    def __init__(self, can_id: int, record_type: type[_Record], check: Callable[[_Record], Optional[str]]) -> None:
         self.can_id = can_id
-        self.payloads: List[bytes] = []
+        self.record_type = record_type
+        self.check = check
+        self.count = 0
+        self.last: Optional[_Record] = None
+        self.sample_error: Optional[str] = None
         self.last_ms: Optional[int] = None
         self.span_ms = 0
-        self.error: Optional[str] = None
+        self.clock_error: Optional[str] = None
+
+    @property
+    def error(self) -> Optional[str]:
+        # A short capture or missing clock must not mask a reported leak or fault.
+        return self.sample_error or self.clock_error
 
     def on_frame(self, frame_id: int, payload: bytes) -> None:
-        if frame_id == self.can_id:
-            self.payloads.append(payload)
+        if frame_id != self.can_id:
+            return
+        index = self.count
+        self.count += 1
+        if self.sample_error:
+            return
+        try:
+            self.last = self.record_type.unpack(payload)
+        except ValueError as exc:
+            self.sample_error = (
+                f"0x{frame_id:03X} frame {index} could not be decoded as {self.record_type.__name__}: {exc}"
+            )
+            return
+        if problem := self.check(self.last):
+            self.sample_error = f"0x{frame_id:03X} frame {index} {problem}"
 
     def on_output(self, snapshot: OutputStatus) -> None:
         if self.error:
@@ -98,10 +123,10 @@ class _TelemetryWindow:
         if self.last_ms is not None:
             try:
                 if not sil_tick_advanced(self.last_ms, now):
-                    self.error = f"0x7FE clock repeated {now} ms"
+                    self.clock_error = f"0x7FE clock repeated {now} ms"
                     return
             except ValueError:
-                self.error = f"0x7FE clock moved backwards or reset ({self.last_ms} to {now} ms)"
+                self.clock_error = f"0x7FE clock moved backwards or reset ({self.last_ms} to {now} ms)"
                 return
             self.span_ms += (now - self.last_ms) & 0xFFFFFFFF
         self.last_ms = now
@@ -115,7 +140,7 @@ class _TelemetryWindow:
         """Explain why we cannot confirm a live 1 Hz stream on this clock."""
         stream = "power" if self.can_id == CAN_ID_POWER_TELEMETRY else "environment"
         label = f"0x{self.can_id:03X}"
-        received = f"no {label} {stream} telemetry" if not self.payloads else f"only one {label} frame"
+        received = f"no {label} {stream} telemetry" if not self.count else f"only one {label} frame"
         if self.last_ms is None:
             return (
                 f"{received} in {duration_s:g} s of WALL time, at least 2 are required. "
@@ -124,10 +149,10 @@ class _TelemetryWindow:
         if self.span_ms < SLOW_TELEMETRY_SIM_PERIOD_MS:
             return (
                 f"{stream.capitalize()} telemetry budget expired after {self.span_ms} ms of SIMULATED time. "
-                f"Received {len(self.payloads)} of 2 required {label} frames in less than one "
+                f"Received {self.count} of 2 required {label} frames in less than one "
                 f"{SLOW_TELEMETRY_SIM_PERIOD_MS} ms period."
             )
-        if not self.payloads:
+        if not self.count:
             return (
                 f"{received} over {self.span_ms} ms of SIMULATED time. "
                 f"The advancing clock indicates a dead {stream} stream."
@@ -222,6 +247,7 @@ class VehicleStimulusTester:
         on_frame: Optional[Callable[[int, bytes], None]] = None,
         on_output: Optional[Callable[[OutputStatus], None]] = None,
         until: Optional[Callable[[OutputStatus], bool]] = None,
+        retain_outputs: bool = True,
     ) -> List[OutputStatus]:
         """
         Bounded transport loop used by every check.
@@ -229,8 +255,11 @@ class VehicleStimulusTester:
         Resends the command at :data:`COMMAND_PERIOD_S` so the firmware's
         heartbeat stays fed, and reads in :data:`READ_POLL_S` slices so a check
         never blocks longer than its own deadline.  Returns the fresh 0x7FE
-        snapshots observed; ``until`` ends the loop as soon as it is satisfied.
+        snapshots observed unless a passive check consumes them inline.
+        ``until`` ends the loop after the first matching batch.
         """
+        if not math.isfinite(deadline):
+            raise ValueError("observation deadline must be finite")
         snapshots: List[OutputStatus] = []
         previous_listener = self.backend.set_frame_listener(on_frame)
         next_send_due = time.monotonic()
@@ -255,9 +284,10 @@ class VehicleStimulusTester:
                         self.backend.recv_frame(timeout_s=slice_s)
                     current = self.backend.latest_outputs()
                     batch = [current] if current is not None and current is not before else []
-                for current in batch:
-                    snapshots.append(current)
-                    if on_output is not None:
+                if retain_outputs:
+                    snapshots.extend(batch)
+                if on_output is not None:
+                    for current in batch:
                         on_output(current)
                 if until is not None and any(until(s) for s in batch):
                     break
@@ -291,30 +321,30 @@ class VehicleStimulusTester:
     def _first_output(self, timeout_s: float) -> Optional[OutputStatus]:
         return self._await_output(lambda snapshot: True, timeout_s)
 
-    def _collect_telemetry(self, can_id: int, duration_s: float) -> _TelemetryWindow:
+    def _collect_telemetry(self, window: _TelemetryWindow, duration_s: float) -> None:
         """Allow one bounded extension for the two streams the SIL bridge limits to 1 Hz."""
-        window = _TelemetryWindow(can_id)
-        periodic = can_id in (CAN_ID_ENV_TELEMETRY, CAN_ID_POWER_TELEMETRY)
+        periodic = window.can_id in (CAN_ID_ENV_TELEMETRY, CAN_ID_POWER_TELEMETRY)
         self._pump(
             time.monotonic() + duration_s,
             on_frame=window.on_frame,
             on_output=window.on_output,
+            retain_outputs=False,
         )
         if (
-            periodic and len(window.payloads) < 2 and window.last_ms is not None
+            periodic and window.count < 2 and window.last_ms is not None
             and not window.error and window.span_ms < SLOW_TELEMETRY_SIM_PERIOD_MS
         ):
             self._pump(
                 time.monotonic() + self._sim_period_wall_budget_s(),
                 on_frame=window.on_frame,
                 on_output=window.on_output,
-                until=lambda _: len(window.payloads) >= 2 or window.error is not None,
+                until=lambda _: window.count >= 2 or window.error is not None,
+                retain_outputs=False,
             )
         if window.last_ms is not None and not window.error and window.span_ms == 0:
-            window.error = "Only one 0x7FE clock sample arrived. Simulated time could not be measured."
-        if periodic and not window.error and len(window.payloads) < 2:
-            window.error = window.missing_repeat(duration_s)
-        return window
+            window.clock_error = "Only one 0x7FE clock sample arrived. Simulated time could not be measured."
+        if periodic and not window.error and window.count < 2:
+            window.clock_error = window.missing_repeat(duration_s)
 
     def _no_readback_failure(self, name: str, timeout_s: float) -> CheckResult:
         return CheckResult(
@@ -417,54 +447,38 @@ class VehicleStimulusTester:
         return sim_period_ms / 1000.0 / SIM_MS_PER_WALL_S + SIM_WALL_SLACK_S
 
     # -- node 1: Pi shield -------------------------------------------------
+    @staticmethod
+    def _env_sample_error(record: EnvTelemetry) -> Optional[str]:
+        for field in ("pressure_hpa", "humidity_pct", "temperature_c"):
+            if not math.isfinite(getattr(record, field)):
+                return f"has a non-finite {field}: {record}"
+        if not 500.0 <= record.pressure_hpa <= 1200.0:
+            return f"reports {record.pressure_hpa:.2f} hPa, outside the 500-1200 hPa range"
+        if not 0.0 <= record.humidity_pct <= 100.0:
+            return f"reports {record.humidity_pct:.2f} % RH"
+        if not -40.0 <= record.temperature_c <= 85.0:
+            return f"reports {record.temperature_c:.2f} C"
+        if record.leak_flags:
+            return (
+                f"reports leak_flags=0x{record.leak_flags:02X}. A nominal enclosure must be dry. "
+                "Check the Node 1 emergency break separately."
+            )
+        if record.enclosure_status != "OK":
+            return record.enclosure_status
+        return None
+
     def monitor_node1_env(self, duration_s: float = 3.0) -> CheckResult:
         """Check repeated, dry enclosure samples from 0x210, including the vacuum hold status."""
         name = "node1_env"
-        window = self._collect_telemetry(CAN_ID_ENV_TELEMETRY, duration_s)
-        try:
-            records = [EnvTelemetry.unpack(payload) for payload in window.payloads]
-        except ValueError as exc:
-            return CheckResult(
-                name, False, f"0x210 frame could not be decoded as EnvTelemetry: {exc}"
-            )
-        for index, record in enumerate(records):
-            for field in ("pressure_hpa", "humidity_pct", "temperature_c"):
-                if not math.isfinite(getattr(record, field)):
-                    return CheckResult(
-                        name, False, f"0x210 frame {index} has a non-finite {field}: {record}"
-                    )
-            if not 500.0 <= record.pressure_hpa <= 1200.0:
-                return CheckResult(
-                    name,
-                    False,
-                    f"0x210 frame {index} reports {record.pressure_hpa:.2f} hPa, outside the "
-                    "500-1200 hPa range a submerged enclosure can hold",
-                )
-            if not 0.0 <= record.humidity_pct <= 100.0:
-                return CheckResult(
-                    name, False, f"0x210 frame {index} reports {record.humidity_pct:.2f} % RH"
-                )
-            if not -40.0 <= record.temperature_c <= 85.0:
-                return CheckResult(
-                    name, False, f"0x210 frame {index} reports {record.temperature_c:.2f} C"
-                )
-            if record.leak_flags != 0:
-                return CheckResult(
-                    name,
-                    False,
-                    f"0x210 frame {index} reports leak_flags=0x{record.leak_flags:02X}; a nominal "
-                    "enclosure must be dry. A set flag means the shield should already have "
-                    "broadcast an emergency break.",
-                )
-            if record.enclosure_status != "OK":
-                return CheckResult(name, False, f"0x210 frame {index}: {record.enclosure_status}")
-        if window.error:
-            return CheckResult(name, False, window.error)
-        last = records[-1]
+        window = _TelemetryWindow(CAN_ID_ENV_TELEMETRY, EnvTelemetry, self._env_sample_error)
+        self._collect_telemetry(window, duration_s)
+        last = window.last
+        if window.error or last is None:
+            return CheckResult(name, False, window.error or window.missing_repeat(duration_s))
         return CheckResult(
             name,
             True,
-            f"{len(records)} frame(s) {window.describe(duration_s)}. "
+            f"{window.count} frame(s) {window.describe(duration_s)}. "
             f"pressure={last.pressure_hpa:.2f} hPa humidity={last.humidity_pct:.1f} % "
             f"temperature={last.temperature_c:.1f} C leak_flags=0x{last.leak_flags:02X} "
             f"rail={last.rail_voltage_mv} mV @ {last.rail_current_ma} mA vacuum={last.vacuum_label}",
@@ -899,71 +913,50 @@ class VehicleStimulusTester:
             f"Released to 0x0000 at sim_time_ms={released.sim_time_ms}.",
         )
 
+    @staticmethod
+    def _depth_sample_error(record: NavTelemetry) -> Optional[str]:
+        if record.depth_status not in (0, 1, 2):
+            return "reports depth unavailable"
+        for field in ("q_w", "q_x", "q_y", "q_z", "gyro_x_rad_s", "gyro_y_rad_s", "gyro_z_rad_s", "depth_meters"):
+            value = getattr(record, field)
+            if not math.isfinite(value):
+                return f"has a non-finite {field}: {value}"
+        if record.depth_meters < 0.0:
+            return (
+                f"reports depth {record.depth_meters:.3f} m. The MS5837 driver clamps a small negative "
+                "reading to 0.0 m. Node 2 rejects negative depth."
+            )
+        if record.depth_meters > 300.0:
+            return f"reports depth {record.depth_meters:.2f} m, deeper than any planned dive"
+        return None
+
     def monitor_node2_depth(self, duration_s: float = 2.0) -> CheckResult:
         """Check the 100 Hz navigation stream against the engine clock when available."""
         name = "node2_depth"
-        window = self._collect_telemetry(CAN_ID_NAV_TELEMETRY, duration_s)
+        window = _TelemetryWindow(CAN_ID_NAV_TELEMETRY, NavTelemetry, self._depth_sample_error)
+        self._collect_telemetry(window, duration_s)
         if window.error:
             return CheckResult(name, False, window.error)
-        payloads = window.payloads
-        if not payloads:
+        last = window.last
+        if last is None:
             return CheckResult(
                 name, False,
                 f"no 0x200 navigation telemetry within {duration_s:g} s. The SIL bridge forwards "
                 "the 100 Hz Node 2 stream unthrottled.",
             )
-        wall_hz = len(payloads) / max(1e-6, duration_s)
-        sim_hz = len(payloads) * 1000.0 / window.span_ms if window.span_ms else None
+        wall_hz = window.count / max(1e-6, duration_s)
+        sim_hz = window.count * 1000.0 / window.span_ms if window.span_ms else None
         measured_hz, clock = (sim_hz, "simulated") if sim_hz is not None else (wall_hz, "wall")
         if measured_hz < MIN_TELEMETRY_HZ:
             return CheckResult(
                 name, False,
                 f"0x200 arrived at only {measured_hz:.1f} Hz {clock} "
-                f"({len(payloads)} frames {window.describe(duration_s)}). "
+                f"({window.count} frames {window.describe(duration_s)}). "
                 f"Below {MIN_TELEMETRY_HZ:.0f} Hz indicates a broken stream.",
             )
-        try:
-            records = [NavTelemetry.unpack(payload) for payload in payloads]
-        except ValueError as exc:
-            return CheckResult(
-                name, False, f"0x200 frame could not be decoded as NavTelemetry: {exc}"
-            )
-        for index, record in enumerate(records):
-            if record.depth_status not in (0, 1, 2):
-                return CheckResult(name, False, f"0x200 frame {index} reports depth unavailable")
-            values = {
-                "q_w": record.q_w,
-                "q_x": record.q_x,
-                "q_y": record.q_y,
-                "q_z": record.q_z,
-                "gyro_x_rad_s": record.gyro_x_rad_s,
-                "gyro_y_rad_s": record.gyro_y_rad_s,
-                "gyro_z_rad_s": record.gyro_z_rad_s,
-                "depth_meters": record.depth_meters,
-            }
-            for field, value in values.items():
-                if not math.isfinite(value):
-                    return CheckResult(
-                        name, False, f"0x200 frame {index} has a non-finite {field}: {value}"
-                    )
-            if record.depth_meters < 0.0:
-                return CheckResult(
-                    name,
-                    False,
-                    f"0x200 frame {index} reports depth {record.depth_meters:.3f} m. The MS5837 "
-                    "driver clamps a small negative reading to 0.0 m. Node 2 rejects negative depth.",
-                )
-            if record.depth_meters > 300.0:
-                return CheckResult(
-                    name,
-                    False,
-                    f"0x200 frame {index} reports depth {record.depth_meters:.2f} m, deeper than any "
-                    "planned dive",
-                )
-        last = records[-1]
         if not last.depth_available:
             return CheckResult(name, False, "0x200 stream ended without a usable depth sample")
-        rate_text = f"{len(records)} frame(s) at {wall_hz:.0f} Hz wall {window.describe(duration_s)}"
+        rate_text = f"{window.count} frame(s) at {wall_hz:.0f} Hz wall {window.describe(duration_s)}"
         if sim_hz is not None:
             rate_text += f" ({sim_hz:.0f} Hz simulated against the 100 Hz design rate)"
         imu_text = "IMU unavailable"
@@ -1026,24 +1019,15 @@ class VehicleStimulusTester:
         independent evidence.
         """
         name = "node3_power"
-        window = self._collect_telemetry(CAN_ID_POWER_TELEMETRY, duration_s)
-        try:
-            records = [PowerTelemetry.unpack(payload) for payload in window.payloads]
-        except ValueError as exc:
-            return CheckResult(
-                name, False, f"0x300 frame could not be decoded as PowerTelemetry: {exc}"
-            )
-        for index, record in enumerate(records):
-            problem = self._power_sample_error(record)
-            if problem:
-                return CheckResult(name, False, f"0x300 frame {index} {problem}")
-        if window.error:
-            return CheckResult(name, False, window.error)
-        last = records[-1]
+        window = _TelemetryWindow(CAN_ID_POWER_TELEMETRY, PowerTelemetry, self._power_sample_error)
+        self._collect_telemetry(window, duration_s)
+        last = window.last
+        if window.error or last is None:
+            return CheckResult(name, False, window.error or window.missing_repeat(duration_s))
         return CheckResult(
             name,
             True,
-            f"{len(records)} frame(s) {window.describe(duration_s)}. tether="
+            f"{window.count} frame(s) {window.describe(duration_s)}. tether="
             f"{last.tether_voltage_mv / 1000.0:.1f} V @ {last.tether_current_ma / 1000.0:.2f} A, "
             f"5 V rail={last.v5_voltage_mv / 1000.0:.2f} V @ {last.v5_current_ma / 1000.0:.2f} A, "
             f"12 V bricks={last.v12_current_ma} mA, max_temp={last.pcb_temp_c_tenths / 10.0:.1f} C, "
@@ -1276,7 +1260,7 @@ class VehicleStimulusTester:
         )
 
     def sniff(self, duration_s: float = 1.0) -> CheckResult:
-        """Decode and print every frame seen in the window; pass iff there was one."""
+        """Count every frame, print up to five per ID and require a nonempty capture."""
         name = "sniff"
         counts: Dict[int, int] = {}
         printed: Dict[int, int] = {}
@@ -1287,7 +1271,7 @@ class VehicleStimulusTester:
                 printed[can_id] = printed.get(can_id, 0) + 1
                 print(f"  [0x{can_id:03X}] {len(payload):2d} B {payload[:16].hex(' ').upper()}")
 
-        self._pump(time.monotonic() + max(0.0, duration_s), on_frame=on_frame)
+        self._pump(time.monotonic() + duration_s, on_frame=on_frame, retain_outputs=False)
         if not counts:
             return CheckResult(
                 name,
