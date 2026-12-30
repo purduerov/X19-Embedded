@@ -92,7 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--node2-solenoid",
         type=int_literal,
         metavar="MASK",
-        help="actuate a solenoid mask (one coil per valve; decimal or 0x/0o/0b)",
+        help="wait for arming, test a mask and release (at most one coil per valve, decimal or 0x/0o/0b)",
     )
     parser.add_argument("--node3-power", action="store_true", help="monitor 0x300 power telemetry")
     parser.add_argument("--emergency-break", action="store_true", help="trip and verify the emergency brake")

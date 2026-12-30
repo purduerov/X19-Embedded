@@ -321,7 +321,7 @@ class VehicleStimulusTester:
             name,
             False,
             f"no 0x7FE output-status readback within {timeout_s:.1f} s. The SIL engine only "
-            "publishes that channel to a connected client (sil_bridge_server.c:339-359), so this "
+            "publishes that channel to a connected client, so this "
             "means the engine is not running, the connection was dropped, or the client is not "
             "reading - the request is NOT confirmed.",
         )
@@ -481,10 +481,8 @@ class VehicleStimulusTester:
         Prove the mandatory ESC arming gate, in both directions.
 
         ``nodes/node2_control_board/Core/Src/app.c`` refuses every thruster
-        command while ``g_esc_state != ESC_STATE_ACTIVE`` (app.c:127-129) and
-        holds all eight channels at neutral for the whole
-        ``ESC_ARMING_TIME_MS`` window (app.c:192-194), where
-        ``ESC_ARMING_TIME_MS`` is 3000 ms of *simulated* time (app.c:24,99-102).
+        command until ``node2_accepts_motion()`` permits it. All eight channels
+        stay neutral throughout the arming window on the simulator clock.
 
         Asserts: a neutral observation taken while the window is still open; that
         an aggressive command sent during the window is ignored (the gate, not
@@ -521,7 +519,7 @@ class VehicleStimulusTester:
                 name,
                 False,
                 f"outputs were not neutral before arming: {list(first.pwms)} at "
-                f"sim_time_ms={first.sim_time_ms}; app.c:63-67 parks every channel at "
+                f"sim_time_ms={first.sim_time_ms}. Node 2 parks every channel at "
                 f"{NEUTRAL_US} us during boot and arming",
             )
 
@@ -562,7 +560,7 @@ class VehicleStimulusTester:
                     False,
                     f"outputs left neutral at sim_time_ms={intruders[0].sim_time_ms} < "
                     f"{ESC_ARMING_SIM_MS} while a {SMOKE_SINGLE_PWM_US} us command was being resent; "
-                    f"app.c:192-194 must hold neutral for the whole arming window. First offender: "
+                    f"Node 2 must hold neutral for the whole arming window. First offender: "
                     f"{intruders[0].describe()}",
                 )
 
@@ -641,7 +639,7 @@ class VehicleStimulusTester:
                 f"channel {channel} never reached {pulse_us} us within {timeout_s:.1f} s "
                 f"({seen}). The signed throttle ramp from neutral needs about "
                 f"{ramp_seconds(pulse_us) * 1000:.0f} ms of sim time, and the "
-                "command is only accepted once the ESC gate is open (app.c:127-129)."
+                "command is only accepted once the ESC gate is open."
             )
             if last is not None and last.sim_time_ms < ESC_ARMING_SIM_MS:
                 # The budget expired while the mandatory arming window was still
@@ -655,7 +653,7 @@ class VehicleStimulusTester:
                     name,
                     False,
                     f"the ESC gate was still closed at sim_time_ms={last.sim_time_ms}, below the "
-                    f"mandatory {ESC_ARMING_SIM_MS} ms arming window (app.c:24), so this check has "
+                    f"mandatory {ESC_ARMING_SIM_MS} ms arming window, so this check has "
                     f"NOT examined the PWM path: the {timeout_s:.1f} s budget ran out before the "
                     "board was ever able to accept a thruster command. This is a too-short "
                     "timeout_s or a slow host, not a broken PWM path - raise timeout_s, or run "
@@ -767,31 +765,59 @@ class VehicleStimulusTester:
             name, f"all {NUM_THRUSTERS} channels held {pulse_us} us", reached, samples
         )
 
+    def _solenoid_transition(
+        self, before: OutputStatus, target: int, timeout_s: float, send_neutral: Callable[[], None]
+    ) -> Tuple[Optional[OutputStatus], str]:
+        """Require one change to the requested mask, including all samples in the final read."""
+        samples = self._pump(
+            time.monotonic() + timeout_s,
+            send=send_neutral,
+            until=lambda s: s.brake_active or s.solenoids != before.solenoids,
+        )
+        if not samples:
+            return None, "no fresh 0x7FE readback"
+        if self._observed_span_ms(before, samples) is None:
+            return None, "the 0x7FE clock stalled, regressed or skipped a heartbeat window"
+        first_match = None
+        for sample in samples:
+            if sample.brake_active:
+                return None, "the emergency brake latched"
+            if sample.solenoids == target:
+                if first_match is None:
+                    first_match = sample
+            elif first_match is not None or sample.solenoids != before.solenoids:
+                return None, f"unexpected mask 0x{sample.solenoids:04X} at sim_time_ms={sample.sim_time_ms}"
+        if first_match is None:
+            return None, samples[-1].describe()
+        # Measure from the last observation before sending the release to
+        # the first released sample. A single read can contain many ticks.
+        if target == 0:
+            elapsed = (first_match.sim_time_ms - before.sim_time_ms) & 0xFFFFFFFF
+            if elapsed > ROV_HEARTBEAT_TIMEOUT_MS:
+                return None, f"release took {elapsed} ms and could be a watchdog stop"
+            return first_match, ""
+        return samples[-1], ""
+
     def test_node2_solenoid(
         self, mask: int, timeout_s: float = SOLENOID_OBSERVE_TIMEOUT_S
     ) -> CheckResult:
         """
         Actuate a solenoid mask and require the board to report exactly that mask.
 
-        Reject conflicting pairs locally. Sending one would clear all solenoid
-        outputs. Send neutral thrust while polling to keep the heartbeat live.
+        Observe the end of arming passively. Then supply a neutral heartbeat
+        and send the mask once. Repeating it would hide a dropped command.
         """
         name = "node2_solenoid"
         if not isinstance(mask, int) or isinstance(mask, bool):
             raise TypeError(f"solenoid mask must be an int, got {type(mask).__name__}")
         if not 0 <= mask <= SOLENOID_MASK_MAX:
             raise ValueError(
-                f"solenoid mask 0x{mask:X} is outside the 10-bit field (rov_parameters.h:54)"
+                f"solenoid mask 0x{mask:X} is outside the 10-bit field"
             )
         if mask == 0:
-            # 0x0000 is the released state the board already holds
-            # (app.c:72 zeroes it at init), so commanding it produces no state
-            # change to observe: the readback would satisfy any predicate on the
-            # first snapshot from a board that never received the frame. It is
-            # refused here rather than reported as a successful actuation.
             raise ValueError(
                 "solenoid mask 0x0000 is refused: it commands the released state the board "
-                "already holds (app.c:72), so it cannot be evidenced by a readback - a de-energised "
+                "already holds, so it cannot be evidenced by a readback - a de-energised "
                 "mask and an ignored frame look identical. Pass a mask that energises at least one "
                 f"coil, such as 0x{SMOKE_SOLENOID_MASK:04X} ({energised_coils(SMOKE_SOLENOID_MASK)[0]})."
             )
@@ -817,12 +843,21 @@ class VehicleStimulusTester:
         def send_neutral() -> None:
             self.backend.send_frame(CAN_ID_THRUSTER_CMD, neutral)
 
-        # Read the pre-command state before writing, so the pass can require an
-        # observed transition rather than merely a value that was already true.
-        # Bounded, because a missing readback is a failed check, not a hang.
-        pre_existing = self._await_output(lambda snapshot: True, min(timeout_s, 0.5))
+        # A standalone check starts a new engine. Node 2 discards the
+        # heartbeat and the valve command during the ESC arming window.
+        pre_existing = self._first_output(min(timeout_s, 0.5))
         if pre_existing is None:
             return self._no_readback_failure(name, min(timeout_s, 0.5))
+        remaining_ms = ESC_ARMING_SIM_MS - pre_existing.sim_time_ms
+        if remaining_ms > 0 and not pre_existing.brake_active:
+            pre_existing = self._await_output(
+                lambda s: s.brake_active or s.sim_time_ms >= ESC_ARMING_SIM_MS,
+                self._sim_period_wall_budget_s(remaining_ms),
+            )
+            if pre_existing is None:
+                return CheckResult(name, False, f"no 0x7FE readback after {ESC_ARMING_SIM_MS} ms of arming")
+        if pre_existing.brake_active:
+            return CheckResult(name, False, "emergency brake already active, no valve command sent")
         previous_mask = pre_existing.solenoids
         if previous_mask == mask:
             return CheckResult(
@@ -835,42 +870,33 @@ class VehicleStimulusTester:
                 "restart the engine to clear the latched mask.",
             )
         send_neutral()
-        self.backend.send_frame(CAN_ID_SOLENOID_CMD, SolenoidCommand(solenoid_mask=mask).pack())
         try:
-            actuated = self._await_output(
-                lambda snapshot: snapshot.solenoids == mask, timeout_s, send=send_neutral
-            )
+            self.backend.send_frame(CAN_ID_SOLENOID_CMD, SolenoidCommand(solenoid_mask=mask).pack())
+            actuated, error = self._solenoid_transition(pre_existing, mask, timeout_s, send_neutral)
         finally:
             self.backend.send_frame(CAN_ID_SOLENOID_CMD, SolenoidCommand(solenoid_mask=0).pack())
         if actuated is None:
-            last = self.backend.latest_outputs()
-            seen = "no 0x7FE readback" if last is None else last.describe()
             return CheckResult(
                 name,
                 False,
-                f"0x110 mask 0x{mask:04X} was written but the board never reported it back within "
-                f"{timeout_s:.1f} s ({seen}). Either the frame did not reach node 2 or the mask was "
-                "rejected; the readback is the only evidence of actuation.",
+                f"0x110 mask 0x{mask:04X} was written but the board never reported it back "
+                f"with a valid transition within {timeout_s:.1f} s ({error}). Release requested.",
             )
-        released = self._await_output(
-            lambda snapshot: snapshot.solenoids == 0, timeout_s, send=send_neutral
-        )
+        released, error = self._solenoid_transition(actuated, 0, timeout_s, send_neutral)
         if released is None:
             return CheckResult(
                 name,
                 False,
                 f"0x110 mask 0x{mask:04X} actuated (readback 0x{actuated.solenoids:04X} at "
-                f"sim_time_ms={actuated.sim_time_ms}) but the board did not return to 0x0000 after "
-                "being commanded to release",
+                f"sim_time_ms={actuated.sim_time_ms}) but release to 0x0000 was unconfirmed ({error}).",
             )
         return CheckResult(
             name,
             True,
             f"0x110 mask 0x{mask:04X} energised {', '.join(coils)} and the board reported that mask "
             f"back at sim_time_ms={actuated.sim_time_ms}, a change from the pre-command "
-            f"0x{previous_mask:04X} observed at sim_time_ms={pre_existing.sim_time_ms}. The mask "
-            "energises one coil per valve, so rov_can_unpack_solenoid_cmd accepts it, and it was "
-            f"released back to 0x0000 at sim_time_ms={released.sim_time_ms}.",
+            f"0x{previous_mask:04X} observed at sim_time_ms={pre_existing.sim_time_ms}. "
+            f"Released to 0x0000 at sim_time_ms={released.sim_time_ms}.",
         )
 
     def monitor_node2_depth(self, duration_s: float = 2.0) -> CheckResult:
@@ -1051,14 +1077,14 @@ class VehicleStimulusTester:
         """
         Trip the emergency break with the authorized frame and require a latch.
 
-        ``nodes/node2_control_board/Core/Src/app.c:110-119`` only reacts to 0x001
+        ``node2_app_step()`` only reacts to 0x001
         when the payload begins ``0xAA 0x55``; it then trips the hardware brake,
         sets ``ESC_STATE_DISARMED``, and forces neutral.
 
         The post-ESTOP sub-claim is the whole reason this check is hard, and it is
-        worthless without a precondition.  ``app.c:127-129`` refuses thruster
+        worthless without a precondition.  ``node2_accepts_motion()`` refuses thruster
         commands whenever ``g_esc_state != ESC_STATE_ACTIVE`` - not only while the
-        break is active - and ``app.c:192-193`` forces neutral for the whole
+        break is active - and ``node2_force_neutral()`` forces neutral for the whole
         arming period.  So "a 1800 us command afterwards did not resume thrust"
         proves the latch *only* if the board was demonstrably ACTIVE and accepting
         thrust immediately before the trip.  Against a board that never went
@@ -1111,7 +1137,7 @@ class VehicleStimulusTester:
                 name,
                 False,
                 f"an unauthorized 0xAA 0x56 frame tripped the brake at sim_time_ms="
-                f"{false_trips[0].sim_time_ms}; app.c:112 requires the 0xAA 0x55 signature, so the "
+                f"{false_trips[0].sim_time_ms}. Node 2 requires the 0xAA 0x55 signature, so the "
                 "authorization check is not holding.",
             )
 
@@ -1136,7 +1162,7 @@ class VehicleStimulusTester:
                 name,
                 False,
                 f"the authorized frame {EMERGENCY_FRAME.hex(' ').upper()} did not latch the "
-                f"emergency brake within {timeout_s:.1f} s ({seen}). app.c:110-119 should have "
+                f"emergency brake within {timeout_s:.1f} s ({seen}). node2_latch_emergency() should have "
                 "tripped bsp_emergency_brake_trip and forced neutral.",
             )
         failure = self._brake_failure(latched)
@@ -1181,7 +1207,7 @@ class VehicleStimulusTester:
                 name,
                 False,
                 f"the brake is tripped at sim_time_ms={first.sim_time_ms}, so the board is "
-                "permanently DISARMED (app.c:116) and can never accept thrust again. Restart the "
+                "permanently DISARMED and cannot accept thrust. Restart the "
                 "engine to clear the latch.",
             )
         remaining_sim_ms = max(0, ESC_ARMING_SIM_MS - first.sim_time_ms)
@@ -1206,9 +1232,8 @@ class VehicleStimulusTester:
                 f"the board never accepted a {POST_ESTOP_PROBE_PWM_US} us command within "
                 f"{budget_s:.1f} s of wall time, starting from sim_time_ms={first.sim_time_ms} "
                 f"({seen}). The post-ESTOP latch claim is therefore UNOBSERVABLE against a board "
-                "that never reached ESC_STATE_ACTIVE: app.c:127-129 refuses thruster commands "
-                "whenever the ESC state is not ACTIVE and app.c:192-193 holds neutral throughout "
-                "arming, so a 1800 us frame after the trip proves nothing here. This check is "
+                "that never reached ESC_STATE_ACTIVE. Node 2 also holds neutral throughout "
+                "arming, so this check needs evidence of thrust before the trip. This check is "
                 "reported as FAILED rather than as a partial pass.",
             )
         return armed
@@ -1229,8 +1254,8 @@ class VehicleStimulusTester:
         does not second-guess an explicit frame, it just refuses to misdescribe it.
 
         The two safety-critical IDs are gated on their authorization signature,
-        because the firmware silently ignores an unsigned frame
-        (``node2 app.c:112`` and ``:121``).  Writing one and reporting success
+        because ``node2_app_step()`` ignores frames with the wrong prefix.
+        Writing one and reporting success
         would be the same defect as a check that reports a pass it did not earn.
         """
         # Validated FIRST, so the name is never built from a value the function is
@@ -1268,7 +1293,7 @@ class VehicleStimulusTester:
                 name,
                 False,
                 f"no frames decoded in {duration_s:.1f} s; a live SIL engine publishes 0x7FE at "
-                "100 Hz plus telemetry (sil_bridge_server.c:339-412), so silence means the engine "
+                "100 Hz plus telemetry, so silence means the engine "
                 "is not running or the connection is dead",
             )
         summary = ", ".join(f"0x{can_id:03X} x{count}" for can_id, count in sorted(counts.items()))
@@ -1287,12 +1312,12 @@ class VehicleStimulusTester:
         Run the whole vehicle in one report, in the only order that is meaningful.
 
         * The arming gate is first, and nothing before it may send a thruster
-          command.  The 3000 ms window (``app.c:24``) is measured on the engine's
+          command.  The arming window is measured on the engine's
           virtual clock, so it closes whether or not anyone is watching; once it
           closes the gate can no longer be observed and the check would be
           reporting on something it never saw.
         * The emergency break is last.  It latches for the life of the engine
-          (``rov_safety.c`` has no clear path and ``app.c:116`` sets
+          (``rov_safety.c`` has no clear path and ``node2_latch_emergency()`` sets
           ``ESC_STATE_DISARMED``), so every check after it would only be observing
           a permanently disarmed board.
         """

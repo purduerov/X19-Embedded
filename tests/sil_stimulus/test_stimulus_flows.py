@@ -1190,7 +1190,7 @@ class TestSilReadbackWindows(unittest.TestCase):
         neutral = ThrusterCommand(pwm_us=list(NEUTRAL_PWMS)).pack()
         for operation in ("one", "all", "arming", "valve"):
             with self.subTest(operation=operation):
-                board = FakeBackend(statuses=[status()])
+                board = FakeBackend(statuses=[status(sim_time_ms=4000 if operation == "valve" else 0)])
                 tester = VehicleStimulusTester(board)
                 if operation == "one":
                     result = tester.test_node2_pwm(0, 1700, timeout_s=0.04)
@@ -2337,7 +2337,7 @@ class TestStimulusSolenoidBehaviour(unittest.TestCase):
         The readback stays at 0x0000, so the actuate predicate never matches and
         the check must fail rather than pass on the release predicate.
         """
-        statuses = [status(solenoids=0, sim_time_ms=i * 10) for i in range(40)]
+        statuses = [status(solenoids=0, sim_time_ms=4000 + i * 10) for i in range(40)]
         result = VehicleStimulusTester(FakeBackend(statuses=statuses)).test_node2_solenoid(
             0x0001, timeout_s=0.05
         )
@@ -2352,7 +2352,7 @@ class TestStimulusSolenoidBehaviour(unittest.TestCase):
         Commanding a mask the board already holds produces an identical readback
         before and after, which is indistinguishable from an ignored frame.
         """
-        statuses = [status(solenoids=0x0001, sim_time_ms=i * 10) for i in range(40)]
+        statuses = [status(solenoids=0x0001, sim_time_ms=4000 + i * 10) for i in range(40)]
         result = VehicleStimulusTester(FakeBackend(statuses=statuses)).test_node2_solenoid(
             0x0001, timeout_s=0.05
         )
@@ -2366,6 +2366,103 @@ class TestStimulusSolenoidBehaviour(unittest.TestCase):
         self.assertFalse(result.passed)
         self.assertIn("0x7FE", result.detail)
 
+    def test_solenoid_waits_for_arming_and_sends_the_mask_only_once(self):
+        sent_at = []
+
+        class TimestampedBoard(FakeBackend):
+            def send_frame(self, can_id, payload):
+                sent_at.append(self.latest_outputs().sim_time_ms)
+                super().send_frame(can_id, payload)
+
+        start = ESC_ARMING_SIM_MS
+        board = TimestampedBoard(statuses=[
+            status(sim_time_ms=start - 20),
+            status(sim_time_ms=start - 10),
+            status(sim_time_ms=start),
+            status(solenoids=1, sim_time_ms=start + 10),
+            status(sim_time_ms=start + 20),
+        ])
+        result = VehicleStimulusTester(board).test_node2_solenoid(1, timeout_s=0.2)
+        self.assertTrue(result.passed, result.detail)
+        self.assertGreaterEqual(min(sent_at), start)
+        self.assertEqual([data for ident, data in board.sent if ident == CAN_ID_SOLENOID_CMD],
+                         [b"\x01\x00", bytes(2)])
+
+    def test_solenoid_refuses_a_stalled_gate_or_latched_brake_before_writing(self):
+        for snapshots in ([status()], [status(sim_time_ms=4000, brake_active=True)],
+                          [status(sim_time_ms=2990), status(sim_time_ms=3000, brake_active=True)]):
+            with self.subTest(snapshots=snapshots):
+                board = FakeBackend(statuses=snapshots)
+                tester = VehicleStimulusTester(board)
+                with mock.patch.object(tester, "_sim_period_wall_budget_s", return_value=0.06):
+                    result = tester.test_node2_solenoid(1, timeout_s=0.05)
+                self.assertFalse(result.passed, result.detail)
+                self.assertEqual(board.sent, [])
+
+    def test_solenoid_rejects_stale_wrong_or_missing_transitions(self):
+        for trace in (
+            [(4000, 1), (4010, 0)],                 # stale assertion
+            [(4010, 1), (4010, 0)],                 # stale release
+            [(4010, 2), (4020, 1), (4030, 0)],      # wrong coil before the right one
+            [(4010, 1), (4020, 2), (4030, 0)],      # wrong coil during release
+            [(4010, 1), (4020, 1)],                 # ignored release
+            [(4010, 1), (4270, 0)],                 # watchdog could have cleared it
+        ):
+            with self.subTest(trace=trace):
+                board = FakeBackend(statuses=[status(sim_time_ms=4000)] + [
+                    status(sim_time_ms=tick, solenoids=mask) for tick, mask in trace
+                ])
+                result = VehicleStimulusTester(board).test_node2_solenoid(1, timeout_s=0.08)
+                self.assertFalse(result.passed, result.detail)
+                self.assertIn((CAN_ID_SOLENOID_CMD, bytes(2)), board.sent)
+
+    def test_solenoid_releases_even_if_the_command_write_raises(self):
+        class InterruptedWrite(FakeBackend):
+            def send_frame(self, can_id, payload):
+                super().send_frame(can_id, payload)
+                if can_id == CAN_ID_SOLENOID_CMD and any(payload):
+                    raise TimeoutError("write confirmation lost")
+
+        board = InterruptedWrite(statuses=[status(sim_time_ms=4000)])
+        with self.assertRaises(TimeoutError):
+            VehicleStimulusTester(board).test_node2_solenoid(1)
+        self.assertEqual(board.sent[-1], (CAN_ID_SOLENOID_CMD, bytes(2)))
+
+    def test_solenoid_rejects_a_fault_in_the_same_tcp_read_as_a_good_mask(self):
+        start = status(sim_time_ms=4000)
+        on = status(sim_time_ms=4010, solenoids=1)
+        off = status(sim_time_ms=4020)
+        for bad in (status(sim_time_ms=4020), status(sim_time_ms=4020, solenoids=2),
+                    status(sim_time_ms=4020, brake_active=True)):
+            with self.subTest(bad=bad):
+                board = FakeBackend()
+                tester = VehicleStimulusTester(board)
+                with mock.patch.object(tester, "_pump", side_effect=[[start], [on, bad], [off]]):
+                    result = tester.test_node2_solenoid(1)
+                self.assertFalse(result.passed, result.detail)
+                self.assertEqual(board.sent[-1], (CAN_ID_SOLENOID_CMD, bytes(2)))
+
+    def test_solenoid_release_after_a_watchdog_window_does_not_count(self):
+        board = FakeBackend()
+        tester = VehicleStimulusTester(board)
+        on = status(sim_time_ms=4010, solenoids=1)
+        release = [status(sim_time_ms=4010 + tick, solenoids=1) for tick in range(10, 260, 10)]
+        release.append(status(sim_time_ms=4270))
+        with mock.patch.object(tester, "_pump", side_effect=[[status(sim_time_ms=4000)], [on], release]):
+            result = tester.test_node2_solenoid(1)
+        self.assertFalse(result.passed, result.detail)
+        self.assertIn("watchdog", result.detail)
+
+    def test_solenoid_uses_first_release_tick_even_in_a_long_tcp_read(self):
+        board = FakeBackend()
+        tester = VehicleStimulusTester(board)
+        on = status(sim_time_ms=4010, solenoids=1)
+        release = [status(sim_time_ms=4010 + tick) for tick in range(10, 270, 10)]
+        with mock.patch.object(tester, "_pump", side_effect=[[status(sim_time_ms=4000)], [on], release]):
+            result = tester.test_node2_solenoid(1)
+        self.assertTrue(result.passed, result.detail)
+        self.assertIn("Released to 0x0000 at sim_time_ms=4020", result.detail)
+
     def test_solenoid_pass_text_names_the_coils_it_energised(self):
         """
         Invariant: the pass text is true for whatever mask was accepted.
@@ -2374,10 +2471,9 @@ class TestStimulusSolenoidBehaviour(unittest.TestCase):
         which is not a description of anything the tool actually did.
         """
         statuses = [
-            status(solenoids=0x0000, sim_time_ms=0),
-            status(solenoids=0x0002, sim_time_ms=10),
-            status(solenoids=0, sim_time_ms=20),
-            status(solenoids=0, sim_time_ms=30),
+            status(solenoids=0x0000, sim_time_ms=0xFFFFFFF6),
+            status(solenoids=0x0002, sim_time_ms=0),
+            status(solenoids=0, sim_time_ms=10),
         ]
         result = VehicleStimulusTester(FakeBackend(statuses=statuses)).test_node2_solenoid(
             0x0002, timeout_s=0.05
@@ -2385,6 +2481,7 @@ class TestStimulusSolenoidBehaviour(unittest.TestCase):
         self.assertTrue(result.passed, result.detail)
         self.assertIn("energised V1 Retract (Ch 1)", result.detail)
         self.assertIn("a change from the pre-command 0x0000", result.detail)
+        self.assertNotIn("one coil per valve", result.detail)
 
     def test_energised_coils_names_every_coil(self):
         self.assertEqual(energised_coils(0x0001), ["V1 Extend (Ch 0)"])
@@ -4084,10 +4181,13 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
         with _engine(self.server_exe, self) as run:
             backend = run.backend
             tester = VehicleStimulusTester(backend)
-            arm_result = tester.test_node2_arming()
-            self.assertTrue(arm_result.passed, arm_result.detail)
+            # A standalone --node2-solenoid starts its own fresh simulator.
             result = tester.test_node2_solenoid(mask)
             self.assertTrue(result.passed, result.detail)
+            self.assertEqual(
+                [data for _, ident, data in backend.sent_frames if ident == CAN_ID_SOLENOID_CMD],
+                [mask.to_bytes(2, "little"), bytes(2)],
+            )
 
             first_on = next(
                 (index for index, s in enumerate(backend.readbacks) if s.solenoids == mask),
@@ -4296,13 +4396,15 @@ class SilNodeIntegrationTests(ServerBackedTestCase):
                 )
                 self.assertIn("never reached 1700 us", pwm.detail)
             with self.subTest("solenoid command against a latched board"):
+                before = len(backend.sent_frames)
                 solenoid = tester.test_node2_solenoid(SMOKE_SOLENOID_MASK, timeout_s=0.8)
                 self.assertFalse(
                     solenoid.passed,
                     "the firmware refuses 0x110 while the break is active (node2 app.c:150), so "
                     f"the readback can never change and this must fail:\n{solenoid.detail}",
                 )
-                self.assertIn("never reported it back", solenoid.detail)
+                self.assertIn("brake", solenoid.detail)
+                self.assertEqual(len(backend.sent_frames), before)
 
             moved = [s for s in backend.readbacks if any(pulse != NEUTRAL_US for pulse in s.pwms)]
             self.assertFalse(

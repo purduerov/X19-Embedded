@@ -42,7 +42,7 @@ class _BaseBackend:
 
     ``provides_output_readback`` is False by default on purpose.  0x7FE is a
     SIL-only mock-BSP channel (``CAN_ID_SIL_OUTPUT_STATUS``,
-    ``tests/sil_bridge_server.c:62``), so a transport that cannot supply it must
+    ``SIL_CAN_ID_OUTPUT_STATUS`` in the C server), so a transport that cannot supply it must
     not be asked to verify an actuation.  A check consults this *before* it
     writes anything, which is what stops a blind actuation leaving the bus.
 

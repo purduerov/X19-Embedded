@@ -390,9 +390,16 @@ python tools/can_stimulus.py --mode sil --auto
 
 # One check at a time (--help lists the rest)
 python tools/can_stimulus.py --mode sil --node2-arm
+python tools/can_stimulus.py --mode sil --node2-solenoid 0x0001
 ```
 
 `--auto` runs the arming gate first, because nothing may send a thruster command before it and the 3000 ms window cannot be observed retroactively. It runs the emergency break **last**, because that latch holds for the life of the engine and every check after it would only be observing a permanently disarmed board.
+
+On a fresh simulator, `--node2-solenoid` waits for the arming window to end
+before sending a neutral heartbeat and one valve command. It requires an
+observed change to the requested mask, followed by an explicit release to
+zero within the 250 ms watchdog window. A stale clock, a latched brake or
+an unexpected mask fails the check. No hardware is involved in `--mode sil`.
 
 The thruster checks inspect each `0x7FE` frame in a TCP read, including
 intermediate frames. A hold starts with the first accepted sample and must
@@ -424,7 +431,7 @@ with all eight channels neutral and the solenoid mask clear.
 | `--node2-arm` | outputs held neutral for the first 3000 ms of sim time against a resent 1700 us command, then took effect and released |
 | `--node2-thruster N US` | channel `N` held `US` past the 250 ms watchdog with the other seven neutral, then released |
 | `--node2-all US` | all eight channels held `US` past the watchdog, then released |
-| `--node2-solenoid MASK` | the mask energises one coil per valve, the board reports that mask back, then releases to `0x0000` |
+| `--node2-solenoid MASK` | the board reports the requested nonzero mask (at most one coil per valve), then releases to `0x0000` |
 | `--node2-depth S` | `0x200` reaches the 20 Hz minimum for this check and ends with usable depth. The design rate is 100 Hz. |
 | `--node3-power` | Repeated `0x300` samples have clear flags and plausible rail, load and peak temperature readings. |
 | `--emergency-break` | the authorized `AA 55 01` frame latches the brake, an unauthorized `AA 56 01` is ignored, and a later 1800 us command does not resume thrust |
@@ -490,6 +497,8 @@ defines exactly **16 bytes for 0x100** and **2 bytes for 0x110**. Stop padding
 either command to a larger frame. A wrong-length throttle cannot refresh
 the Node 2 watchdog. A wrong-length valve command clears the simulated coils.
 Both decoders still ignore reserved bits in a two-byte solenoid capture.
+
+### Node 2 receive queue and valve interlocks
 
 Node 2 makes at most 32 receive polls per step. One poll must see both
 queues empty before the node can apply motion. If all 32 polls return
