@@ -56,7 +56,9 @@ rov_status_t rov_can_unpack_time_sync_resp(const uint8_t *buffer, size_t len, ro
 
 /* Both command packers validate the entire command before writing. On
  * failure they leave the buffer untouched and zero a supplied packed_len.
- * Thruster values are signed throttle units, with zero for stop. */
+ * Thruster values are signed throttle units, with zero for stop.
+ * Pass the actual received length to the command decoders. They require
+ * exactly 16 bytes for thrust and 2 for valves and clear the result on error. */
 rov_status_t rov_can_pack_thruster_cmd(const rov_thruster_cmd_t *cmd, uint8_t *buffer, size_t max_len,
                                        size_t *packed_len);
 rov_status_t rov_can_unpack_thruster_cmd(const uint8_t *buffer, size_t len, rov_thruster_cmd_t *cmd);

@@ -501,6 +501,40 @@ void test_node2_dshot_init_fails_closed(void) {
     printf("[PASS] test_node2_dshot_init_fails_closed\n");
 }
 
+static void test_oversize_commands_cannot_feed_watchdog_or_select_a_valve(void) {
+    setup();
+    node2_app_init();
+    complete_esc_arming();
+    /* Both 20 and 8 are valid CAN FD lengths. The two commands use 16 and 2. */
+    uint8_t thrust[20] = {0x58, 0x02}; /* +600 on channel 0 */
+    uint8_t valve[8] = {1};
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(rov_thruster_cmd_t)));
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(rov_solenoid_cmd_t)));
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 1U);
+
+    for (unsigned ms = 1; ms <= ROV_HEARTBEAT_TIMEOUT_MS; ++ms) {
+        mock_bsp_advance_time_ms(1U);
+        assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+        node2_app_step();
+    }
+    assert(mock_bsp_get_pwm_us(0) > ROV_PWM_STOP_US);
+    assert(mock_bsp_get_solenoid_mask() == 1U);
+    mock_bsp_advance_time_ms(1U);
+    node2_app_step();
+    assert(mock_bsp_get_pwm_us(0) == ROV_PWM_STOP_US);
+    assert(mock_bsp_get_solenoid_mask() == 0U);
+
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(rov_thruster_cmd_t)));
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(rov_solenoid_cmd_t)));
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 1U);
+    valve[0] = 4;
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 0U);
+}
+
 static void test_expired_heartbeat_cannot_reopen_valves_after_tick_wrap(void) {
     setup();
     node2_app_init();
@@ -611,6 +645,7 @@ int main(void) {
     test_node2_thruster_ramping();
     test_node2_1ms_slew_accumulator_and_reverse();
     test_node2_heartbeat_timeout_failsafe();
+    test_oversize_commands_cannot_feed_watchdog_or_select_a_valve();
     test_expired_heartbeat_cannot_reopen_valves_after_tick_wrap();
     test_node2_emergency_break_cutoff();
     test_node2_solenoid_command();

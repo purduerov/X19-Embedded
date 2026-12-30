@@ -245,6 +245,23 @@ void test_invalid_arguments(void) {
     printf("[PASS] test_invalid_arguments\n");
 }
 
+static void test_command_lengths(void) {
+    /* A valid prefix is insufficient for a motion command. Check every
+     * payload size the transport can hand to the decoder. */
+    uint8_t raw[64] = {1};
+    for (size_t len = 0; len <= sizeof(raw); ++len) {
+        rov_thruster_cmd_t thrust = {.throttle = {500}};
+        rov_solenoid_cmd_t sol = {.solenoid_mask = 2};
+        bool allow_thrust = len == sizeof(thrust);
+        bool allow_solenoid = len == sizeof(sol);
+        assert(rov_can_unpack_thruster_cmd(raw, len, &thrust) == (allow_thrust ? ROV_OK : ROV_ERR_INVALID_ARG));
+        assert(rov_can_unpack_solenoid_cmd(raw, len, &sol) == (allow_solenoid ? ROV_OK : ROV_ERR_INVALID_ARG));
+        assert(thrust.throttle[0] == (allow_thrust ? 1 : 0));
+        assert(sol.solenoid_mask == (allow_solenoid ? 1 : 0));
+    }
+    printf("[PASS] test_command_lengths\n");
+}
+
 static void test_throttle_bounds(void) {
     static const int16_t invalid[] = {INT16_MIN, ROV_THROTTLE_MIN - 1, ROV_THROTTLE_MAX + 1, INT16_MAX};
     uint8_t buffer[sizeof(rov_thruster_cmd_t)];
@@ -313,6 +330,7 @@ int main(void) {
     test_env_telemetry_pack_unpack();
     test_power_telemetry_pack_unpack();
     test_invalid_arguments();
+    test_command_lengths();
     test_throttle_bounds();
     printf("All CAN Protocol Tests Passed Successfully!\n");
     return 0;

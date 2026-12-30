@@ -169,16 +169,19 @@ def watchdog_cycle(send, read, target, channel):
     # A one-us change on a settled channel proves the following heartbeat
     # arrived. Both coils must already be released on that very snapshot.
     conflict = mask | (1 << (channel ^ 1))
-    send(coils(conflict) + thrusters(marker))
-    wait_for_marker(read, marker, 0)
-    drive(send, read, target, mask)
+    oversized = can.pack_sil_can_frame(can.CAN_ID_SOLENOID_CMD, mask.to_bytes(8, "little"))
+    for malformed in (coils(conflict), oversized):
+        send(malformed + thrusters(marker))
+        wait_for_marker(read, marker, 0)
+        drive(send, read, target, mask)
 
     # Anchor expiry to the accepted heartbeat, independent of host scheduling.
     send(thrusters(marker))
     wait_for_marker(read, marker, mask)
     for step in range(1, ROV_HEARTBEAT_TIMEOUT_MS // TICK_MS + 2):
         if step == ROV_HEARTBEAT_TIMEOUT_MS // (2 * TICK_MS):
-            send(can.pack_sil_can_frame(can.CAN_ID_THRUSTER_CMD, b"\x00"))
+            send(can.pack_sil_can_frame(can.CAN_ID_THRUSTER_CMD, b"\x00")
+                 + can.pack_sil_can_frame(can.CAN_ID_THRUSTER_CMD, bytes(20)))
         state = read()
         expired = step * TICK_MS > ROV_HEARTBEAT_TIMEOUT_MS
         if state.brake or (expired and not state.neutral) or (

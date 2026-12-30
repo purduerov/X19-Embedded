@@ -155,7 +155,7 @@ command builds only the simulator and its dependencies. It ignores any
 previous `X19_SIL_SERVER` override. The endurance check starts
 a new local process, connects only to its loopback listener and checks every
 10 ms snapshot. It exercises all eight simulated thrusters, valve interlocks,
-heartbeat loss, a short invalid command, recovery and reconnection. It ends
+heartbeat loss, short and oversized commands, recovery and reconnection. It ends
 by challenging the emergency latch after another reconnect. It reports
 missing ticks, stalled telemetry and invalid outputs as failures.
 
@@ -385,8 +385,12 @@ but keep their original wire values. Only signed zero requests a stop.
 
 The C command packers enforce the same signed throttle and solenoid limits.
 Check for `ROV_OK` before sending. On rejection the packed length is zero
-and the buffer still holds its previous bytes. Both decoders continue to
-ignore reserved solenoid bits in older captures.
+and the buffer still holds its previous bytes. Pass only the received
+payload to the C and Python decoders. The [CAN database](../shared/can/x19_rov.dbc)
+defines exactly **16 bytes for 0x100** and **2 bytes for 0x110**. Stop padding
+either command to a larger frame. A wrong-length throttle cannot refresh
+the Node 2 watchdog. A wrong-length valve command clears the simulated coils.
+Both decoders still ignore reserved bits in a two-byte solenoid capture.
 
 The dashboard, stimulus reports and sniffer use the CAN database's valve
 numbers 1 through 5. Channels 0 through 9 are bit positions. For example,

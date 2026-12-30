@@ -144,6 +144,17 @@ class TestSilProtocolRoundtrip(unittest.TestCase):
         self.assertEqual(can_id, CAN_ID_SOLENOID_CMD)
         self.assertEqual(SolenoidCommand.unpack(decoded).solenoid_mask, 0x0155)
 
+    def test_command_decoders_require_the_exact_wire_length(self):
+        for codec, expected in ((ThrusterCommand, 16), (SolenoidCommand, 2)):
+            for length in range(65):
+                payload = bytes(length)
+                with self.subTest(codec=codec, length=length):
+                    if length == expected:
+                        self.assertEqual(codec.unpack(payload).pack(), payload)
+                    else:
+                        with self.assertRaises(ValueError):
+                            codec.unpack(payload)
+
     def test_solenoid_pack_rejects_hidden_or_conflicting_bits(self):
         for invalid in (-1, True, 0x0401, 0x10000, 3, 3 << 8):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):

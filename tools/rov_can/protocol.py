@@ -218,9 +218,9 @@ class ThrusterCommand:
 
     @classmethod
     def unpack(cls, data: bytes) -> "ThrusterCommand":
-        if len(data) < 16:
-            raise ValueError(f"ThrusterCommand requires at least 16 bytes, got {len(data)}")
-        throttles = list(_STRUCT_8h.unpack(data[:16]))
+        if len(data) != _STRUCT_8h.size:
+            raise ValueError(f"ThrusterCommand requires exactly {_STRUCT_8h.size} bytes, got {len(data)}")
+        throttles = list(_STRUCT_8h.unpack(data))
         return cls(throttle=throttles)
 
 SOLENOID_VALVES = ROV_NUM_SOLENOIDS
@@ -271,9 +271,9 @@ class SolenoidCommand:
 
     @classmethod
     def unpack(cls, data: bytes) -> "SolenoidCommand":
-        if len(data) < 2:
-            raise ValueError(f"SolenoidCommand requires at least 2 bytes, got {len(data)}")
-        (mask,) = _STRUCT_H.unpack(data[:2])
+        if len(data) != _STRUCT_H.size:
+            raise ValueError(f"SolenoidCommand requires exactly {_STRUCT_H.size} bytes, got {len(data)}")
+        (mask,) = _STRUCT_H.unpack(data)
         # Preserve the receive policy in rov_can_unpack_solenoid_cmd().
         mask &= SOLENOID_MASK_MAX
         if conflicting_solenoid_valve(mask) is not None:

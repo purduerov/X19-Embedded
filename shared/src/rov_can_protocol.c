@@ -99,18 +99,15 @@ rov_status_t rov_can_pack_thruster_cmd(const rov_thruster_cmd_t *cmd, uint8_t *b
 }
 
 rov_status_t rov_can_unpack_thruster_cmd(const uint8_t *buffer, size_t len, rov_thruster_cmd_t *cmd) {
-    if (!buffer || !cmd)
+    if (!cmd)
         return ROV_ERR_INVALID_ARG;
-    if (len < sizeof(rov_thruster_cmd_t))
-        return ROV_ERR_INVALID_ARG;
-    memcpy(cmd, buffer, sizeof(rov_thruster_cmd_t));
-
-    if (!valid_throttles(cmd)) {
-        memset(cmd, 0, sizeof(*cmd));
-        return ROV_ERR_INVALID_ARG;
+    if (buffer && len == sizeof(*cmd)) {
+        memcpy(cmd, buffer, sizeof(*cmd));
+        if (valid_throttles(cmd))
+            return ROV_OK;
     }
-
-    return ROV_OK;
+    memset(cmd, 0, sizeof(*cmd));
+    return ROV_ERR_INVALID_ARG;
 }
 
 rov_status_t rov_can_pack_solenoid_cmd(const rov_solenoid_cmd_t *cmd, uint8_t *buffer, size_t max_len,
@@ -127,17 +124,16 @@ rov_status_t rov_can_pack_solenoid_cmd(const rov_solenoid_cmd_t *cmd, uint8_t *b
 }
 
 rov_status_t rov_can_unpack_solenoid_cmd(const uint8_t *buffer, size_t len, rov_solenoid_cmd_t *cmd) {
-    if (!buffer || !cmd)
+    if (!cmd)
         return ROV_ERR_INVALID_ARG;
-    if (len < sizeof(rov_solenoid_cmd_t))
-        return ROV_ERR_INVALID_ARG;
-    memcpy(cmd, buffer, sizeof(rov_solenoid_cmd_t));
-    cmd->solenoid_mask = (uint16_t)((uint32_t)cmd->solenoid_mask & ROV_SOLENOID_MASK);
-    if (rov_solenoid_has_conflict(cmd->solenoid_mask)) {
-        cmd->solenoid_mask = 0U;
-        return ROV_ERR_INVALID_ARG;
+    if (buffer && len == sizeof(*cmd)) {
+        memcpy(cmd, buffer, sizeof(*cmd));
+        cmd->solenoid_mask = (uint16_t)((uint32_t)cmd->solenoid_mask & ROV_SOLENOID_MASK);
+        if (!rov_solenoid_has_conflict(cmd->solenoid_mask))
+            return ROV_OK;
     }
-    return ROV_OK;
+    cmd->solenoid_mask = 0U;
+    return ROV_ERR_INVALID_ARG;
 }
 
 rov_status_t rov_can_pack_nav_telemetry(const rov_nav_telemetry_t *nav, uint8_t *buffer, size_t max_len,
