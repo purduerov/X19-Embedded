@@ -29,6 +29,8 @@ jobs:
           fi
 
       - name: Install Toolchain Dependencies
+        # Bound a stalled package mirror without limiting the build or SIL tests.
+        timeout-minutes: 10
         run: |
           sudo apt-get update
           # The host gateway needs C++. Firmware links only C and assembly.
