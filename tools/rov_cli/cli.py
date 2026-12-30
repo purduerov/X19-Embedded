@@ -128,7 +128,7 @@ Examples:
                         help="Only run tests labelled suite:<suite>")
     test_p.add_argument("-k", "--filter", help="Literal substring of a Unity case name or Python test ID")
     test_p.add_argument("--list", dest="list_tests", action="store_true",
-                        help="Configure and list matching CTest entries and Unity cases without building or running tests")
+                        help="List matching CTest entries, Unity cases or Python test IDs without building or running tests")
     test_p.add_argument("--tools", action="store_true", help="Run offline Python tooling tests without building firmware")
     test_p.add_argument("--python-sil", choices=[*sil_tests.PATTERNS, "loopback"], nargs="?", const="all",
                         help="Build the local simulator and run Python checks. Any skipped test fails the run.")
@@ -303,8 +303,8 @@ Examples:
     elif args.command == "test":
         ctest_filter = args.target or any(item is not None for item in (args.regex, args.node, args.suite))
         timed = args.soak is not None
-        if args.list_tests and (timed or args.tools or args.python_sil):
-            test_p.error("--list selects native CTest entries. Use --dry-run for Python suites or a timed soak.")
+        if args.list_tests and timed:
+            test_p.error("--list selects tests. Use --dry-run to preview a timed soak.")
         if timed:
             if not math.isfinite(args.soak) or args.soak <= 0:
                 test_p.error("--soak needs a positive, finite number of seconds.")
@@ -316,7 +316,7 @@ Examples:
         if args.tools:
             if timed or args.python_sil or ctest_filter or args.preset is not None:
                 test_p.error("--tools runs separately from CTest, --preset, --python-sil and --soak. Use -k to filter.")
-            if not python_tests.run_tools(args.filter or "", compact, args.dry_run):
+            if not python_tests.run_tools(args.filter or "", compact, args.dry_run, list_tests=args.list_tests):
                 sys.exit(1)
             return
         if args.python_sil and ctest_filter:
@@ -324,6 +324,14 @@ Examples:
         if args.filter is None:
             args.filter = "" if args.python_sil else os.environ.get("ROV_TEST_FILTER", "")
         build_dir = _host_test_directory(args.preset) if args.preset is not None else "build-native"
+
+        if args.python_sil and args.list_tests:
+            if args.dry_run:
+                pattern = sil_tests.PATTERNS.get(args.python_sil) or " ".join(sil_tests.LOOPBACK)
+                print(f"List Python SIL {args.python_sil} ({pattern}), test ID contains {args.filter!r}")
+            elif not sil_tests.run(REPO_ROOT, build_dir, args.python_sil, args.filter, compact, list_tests=True):
+                sys.exit(1)
+            return
 
         if args.preset:
             configure = ["cmake", "--preset", args.preset]

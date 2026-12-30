@@ -50,12 +50,15 @@ def selected_server(root: Path, build_dir: str) -> Path | None:
     return executable
 
 
-def run(root: Path, build_dir: str, group: str, contains: str, compact: bool) -> bool:
+def run(root: Path, build_dir: str, group: str, contains: str, compact: bool, *, list_tests: bool = False) -> bool:
     from unittest.mock import patch
 
-    executable = selected_server(root, build_dir)
-    if executable is None:
-        return False
+    engine = ""
+    if not list_tests:
+        executable = selected_server(root, build_dir)
+        if executable is None:
+            return False
+        engine = str(executable)
 
     required = set()
     if group == "loopback":
@@ -74,6 +77,6 @@ def run(root: Path, build_dir: str, group: str, contains: str, compact: bool) ->
             top = root
         return loader.discover(str(start), pattern=PATTERNS[group], top_level_dir=str(top))
 
-    with patch.dict(os.environ, X19_SIL_SERVER=str(executable)):
-        return run_checked(load_suite, group, contains, compact, required=required,
+    with patch.dict(os.environ, X19_SIL_SERVER=engine):
+        return run_checked(load_suite, group, contains, compact, required=required, list_tests=list_tests,
                            minimum=MIN_FULL_SUITE if group == "all" else 1)

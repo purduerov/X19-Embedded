@@ -753,8 +753,8 @@ class TestCTestSelection(unittest.TestCase):
                 self.assertIn("-R", err.getvalue())
                 self.assertIn("Unity", err.getvalue())
 
-    def test_list_dry_run_and_non_native_combinations_do_no_work(self):
-        for extra in (["--tools"], ["--python-sil"], ["--soak", "1"], ["--dry-run"]):
+    def test_list_dry_run_and_timed_soak_do_no_work(self):
+        for extra in (["--soak", "1"], ["--dry-run"]):
             with (
                 self.subTest(extra=extra), patch.object(sys, "argv", ["rov", "test", "--list", *extra]),
                 patch.object(cli, "run_cmd") as run, redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()) as out,

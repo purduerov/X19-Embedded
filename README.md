@@ -262,6 +262,14 @@ Use `--dry-run` to list the modules. Skips and empty selections fail.
 The DBC check runs separately with `python tests/test_dbc_fidelity.py`
 and needs `cantools`.
 
+Use `--list` to find Python test IDs before running a focused check.
+For example, `python rov.py test --python-sil gateway --list -k receive`
+and `python rov.py test --tools --list -k context` use the same literal
+filter as a run. Discovery imports the selected test modules without a
+CMake build, a simulator or test fixtures. Import errors and empty
+selections fail. Add `--compact` for one ID per line, or `--dry-run` to
+preview the selection without importing the tests.
+
 Use `-R` to select CTest executables by regular expression. Use `-k` for a
 literal, case-sensitive substring of a Unity case registered with `ROV_RUN_TEST`.
 Preview the matching CTest entries and cases with `python rov.py test --list`.

@@ -175,6 +175,84 @@ class TestToolSelection(unittest.TestCase):
         self.assertIn("test_can_sniffer", error.getvalue())
 
 
+class TestPythonListings(unittest.TestCase):
+    def listing(self, *options, expected=0):
+        with (
+            patch.object(sys, "argv", ["rov", "test", "--list", "--compact", *options]),
+            patch.dict(os.environ, ROV_TEST_FILTER="stale", X19_SIL_SERVER="stale"),
+            patch.object(cli, "run_cmd") as run,
+            patch.object(sil_tests, "selected_server") as server,
+            patch.object(unittest.TextTestRunner, "run") as runner,
+            redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err,
+        ):
+            try:
+                cli.main()
+                code = 0
+            except SystemExit as exc:
+                code = exc.code
+        self.assertEqual(code, expected, err.getvalue())
+        run.assert_not_called()
+        server.assert_not_called()
+        runner.assert_not_called()
+        return out.getvalue(), err.getvalue()
+
+    def test_lists_real_ids_from_modules_discovery_and_the_loopback_selection(self):
+        for options, term in (
+            (["--tools"], "test_filter_is_literal_and_does_not_match_an_unrelated_test"),
+            (["--python-sil", "gateway"], "test_stop_behind_a_full_receive_batch_blocks_refresh"),
+            (["--python-sil", "loopback"], "test_signed_throttle_distinguishes_stop"),
+        ):
+            with self.subTest(options=options):
+                out, _ = self.listing(*options, "-k", term)
+                self.assertEqual(out.count(term), 1)
+                self.assertIn("tests.", out)
+                self.assertNotIn("checks: ok=", out)
+
+    def test_list_dry_run_does_not_import_tests_or_configure_a_build(self):
+        with (
+            patch.object(unittest.TestLoader, "discover") as discover,
+            patch.object(unittest.TestLoader, "loadTestsFromNames") as load,
+        ):
+            for options in (["--tools"], ["--python-sil", "gateway"]):
+                out, _ = self.listing(*options, "--dry-run")
+                self.assertIn("test_gateway" if "gateway" in options else "test_rov_sil", out)
+                self.assertNotIn("cmake", out)
+            discover.assert_not_called()
+            load.assert_not_called()
+
+    def test_list_rejects_empty_selections_and_broken_imports(self):
+        for options in (["--tools"], ["--python-sil", "protocol"]):
+            out, error = self.listing(*options, "-k", "test_*", expected=1)
+            self.assertIn("matched", error)
+            self.assertEqual(out, "")
+        with patch.object(python_tests, "TOOL_MODULES", ("test_rov_sil", "test_missing_in_this_checkout")):
+            out, error = self.listing("--tools", "-k", "test_filter_is_literal", expected=1)
+        self.assertIn("test_missing_in_this_checkout", error)
+        self.assertNotIn("_FailedTest", out)
+        self.assertEqual(out, "")
+
+    def test_module_skip_during_discovery_is_not_a_matching_case(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, "path", list(sys.path)):
+            (Path(tmp) / "test_missing_feature.py").write_text(
+                'import unittest\nraise unittest.SkipTest("optional package unavailable")\n',
+                encoding="utf-8",
+            )
+            skipped = unittest.TestLoader().discover(tmp)
+        with patch.object(unittest.TestLoader, "discover", return_value=skipped):
+            out, error = self.listing("--python-sil", "protocol", "-k", "missing_case", expected=1)
+        self.assertIn("optional package unavailable", error)
+        self.assertEqual(out, "")
+
+    def test_list_rejects_a_partial_group_unless_the_user_supplied_a_filter(self):
+        selection = unittest.TestSuite([TestToolSelection("test_tools_reject_conflicting_build_commands")])
+        with patch.object(unittest.TestLoader, "discover", return_value=selection):
+            out, error = self.listing("--python-sil", "dashboard", expected=1)
+            self.assertIn("test_dashboard_app", error)
+            self.assertEqual(out, "")
+            out, _ = self.listing("--python-sil", "dashboard", "-k", "conflicting")
+            self.assertIn("test_tools_reject_conflicting_build_commands", out)
+
+
 class TestSilSelection(unittest.TestCase):
     def test_soak_dry_run_selects_one_server_without_running_it(self):
         with (
