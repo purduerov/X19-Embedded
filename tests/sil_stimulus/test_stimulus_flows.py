@@ -3529,7 +3529,7 @@ class TestStimulusAgainstServer(ServerBackedTestCase):
 # values are exactly the sensor mock's reset defaults, sampled by node 1 at 10 Hz
 # (nodes/node1_pi_shield/Core/Src/app.c:159) and copied straight into the record
 # at nodes/node1_pi_shield/Core/Src/app.c:206-212.
-SIL_ENV_PRESSURE_HPA = 1013.25  # SIL_BME280_PRESSURE_HPA, tests/sil_bridge_server.c
+SIL_ENV_PRESSURE_HPA = 1013.25  # SIL_BME280_PRESSURE_HPA, tests/harness/sil_vehicle.c
 SIL_ENV_HUMIDITY_PCT = 35.0     # SIL_BME280_HUMIDITY_PCT
 SIL_ENV_TEMPERATURE_C = 24.0    # SIL_BME280_TEMP_C
 

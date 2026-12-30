@@ -177,6 +177,9 @@ python rov.py test --target --compact
 
 ### Instrumented simulation and endurance tests
 
+For a fast control regression, run the [accelerated burn-in](#5-headless-fast-forward-mode).
+Use a timed soak to exercise TCP framing, scheduling and reconnects.
+
 The `sil-sanitize` preset uses a separate Clang build with AddressSanitizer
 and UndefinedBehaviorSanitizer. Use a native Clang installation with the
 sanitizer runtimes. CI runs the host tests and Python SIL suite against this
@@ -528,7 +531,29 @@ The SIL engine includes a physics plant model ([`tests/mocks/mock_physics.c`](..
 
 ## 5. Headless Fast-Forward Mode
 
-For automated continuous integration, long-term stability runs, and rapid batch simulation, `sil_bridge_server` supports running without real-time delays or TCP sockets:
+Run the burn-in suite to check all three nodes against the bridge's sensor
+and physics models. No sockets, devices or real-time sleeps are involved.
+
+```sh
+python rov.py test --suite burnin --preset sil-release --compact
+python rov.py test -k burnin_drive --preset sil-sanitize --compact
+```
+
+The first command checks 100,000 idle ticks, 10,000 alternating ramp ticks
+and seven hours of simulated driving at 100 Hz. The second selects the
+driving case alone. Each simulated second exercises a signed ramp, a valve
+conflict and an oversized command. At 250 ms after the last valid command
+the outputs must still be active. At 260 ms they must be neutral. The test
+checks all eight channels and the three telemetry streams on every tick.
+It delivers the final emergency stop to the control board first and the
+power board two ticks later. This isolates the control board's reaction
+before either board can trip the shared mock brake on the other's behalf.
+The test challenges the latch with fresh commands. Failures include the
+virtual clock and transmitted frame count.
+
+To advance an idle vehicle for a specific number of ticks, use the bridge's
+`--fast-forward` mode. It prints progress and leaves the assertions to the
+burn-in suite.
 
 ```powershell
 # Run 10,000 cycles (100 seconds of virtual simulation time) at maximum CPU speed
@@ -596,7 +621,7 @@ without touching the build tree.
 | 30 | `test_sil_safety` | Tether watchdog SLA, emergency break virtual-time latency, and pneumatics |
 | 31 | `test_sil_power` | Full thruster load current modeling, eFuse protection, and telemetry continuity |
 | 32 | `test_sil_fuzz` | 1,000 randomized malformed CAN FD frames and Bus-Off fault recovery |
-| 33 | `test_sil_burnin` | 100,000-cycle (16.7 min virtual time) continuous stability and ramp alternating |
+| 33 | `test_sil_burnin` | Idle stability, alternating ramps and seven simulated hours of motion, watchdog stops and telemetry |
 | 34 | `test_sil_bridge_logical` | Logical-clock engine step determinism |
 | 35 | `test_registry_consistency` | CMake test registry matches rov.toml (drift guard) |
 | 36 | `test_suite_manifest` | Guide suite list matches CTest registrations (drift guard) |

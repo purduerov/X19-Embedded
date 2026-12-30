@@ -25,11 +25,8 @@
  *                         ~11 ms of wall time.
  */
 
-#include "mocks/mock_bme280.h"
 #include "mocks/mock_bsp.h"
 #include "mocks/mock_can.h"
-#include "mocks/mock_physics.h"
-#include "mocks/mock_sensors.h"
 #include "rov_can_protocol.h"
 #include "rov_parameters.h"
 #include <errno.h>
@@ -38,17 +35,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/*
- * Nominal enclosure conditions for the modelled BME280, and the address the
- * model is placed at. tests/sil_stimulus/test_stimulus_flows.py asserts against
- * these through the 0x210 stream, so they are shared deliberately rather than
- * duplicated as literals in the server.
- */
-#define SIL_BME280_I2C_ADDR     0x76u
-#define SIL_BME280_PRESSURE_HPA 1013.25f
-#define SIL_BME280_HUMIDITY_PCT 35.0f
-#define SIL_BME280_TEMP_C       24.0f
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -178,34 +164,6 @@ static sil_send_result_t send_sil_frame(socket_t sock, uint32_t id, const uint8_
 
 typedef enum { SIL_MODE_LOGICAL, SIL_MODE_REALTIME } sil_scheduler_mode_t;
 
-static void initialize_vehicle(void) {
-    mock_bsp_reset();
-    mock_bsp_set_auto_advance_delay(false);
-    mock_can_reset();
-    mock_sensors_reset();
-    mock_bme280_present(SIL_BME280_I2C_ADDR);
-    mock_bme280_set_reading(SIL_BME280_I2C_ADDR, SIL_BME280_PRESSURE_HPA, SIL_BME280_HUMIDITY_PCT, SIL_BME280_TEMP_C);
-    mock_physics_set_enabled(true);
-
-    for (int i = 0; i < sil_vehicle_node_count(); i++) {
-        const sil_node_t *node = sil_vehicle_node(i);
-        if (node->init) {
-            mock_can_set_current_node(node->can_node_id);
-            node->init();
-        }
-    }
-}
-
-static void step_vehicle(void) {
-    for (int i = 0; i < sil_vehicle_node_count(); i++) {
-        const sil_node_t *node = sil_vehicle_node(i);
-        if (node->step) {
-            mock_can_set_current_node(node->can_node_id);
-            node->step();
-        }
-    }
-}
-
 static bool parse_number(const char *arg, int min_value, int max_value, int *result) {
     if (arg == NULL || *arg < '0' || *arg > '9') {
         return false;
@@ -272,11 +230,11 @@ int main(int argc, char **argv) {
         printf("================================================================\n");
         fflush(stdout);
 
-        initialize_vehicle();
+        sil_vehicle_reset_all();
 
         for (int ff = 0; ff < fast_forward; ff++) {
             mock_bsp_advance_time_ms(10);
-            step_vehicle();
+            sil_vehicle_step_all();
 
             if ((ff + 1) % 10000 == 0) {
                 printf("[FF] Cycle %d / %d | SimTime=%u ms | PWMs: [%u, %u, %u, %u, %u, %u, %u, %u]\n", ff + 1,
@@ -372,7 +330,7 @@ int main(int argc, char **argv) {
     printf("===============================================================\n");
     fflush(stdout);
 
-    initialize_vehicle();
+    sil_vehicle_reset_all();
 
     socket_t client_fd = INVALID_SOCKET;
     uint32_t cycle_count = 0;
@@ -479,7 +437,7 @@ int main(int argc, char **argv) {
             }
         }
 
-        step_vehicle();
+        sil_vehicle_step_all();
 
         /* SIL-only feedback lets integration tests inspect actual mocked outputs. */
         if (!IS_INVALID_SOCKET(client_fd)) {

@@ -301,6 +301,9 @@ python rov.py test --suite safety
 # Check the native suites for memory errors and undefined arithmetic with Clang.
 python rov.py test --preset sil-sanitize --compact
 
+# Check seven hours of simulated motion and stops at host speed, without TCP.
+python rov.py test --suite burnin --preset sil-release --compact
+
 # Exercise watchdog expiry and reconnects for ten minutes on a private simulator.
 python rov.py test --soak 600 --seed 341 --preset sil-sanitize
 

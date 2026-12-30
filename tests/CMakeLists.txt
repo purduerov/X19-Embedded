@@ -328,7 +328,7 @@ x19_add_node_test(NAME test_sil_fuzz SUITE fuzz
 )
 
 x19_add_node_test(NAME test_sil_burnin SUITE burnin
-    SOURCES test_sil_burnin.c
+    SOURCES test_sil_burnin.c harness/sil_vehicle.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node1_pi_shield/Core/Src/app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node2_control_board/Core/Src/app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Src/app.c
@@ -336,7 +336,7 @@ x19_add_node_test(NAME test_sil_burnin SUITE burnin
     INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node1_pi_shield/Core/Inc
             ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node2_control_board/Core/Inc
             ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Inc
-    LIBS rov_mocks
+    LIBS rov_unity rov_mocks
 )
 
 set_tests_properties(test_sil_burnin PROPERTIES TIMEOUT 300)
