@@ -18,6 +18,32 @@ from tools.rov_cli import format as formatting
 
 
 class PrerequisiteTests(unittest.TestCase):
+    def test_host_check_reports_python_problems_before_reading_workspace(self):
+        for version, reason in (((3, 9), "3.10"), ((3, 10), "tomli")):
+            with (
+                patch.object(sys, "version_info", version),
+                patch.dict(sys.modules, {"tomli": None}),
+                patch.object(sys, "argv", ["rov", "check", "--host-only", "--json"]),
+                patch.object(cli, "load_config", side_effect=AssertionError("read rov.toml")),
+                patch.object(check_prereqs.shutil, "which", side_effect=lambda name: name),
+                patch.object(check_prereqs, "_first_line", return_value="version 4.1.0"),
+                redirect_stdout(io.StringIO()) as output,
+                self.assertRaises(SystemExit) as result,
+            ):
+                cli.main()
+            self.assertEqual(result.exception.code, 1)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["failed_required"], ["python"])
+            self.assertIn(reason, report["tools"]["python"]["error"])
+            self.assertEqual(report["tools"]["python"]["path"], sys.executable)
+
+    def test_python_310_needs_tomli_and_python_311_uses_the_standard_library(self):
+        for version, name in (((3, 10), "tomli"), ((3, 11), "tomllib")):
+            modules = {"tomli": None, "tomllib": None}
+            modules[name] = Mock()
+            with self.subTest(version=version), patch.object(sys, "version_info", version), patch.dict(sys.modules, modules):
+                self.assertIs(check_prereqs.toml_parser(), modules[name])
+
     def test_linux_setup_previews_the_required_arm_libraries_without_installing(self):
         with (
             patch.object(setup_dev_env, "platform_key", return_value="Linux"),
@@ -40,6 +66,7 @@ class PrerequisiteTests(unittest.TestCase):
             patch.object(check_prereqs, "find_arm_gcc", side_effect=AssertionError("cross tools")),
             patch.object(check_prereqs, "find_cube_programmer", side_effect=AssertionError("hardware")),
             patch.object(check_prereqs.shutil, "which", side_effect=lookup),
+            patch.object(check_prereqs, "_has_module", return_value=False),
             patch.object(check_prereqs, "_first_line", return_value="version 3.22.0"),
             patch.dict(os.environ, {"ROV_COMPACT": "1"}),
             redirect_stdout(io.StringIO()) as output,
@@ -51,8 +78,9 @@ class PrerequisiteTests(unittest.TestCase):
         self.assertEqual(report["scope"], "host")
         self.assertTrue(report["ok"])
         self.assertEqual(report["failed_required"], [])
-        self.assertFalse(report["tools"]["ccache"]["ok"])
-        self.assertFalse(report["tools"]["ccache"]["required"])
+        for name in ("ccache", "streamlit", "python-can", "cantools"):
+            self.assertIn(name, report["failed_optional"])
+            self.assertFalse(report["tools"][name]["required"])
         for name in ("cmake", "ctest", "ninja", "clang", "clang++", "python"):
             self.assertTrue(report["tools"][name]["required"])
         self.assertNotIn("pyserial", report["tools"])
@@ -338,7 +366,7 @@ class FirmwareSelectionTests(unittest.TestCase):
             self.assertEqual(cfg["nodes"]["control_board"]["supported_boards"], ["project"])
             config.sync_rov_toml()
             first = config.CONFIG_PATH.read_bytes()
-            self.assertEqual(set(config.tomllib.loads(first.decode())["boards"]), {"project"})
+            self.assertEqual(set(check_prereqs.toml_parser().loads(first.decode())["boards"]), {"project"})
             config.sync_rov_toml()
             self.assertEqual(config.CONFIG_PATH.read_bytes(), first)
 
@@ -668,7 +696,7 @@ class TestCTestSelection(unittest.TestCase):
         ):
             cli.main()
         configure, build, test = [item.args[0] for item in run.call_args_list]
-        self.assertEqual(configure, ["cmake", "--preset", "sil-debug"])
+        self.assertEqual(configure, ["cmake", "--preset", "sil-debug", f"-DPYTHON3_EXECUTABLE:FILEPATH={sys.executable}"])
         self.assertEqual(build, ["cmake", "--build", "--preset", "sil-debug", "--target",
                                  "command_reference", "test_safety"])
         self.assertEqual(self.discovery.call_args.args[0], [*test, "--show-only=json-v1"])
@@ -715,14 +743,15 @@ class TestCTestSelection(unittest.TestCase):
             sys, "argv", ["rov", "test", "--compact"]
         ), patch.object(cli, "run_cmd") as run:
             cli.main()
-            self.assertEqual(run.call_args_list[0].args[0], ["cmake", "-B", "build-native", "-G", "Ninja"])
+            python = f"-DPYTHON3_EXECUTABLE:FILEPATH={sys.executable}"
+            self.assertEqual(run.call_args_list[0].args[0], ["cmake", "-B", "build-native", "-G", "Ninja", python])
             cache = Path(tmp) / "build-native/CMakeCache.txt"
             cache.parent.mkdir()
             content = "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n"
             cache.write_text(content, encoding="utf-8")
             run.reset_mock()
             cli.main()
-            self.assertEqual(run.call_args_list[0].args[0], ["cmake", "-B", "build-native"])
+            self.assertEqual(run.call_args_list[0].args[0], ["cmake", "-B", "build-native", python])
             self.assertEqual(run.call_args_list[1].args[0], ["cmake", "--build", "build-native"])
             self.assertEqual(cache.read_text(encoding="utf-8"), content)
 
@@ -752,7 +781,7 @@ class TestCTestSelection(unittest.TestCase):
         ) as run:
             cli.main()
         configure, build, test = [entry.args[0] for entry in run.call_args_list]
-        self.assertEqual(configure, ["cmake", "--preset", "sil-sanitize"])
+        self.assertEqual(configure, ["cmake", "--preset", "sil-sanitize", f"-DPYTHON3_EXECUTABLE:FILEPATH={sys.executable}"])
         self.assertEqual(build, ["cmake", "--build", "--preset", "sil-sanitize"])
         self.assertEqual(test[:3], ["ctest", "--test-dir", "build/sil-sanitize"])
 

@@ -204,11 +204,26 @@ def find_cube_programmer() -> Path | None:
     return _find_installed(CUBE_PROGRAMMER_PATTERNS.get(platform_key(), []))
 
 
-def check_streamlit() -> bool:
+def toml_parser():
+    """Check the same interpreter and TOML dependency used to load rov.toml."""
+    if sys.version_info < (3, 10):
+        raise RuntimeError("Requires Python 3.10 or newer")
+    if sys.version_info >= (3, 11):
+        import tomllib
+
+        return tomllib
+    try:
+        import tomli
+    except ImportError as exc:
+        raise RuntimeError("Python 3.10 needs tomli. Run python -m pip install -r requirements.txt") from exc
+    return tomli
+
+
+def _has_module(name: str) -> bool:
     try:
         import importlib.util
 
-        return importlib.util.find_spec("streamlit") is not None
+        return importlib.util.find_spec(name) is not None
     except (ImportError, ValueError):
         return False
 
@@ -254,7 +269,12 @@ def _check_tools(scope: str) -> dict:
 
     for name in ("cmake", "ctest", "ninja", "clang", "clang++"):
         command(name, shutil.which(name))
-    record("python", sys.version.split()[0], path=sys.executable)
+    python_error = ""
+    try:
+        toml_parser()
+    except RuntimeError as exc:
+        python_error = str(exc)
+    record("python", sys.version.split()[0], path=sys.executable, error=python_error)
 
     if scope != "host":
         gcc, on_path = find_arm_gcc()
@@ -281,10 +301,11 @@ def _check_tools(scope: str) -> dict:
         else:
             record("pyserial", getattr(serial, "__version__", "installed"))
 
-    if check_streamlit():
-        record("streamlit", "Module found", required=False)
-    else:
-        record("streamlit", error="Module not found", required=False)
+    for package, module in (("streamlit", "streamlit"), ("python-can", "can"), ("cantools", "cantools")):
+        if _has_module(module):
+            record(package, "Module found", required=False)
+        else:
+            record(package, error="Module not found", required=False)
 
     formatter = shutil.which("clang-format")
     if not formatter and platform_key() == "Windows":

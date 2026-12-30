@@ -198,7 +198,7 @@ class TestSilSelection(unittest.TestCase):
         ):
             cli.main()
         self.assertEqual([call.args[0] for call in command.call_args_list], [
-            ["cmake", "--preset", "sil-sanitize"],
+            ["cmake", "--preset", "sil-sanitize", f"-DPYTHON3_EXECUTABLE:FILEPATH={sys.executable}"],
             ["cmake", "--build", "--preset", "sil-sanitize", "--target", "sil_bridge_server"],
         ])
         checks.assert_called_once_with(cli.REPO_ROOT, "build/sil-sanitize", "dashboard", "", True)

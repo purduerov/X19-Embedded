@@ -44,11 +44,6 @@ def _host_test_directory(name: str) -> str:
 
 
 def main() -> None:
-    config = load_config()
-    default_node = config["workspace"].get("default_node", "pi_shield")
-    default_board = config["workspace"].get("default_board", "f411")
-    default_baud = config["workspace"].get("default_baud", 115200)
-
     parser = argparse.ArgumentParser(
         description="Purdue ROV Unified Embedded Developer Interface (rov CLI)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -72,6 +67,17 @@ Examples:
 """,
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    # Diagnose the interpreter before loading rov.toml or optional commands.
+    check_p = subparsers.add_parser("check", help="Verify build tools, ARM cross-compiler, flashing CLI, and Python dependencies")
+    check_prereqs.add_arguments(check_p)
+    if sys.argv[1:2] == ["check"]:
+        sys.exit(check_prereqs.from_args(parser.parse_args()))
+
+    config = load_config()
+    default_node = config["workspace"].get("default_node", "pi_shield")
+    default_board = config["workspace"].get("default_board", "f411")
+    default_baud = config["workspace"].get("default_baud", 115200)
 
     # 1. Run (Build + Flash + Serial Monitor / Host Execution)
     run_p = subparsers.add_parser("run", help="Build, flash, and open live serial monitor (or run on host)")
@@ -147,11 +153,6 @@ Examples:
         default=None,
         help=argparse.SUPPRESS,
     )
-
-    # 8. Check
-    check_p = subparsers.add_parser("check", help="Verify build tools, ARM cross-compiler, flashing CLI, and Python dependencies")
-
-    check_prereqs.add_arguments(check_p)
 
     # 9. CAN (sniff / estop / pwm / send over SocketCAN or the SIL bridge)
     can_p = subparsers.add_parser("can", help="Sniff and stimulate the vehicle CAN bus (real can0 or --sil)")
@@ -331,6 +332,9 @@ Examples:
                 configure += ["-G", "Ninja"]
             build = ["cmake", "--build", build_dir]
 
+        # A cached interpreter from a previous virtual environment may lack
+        # the dependencies of the environment that launched this command.
+        configure.append(f"-DPYTHON3_EXECUTABLE:FILEPATH={sys.executable}")
         if args.dry_run:
             print(" ".join(configure))
         else:
@@ -411,9 +415,6 @@ Examples:
             elif sys.platform != "darwin":
                 print("  No COM ports detected.")
         print()
-
-    elif args.command == "check":
-        sys.exit(check_prereqs.from_args(args))
 
     elif args.command == "can":
         from tools.rov_can.cli import run as run_can

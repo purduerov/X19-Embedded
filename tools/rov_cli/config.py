@@ -10,14 +10,7 @@ import tempfile
 from collections import deque
 from pathlib import Path
 
-# Python 3.11+ tomllib support
-try:
-    import tomllib
-except ImportError:
-    try:
-        import tomli as tomllib  # type: ignore
-    except ImportError:
-        sys.exit("Error: 'tomllib' or 'tomli' package is required for Python < 3.11.")
+from tools import check_prereqs
 
 # Enable ANSI escape processing on Windows console
 if sys.platform == "win32":
@@ -213,12 +206,19 @@ def _auto_discover_boards(config: dict) -> dict:
     return config
 
 
+def _toml():
+    try:
+        return check_prereqs.toml_parser()
+    except RuntimeError as exc:
+        sys.exit(f"Error: {exc}")
+
+
 def load_config() -> dict:
     """Load and parse the declarative rov.toml configuration file, with auto-discovered boards."""
     if not CONFIG_PATH.is_file():
         sys.exit(f"Error: Missing configuration file at {CONFIG_PATH}")
     with open(CONFIG_PATH, "rb") as f:
-        cfg = tomllib.load(f)
+        cfg = _toml().load(f)
     return _auto_discover_boards(cfg)
 
 
@@ -337,7 +337,7 @@ def sync_rov_toml() -> None:
         return
 
     content = CONFIG_PATH.read_text(encoding="utf-8")
-    existing_cfg = tomllib.loads(content)
+    existing_cfg = _toml().loads(content)
     existing_boards = existing_cfg.get("boards", {})
 
     new_boards_found = []

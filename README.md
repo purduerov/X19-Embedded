@@ -26,8 +26,9 @@ For the recommended VS Code build, host SIL, ST-Link dev-bench bring-up, and veh
 
 ## 2. Prerequisites & Toolchain Setup
 
-For host SIL tests, start with Python, CMake, Ninja and Clang including
-`clang++`. Check them with `./rov check --host-only --compact`. On macOS
+For host SIL tests, use Python 3.10 or newer, CMake, Ninja and Clang including
+`clang++`. Python 3.10 needs `tomli` from `requirements.txt`. Check the
+active environment with `./rov check --host-only --compact`. On macOS
 the Xcode Command Line Tools provide Clang. Firmware builds also use the
 [Arm GNU Toolchain](https://formulae.brew.sh/cask/gcc-arm-embedded)
 with Newlib. Install STM32CubeProgrammer only for hardware workflows.
@@ -240,7 +241,7 @@ and a bounded diagnostic on failure. Set `ROV_COMPACT=1` for compact test and
 lint output throughout a session. Unset it and omit `--compact` for full logs.
 
 Use `python rov.py test --tools --compact` for the offline Python tooling
-suite used in CI. It needs Python 3.11 or newer, `python-can` and
+suite used in CI. It needs the Python setup above, `python-can` and
 `clang-format`. It checks the CLI, hooks and offline workflows without
 building a simulator or connecting to a device. Run
 `python rov.py test --tools -k test_rov_lint --compact` to focus on lint.
@@ -310,8 +311,10 @@ also requires CMake 3.30 or newer and its vendor packs. Check its build separate
 Use `--compact` or `ROV_COMPACT=1` for a summary with any required failures.
 Use `--json` for tool paths, versions and the required and optional failures.
 Both `rov` and `python tools/check_prereqs.py` accept these options. They
-return 1 when a required check fails. Optional tools such as ccache can
-be absent on a successful run.
+return 1 when a required check fails. The report lists Streamlit,
+`python-can` and `cantools` as optional for native SIL. `rov test` uses
+the Python interpreter that launched it for CTest scripts, even after
+switching virtual environments in an existing build tree.
 
 ```sh
 ./rov check --host-only --compact

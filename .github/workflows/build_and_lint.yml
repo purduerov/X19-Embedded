@@ -225,6 +225,17 @@ jobs:
           python tests/hardware/check_readiness.py "$RUNNER_TEMP/board-readiness.xml" \
             --outcome "${{ steps.readiness.outcome }}"
 
+      - name: Select the oldest supported Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.10'
+      - name: Check the Python 3.10 CLI and the existing CTest tree
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt python-can
+          python rov.py check --host-only --compact
+          python rov.py test --tools --compact
+          python rov.py test --preset sil-sanitize -R '^test_registry_consistency$' --compact
+
   windows-sil:
     name: Windows simulator startup and reconnects
     # This image pairs its LLVM 20 driver with compatible VS 2022 headers.
