@@ -55,8 +55,15 @@ A slow leak can fail the pre-dive check without triggering an emergency.
 The existing emergency path still handles a 15 hPa rebound from minimum
 pressure, at least 80% relative humidity and wet floor probes. A humidity
 rise of more than 15 percentage points within a continuous minute also sets
-the environmental leak bit. Node 1 keeps the cause of a latched emergency in
-telemetry even when a probe dries. A zero pressure reading means unavailable.
+the environmental leak bit. Node 1 retains every observed leak bit in
+`0x210` until application initialization, even when a probe dries. While
+the first emergency submission is pending, retries include the accumulated
+causes. After submission, later events update telemetry without sending
+another `0x001`. Submission alone cannot confirm delivery.
+
+The existing interrupt fallback also sets bit 0 if neither floor probe
+still reads wet in the handler. Bit 0 alone cannot identify which input
+triggered the interrupt. A zero pressure reading means unavailable.
 
 The host tests run the register-level sensor model and advance virtual time.
 They do not establish enclosure integrity or actual BME280 noise under pump

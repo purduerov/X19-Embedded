@@ -572,6 +572,58 @@ static rov_env_telemetry_t sample_enclosure(unsigned ticks) {
     return env;
 }
 
+static void test_later_probe_events_survive_without_repeating_the_alert(void) {
+    for (uint8_t first = 0U; first < 2U; ++first) {
+        setup();
+        node1_app_init();
+        mock_bsp_set_leak_probe(first, true);
+        node1_leak_irq_handler();
+        mock_bsp_set_leak_probe(first, false);
+        node1_app_step();
+        assert(mock_can_count_tx_by_id(ROV_CAN_ID_EMERGENCY_BREAK) == 1U);
+
+        /* The other probe dries before the next telemetry sample. */
+        uint8_t second = 1U - first;
+        mock_bsp_set_leak_probe(second, true);
+        node1_leak_irq_handler();
+        node1_leak_irq_handler();
+        mock_bsp_set_leak_probe(second, false);
+        node1_app_step();
+        assert(sample_enclosure(1).leak_flags == 0x06U);
+        assert(sample_enclosure(1).leak_flags == 0x06U);
+        set_bme280_reading(1013.25f, 85.0f, 24.0f);
+        assert(sample_enclosure(1).leak_flags == 0x07U);
+        set_bme280_reading(1013.25f, 35.0f, 24.0f);
+        assert(sample_enclosure(1).leak_flags == 0x07U);
+        assert(mock_bsp_is_emergency_brake_tripped());
+        assert(mock_can_count_tx_by_id(ROV_CAN_ID_EMERGENCY_BREAK) == 1U);
+
+        node1_app_init();
+        assert(sample_enclosure(1).leak_flags == 0U);
+    }
+}
+
+static void test_polling_accumulates_leaks_during_a_failed_alert(void) {
+    setup();
+    node1_app_init();
+    mock_can_set_tx_fail(true);
+    for (uint8_t probe = 0U; probe < 2U; ++probe) {
+        mock_bsp_set_leak_probe(probe, true);
+        mock_bsp_advance_time_ms(100U);
+        node1_app_step();
+        mock_bsp_set_leak_probe(probe, false);
+    }
+    assert(mock_bsp_is_emergency_brake_tripped());
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_EMERGENCY_BREAK) == 0U);
+    mock_can_set_tx_fail(false);
+    node1_app_step();
+    uint8_t data[64], len;
+    assert(mock_can_find_latest_tx(ROV_CAN_ID_EMERGENCY_BREAK, data, &len));
+    assert(len == 8U && data[2] == 0x06U);
+    assert(sample_enclosure(2).leak_flags == 0x06U);
+    assert(mock_can_count_tx_by_id(ROV_CAN_ID_EMERGENCY_BREAK) == 1U);
+}
+
 static void start_vacuum_test(void) {
     setup();
     node1_app_init();
@@ -637,6 +689,8 @@ static void test_rapid_humidity_rise_window(void) {
 }
 
 int main(void) {
+    test_later_probe_events_survive_without_repeating_the_alert();
+    test_polling_accumulates_leaks_during_a_failed_alert();
     test_enclosure_hold_and_microleak();
     test_rapid_humidity_rise_window();
     test_leak_during_bus_off();
