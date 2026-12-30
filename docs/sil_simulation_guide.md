@@ -215,8 +215,12 @@ heartbeat. The test checks the outputs at each 10 ms tick through the
 
 The duration is the minimum exercise time after arming. The final cycle and
 stop check add a few seconds. The seed reproduces the sequence of commands.
-Progress goes to stderr every five minutes. A successful run writes one JSON
-object to stdout. It includes the absolute server path, SHA-256 digest
+After verifying the listener and executable, the test writes a
+`soak_started` JSON line to stderr. It identifies the binary actually
+launched, including any rebuild during configuration. A `soak_progress`
+line follows every five minutes with stream counts, elapsed time, drive
+time and simulated time. Failures also go to stderr. Only a successful run
+writes a JSON object to stdout. It includes the absolute server path, SHA-256 digest
 at startup, UTC start time, seed, requested and actual drive durations,
 total elapsed time, simulated time, stream counts and final brake state.
 If you rebuild during a long check, use the digest to identify the tested

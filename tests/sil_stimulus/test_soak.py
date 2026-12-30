@@ -1,7 +1,9 @@
 """Regression coverage for the native, loopback-only endurance check."""
 
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
-from io import BytesIO
+from io import BytesIO, StringIO
+import json
 from pathlib import Path
 import struct
 import tempfile
@@ -110,8 +112,10 @@ class TestSoak(unittest.TestCase):
             server.port = 8765
             server.server_output.return_value = soak.listener_banner(server.port)
             server.__enter__.side_effect = lambda: executable.write_bytes(b"newer build")
-            with self.assertRaisesRegex(soak.SoakFailure, "changed during startup"):
+            log = StringIO()
+            with redirect_stderr(log), self.assertRaisesRegex(soak.SoakFailure, "changed during startup"):
                 soak.run(1, executable=executable)
+            self.assertNotIn("soak_started", log.getvalue())
             server.connect_socket.assert_not_called()
             server.__exit__.assert_called_once()
 
@@ -161,7 +165,20 @@ class TestSoak(unittest.TestCase):
 
     def test_one_complete_cycle_against_native_firmware(self):
         executable = require_server_executable()
-        report = soak.run(0.001, seed=341)
+        result, log = StringIO(), StringIO()
+        with redirect_stdout(result), redirect_stderr(log), patch.object(soak, "REPORT_INTERVAL_S", 0):
+            code = soak.print_report(0.001, 341)
+        self.assertEqual(code, 0, log.getvalue())
+        report = json.loads(result.getvalue())
+        started, *progress = map(json.loads, log.getvalue().splitlines())
+        self.assertEqual(started.pop("event"), "soak_started")
+        self.assertEqual(set(started), {"server", "server_sha256", "started_utc", "seed", "requested_seconds"})
+        self.assertEqual(started, {key: report[key] for key in started})
+        self.assertTrue(progress)
+        self.assertEqual(progress[-1]["event"], "soak_progress")
+        self.assertEqual(progress[-1]["watchdog_stops"], report["watchdog_stops"])
+        self.assertLess(progress[-1]["simulated_ms"], report["simulated_ms"])
+        self.assertLess(progress[-1]["snapshots"], report["snapshots"])
         self.assertEqual(report["seed"], 341)
         self.assertEqual(report["requested_seconds"], 0.001)
         self.assertGreaterEqual(report["drive_seconds"], report["requested_seconds"])

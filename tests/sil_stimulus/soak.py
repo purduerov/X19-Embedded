@@ -27,6 +27,7 @@ from tools.rov_params import (
 )
 
 DEFAULT_SEED = 341
+REPORT_INTERVAL_S = 300
 MOCK_LOGIC_RAIL = (5200, 2500)  # mV, mA on the private simulator
 TICK_MS = 10
 ARMING_MS = 3000
@@ -272,15 +273,19 @@ def run(seconds: float, *, seed: int = DEFAULT_SEED, executable: Path | None = N
     selected = (require_server_executable() if executable is None else executable).resolve()
     digest = _server_digest(selected)
     server = SilServerProcess(selected, quiet=True)
-    started_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    launch = dict(server=str(selected), server_sha256=digest, seed=seed, requested_seconds=seconds,
+                  started_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"))
     start = time.monotonic()
-    report_at = start + 300
+    report_at = start + REPORT_INTERVAL_S
     try:
         with server:
             if listener_banner(server.port) not in server.server_output():
                 raise SoakFailure("Cannot confirm ownership of the loopback listener")
             if _server_digest(selected) != digest:
                 raise SoakFailure("Simulator binary changed during startup")
+            # An incremental build can replace the executable just before
+            # launch. Record the verified binary while the test is running.
+            print(json.dumps(dict(event="soak_started", **launch), sort_keys=True), file=sys.stderr, flush=True)
             with connection(server, monitor) as (send, read):
                 if monitor.last.tick >= ARMING_MS:
                     raise SoakFailure("First snapshot arrived after the arming window")
@@ -303,8 +308,12 @@ def run(seconds: float, *, seed: int = DEFAULT_SEED, executable: Path | None = N
                         monitor.counts["watchdog_stops"] += 1
                         now = time.monotonic()
                         if now >= report_at:
-                            print(f"{now-start:.0f}s  {monitor.counts}", file=sys.stderr, flush=True)
-                            report_at = now + 300
+                            progress = dict(
+                                monitor.counts, event="soak_progress", simulated_ms=monitor.elapsed_ms,
+                                drive_seconds=round(now - drive_start, 6), elapsed_seconds=round(now - start, 3),
+                            )
+                            print(json.dumps(progress, sort_keys=True), file=sys.stderr, flush=True)
+                            report_at = now + REPORT_INTERVAL_S
                         if now >= until:
                             break
                     if now >= until:
@@ -326,8 +335,7 @@ def run(seconds: float, *, seed: int = DEFAULT_SEED, executable: Path | None = N
     except (OSError, RuntimeError, ValueError) as exc:
         raise SoakFailure(f"{exc}\nserver={selected} sha256={digest}\nseed={seed} counts={monitor.counts}\n"
                           f"{server.server_output()[-1200:]}") from exc
-    return dict(monitor.counts, seed=seed, server=str(selected), server_sha256=digest,
-                started_utc=started_utc, requested_seconds=seconds, drive_seconds=round(drive_seconds, 6),
+    return dict(monitor.counts, **launch, drive_seconds=round(drive_seconds, 6),
                 simulated_ms=monitor.elapsed_ms,
                 elapsed_seconds=round(time.monotonic() - start, 3), brake_latched=monitor.last.brake)
 
