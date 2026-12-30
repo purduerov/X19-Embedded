@@ -6,6 +6,8 @@ import os
 import re
 import subprocess
 
+from tools.check_layers import BOARD_HEADERS, classify
+
 from .config import REPO_ROOT, TEST_NODES, TEST_SUITES, show_checkout
 from .memory import _parse_lessons
 
@@ -55,6 +57,11 @@ def _matches(query: str, patterns: tuple[str, ...], limit: int) -> list[str]:
             if not path.is_file() or path.is_symlink():
                 continue
             name = path.relative_to(REPO_ROOT).as_posix()
+            if name.startswith("nodes/") and path.name != "bsp.c":
+                # Include new app modules automatically, skipping CubeMX
+                # startup files and generated peripheral pairs such as gpio.c/h.
+                if classify(path, REPO_ROOT) != "app" or path.with_suffix(".h").name in BOARD_HEADERS:
+                    continue
             # A topic mentioned in the search tests is not coverage of that topic.
             if name == "tests/test_rov_context.py" and "context" not in query:
                 continue
@@ -92,10 +99,10 @@ def _lookup(query: str) -> list[str]:
     source_query = {"c542": "stm32c5_mx2", "loopback": "sil_tests"}.get(query, query)
     test_query = "safety" if query == "rov_safety" else query
     groups = [
-        (query, 2, ("*/include/*.h", "*/src/*.h", "boards/*/platform/*.h",
-                    "boards/platform_systick.h", "sandbox/*.h")),
-        (source_query, 3, ("*/src/*.c", "boards/*/platform/*.c", "nodes/*/Core/Src/app.c",
-                           "nodes/*/Core/Src/bsp.c", "sandbox/*.c", "tools/rov_cli/*.py", "tools/rov_can/*.py",
+        (query, 2, ("*/include/*.h", "*/src/*.h", "boards/*/platform/*.h", "nodes/*/Core/Inc/*.h",
+                    "nodes/testing_and_rnd/Inc/*.h", "boards/platform_systick.h", "sandbox/*.h")),
+        (source_query, 3, ("*/src/*.c", "boards/*/platform/*.c", "nodes/*/Core/Src/*.c",
+                           "nodes/testing_and_rnd/Src/app.c", "sandbox/*.c", "tools/rov_cli/*.py", "tools/rov_can/*.py",
                            "tools/can_stimulus_pkg/*.py", "tools/*.py", "bootloader/tools/*.py",
                            "tools/pi_gateway/*.cpp", "tools/pi_gateway/*.hpp", "tests/sil_dashboard/*.py",
                            "tests/hardware/check_*.py", "tests/sil_bridge_server.c", "tests/sil_stimulus/soak.py",
@@ -127,6 +134,11 @@ def _selection(query: str, hits: list[str]) -> str:
     # lives in shared/ and the BSP headers also mention the heartbeat.
     if query in ("heartbeat", "watchdog", "rov_heartbeat_timeout_ms", "rov_safety") or query.startswith("rov_safety_"):
         return " --suite safety"
+    # Public node entry points also appear in shared/include/app.h.
+    for path in hits:
+        owner = re.match(r"nodes/(node\d+)_([a-z0-9_]+)/Core/", path)
+        if owner and owner[2] in TEST_NODES and (path == hits[0] or query.split("_", 1)[0] == owner[1]):
+            return f" --node {owner[2]}"
     if hits and hits[0].startswith("tools/pi_gateway/"):
         return " --python-sil gateway"
     groups = {

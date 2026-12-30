@@ -253,6 +253,33 @@ class ContextTests(unittest.TestCase):
             self.assertIn("drivers/src/probe.c:3", self.render(root, "probe_sample"))
             self.assertIn("drivers/src/bits.h:2", self.render(root, "decode_sample"))
 
+    def test_node_lookup_finds_private_sequence_code_and_the_node_test(self):
+        for topic, node, stem in (
+            ("node1_app_init", "node1_pi_shield", "app"),
+            ("node2_app_step", "node2_control_board", "app"),
+            ("power_sequence_on_healthy_sample", "node3_power_slab", "power_sequence"),
+        ):
+            with self.subTest(topic=topic):
+                result = self.render(context.REPO_ROOT, topic)
+                self.assertIn(f"nodes/{node}/Core/Inc/{stem}.h:", result)
+                self.assertIn(f"nodes/{node}/Core/Src/{stem}.c:", result)
+                self.assertIn(f"test --node {node.split('_', 1)[1]} --compact", result)
+
+    def test_node_lookup_picks_up_new_handwritten_files_but_excludes_cubemx(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for filename in ("Inc/probe.h", "Src/probe.c", "Src/main.c", "Inc/main.h",
+                             "Src/stm32g4xx_it.c", "Src/system_stm32g4xx.c", "Src/gpio.c"):
+                path = root / "nodes/node3_power_slab/Core" / filename
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("void probe_state(void)" + (";" if path.suffix == ".h" else " {}"),
+                                encoding="utf-8")
+            result = self.render(root, "probe_state")
+            self.assertIn("Inc/probe.h:1", result)
+            self.assertIn("Src/probe.c:1", result)
+            self.assertEqual(result.count("nodes/node3_power_slab/Core/"), 2, result)
+            self.assertIn("test --node power_slab --compact", result)
+
     def test_firmware_topics_point_to_focused_offline_checks(self):
         for topic, location, selection in (
             ("DShot", "drivers/src/dshot.c:", '-R "^test_driver_dshot$"'),
