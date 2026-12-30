@@ -401,6 +401,11 @@ def show_checkout(root: Path) -> None:
 def _run_compact(cmd: list[str], cwd: Path, env: dict[str, str]) -> None:
     """Keep verbose builds off the terminal and preserve failed CTest assertions."""
     progress = re.compile(r"^(?:\[\d+/\d+\] |\s*Start +\d+:|\s*\d+/\d+ Test +#\d+:.*\sPassed\s)")
+    diagnostic = re.compile(
+        r"\b(?:assertion failed|\w*error(?: [A-Z]\d+)?:|fail(?:ed)?:|CMake Error\b)"
+        r"|\[(?:FAIL|ERROR)\]|\*\*\*(?:Failed|Timeout|Exception)",
+        re.IGNORECASE,
+    )
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as log:
         result = subprocess.run(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
         log.seek(0)
@@ -413,6 +418,8 @@ def _run_compact(cmd: list[str], cwd: Path, env: dict[str, str]) -> None:
 
         print(f"{command_text(cmd)} failed (exit {result.returncode})", file=sys.stderr)
         tail = deque(maxlen=6)
+        diagnostics = {}
+        context_until = 0
         count = 0
         for line in log:
             if not line.strip() or progress.match(line):
@@ -421,14 +428,26 @@ def _run_compact(cmd: list[str], cwd: Path, env: dict[str, str]) -> None:
             message = line.rstrip()
             if len(message) > 320:
                 message = message[:150] + " ... " + message[-150:]
+            if count >= 20 and len(diagnostics) < 8 and diagnostic.search(line):
+                context_until = count + 1
             if count <= 20:
                 print(message, file=sys.stderr)
             else:
-                tail.append(message)
-        if count > 20 + len(tail):
-            print(f"... {count - 20 - len(tail)} lines omitted, rerun without compact output ...", file=sys.stderr)
-        for message in tail:
-            print(message, file=sys.stderr)
+                # A compiler error or Unity failure can be buried between
+                # setup logs and CTest's summary. Keep its continuation too.
+                if count <= context_until and len(diagnostics) < 8:
+                    diagnostics[count] = message
+                tail.append((count, message))
+        diagnostics.update(tail)
+        previous = 20
+        for index in sorted(diagnostics):
+            omitted = index - previous - 1
+            if omitted:
+                print(f"... {omitted} line{'s' if omitted != 1 else ''} omitted ...", file=sys.stderr)
+            print(diagnostics[index], file=sys.stderr)
+            previous = index
+        if count > 20 + len(diagnostics):
+            print("Rerun without compact output for the full log.", file=sys.stderr)
         sys.exit(result.returncode)
 
 

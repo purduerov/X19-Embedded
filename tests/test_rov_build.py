@@ -1064,3 +1064,30 @@ class CompactOutputTests(unittest.TestCase):
         self.assertIn("foo.c:17: error: broken", msg)
         self.assertLess(len(msg.splitlines()), 40)
         self.assertIn("No tests were found", self.invoke(["ctest"], "No tests were found!!!\n", 8))
+
+    def test_compact_retains_diagnostics_buried_in_long_logs(self):
+        noisy = "unrelated build details\n" * 50
+        for cmd, report in (
+            (["ctest"], "test.c:131:test_motion:FAIL: Expected 1503 Was 1500\nVirtual time 3010 ms"),
+            (["ctest"], "Assertion failed: (value == 0), function test_stop"),
+            (["ctest"], "driver.c:81: runtime error: signed integer overflow"),
+            (["ctest"], "==53==ERROR: AddressSanitizer: stack-buffer-overflow"),
+            (["cmake"], "driver.c:102:7: error: unknown type"),
+            (["cmake"], "CMake Error at CMakeLists.txt:3 (message):\n  missing pack"),
+            (["cmake"], "test.c(3): error C2065: undeclared identifier"),
+        ):
+            with self.subTest(report=report):
+                out = self.invoke(cmd, noisy + report + "\n" + noisy, 8)
+                self.assertIn(report, out)
+                self.assertIn("lines omitted", out)
+                self.assertLess(len(out.splitlines()), 40)
+
+    def test_compact_keeps_late_errors_in_order_without_reprinting_the_tail(self):
+        report = "CMake Error at foo.cmake:9 (message):\n  missing startup file"
+        self.assertIn(report, self.invoke(["cmake"], "step\n" * 19 + report + "\n" + "info\n" * 30, 1))
+        lines = [f"info {i}" for i in range(24)] + ["[FAIL] last detail", "end"]
+        msg = self.invoke(["ctest"], "\n".join(lines), 8)
+        self.assertEqual(msg.splitlines()[1:], lines)
+        many = self.invoke(["ctest"], "".join(f"[FAIL] line {i}\n" for i in range(1000)), 8)
+        self.assertIn("[FAIL] line 999", many)
+        self.assertLess(len(many.splitlines()), 40)
