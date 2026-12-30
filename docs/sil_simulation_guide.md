@@ -192,6 +192,15 @@ python rov.py test --python-sil gateway --compact
 python rov.py test --python-sil stimulus -k EngineOwnership --compact
 ```
 
+To reproduce the Windows CI selection on any host with the native build
+tools, run the following command. It uses the Python standard library and
+checks the gateway, companion link, protocol, watchdog, engine ownership
+and dashboard control without launching the Streamlit UI.
+
+```sh
+python rov.py test --python-sil loopback --preset sil-debug --compact
+```
+
 ### Pi gateway checks
 
 Use `python rov.py test --suite gateway --compact` for the offline
@@ -611,7 +620,7 @@ python rov.py test --python-sil --compact
 ```
 
 Use `--python-sil` alone for this repository or choose `bridge`, `dashboard`, `protocol`,
-`gateway`, `stimulus`, `soak` or `hil`. The `hil` group uses a fake clock and a mock
+`gateway`, `stimulus`, `loopback`, `soak` or `hil`. The `hil` group uses a fake clock and a mock
 bus. The `soak` group runs short regression cases. For a timed run, use
 the [endurance command](#instrumented-simulation-and-endurance-tests).
 Use `-k` with a literal, case-sensitive substring of the Python test ID.
@@ -635,7 +644,9 @@ even when Core defines extra messages or joystick options.
 
 `python rov.py test --python-sil` reads the Python test results directly.
 A missing simulator, an empty selection, a failed test or any skip fails
-the command. The unfiltered suite also requires at least 250 tests.
+the command. The unfiltered suite requires at least 250 tests and a
+result from every required module. The `dashboard`, `stimulus` and
+`loopback` groups check their own modules unless you specify a filter.
 Direct `unittest` discovery can return success when a missing dependency
 skips an entire module. Both local and CI runs use the stricter command.
 

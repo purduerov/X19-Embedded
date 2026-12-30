@@ -122,7 +122,7 @@ Examples:
     test_p.add_argument("--suite", choices=TEST_SUITES,
                         help="Only run tests labelled suite:<suite>")
     test_p.add_argument("-k", "--filter", help="Literal substring of a Unity case name or Python SIL test ID")
-    test_p.add_argument("--python-sil", choices=sil_tests.PATTERNS, nargs="?", const="all",
+    test_p.add_argument("--python-sil", choices=[*sil_tests.PATTERNS, "loopback"], nargs="?", const="all",
                         help="Build the local simulator and run Python checks. Any skipped test fails the run.")
     test_p.add_argument("--soak", type=float, metavar="SECONDS",
                         help="Run timed watchdog cycles on a private SIL server and emit JSON")
@@ -326,7 +326,7 @@ Examples:
 
         if args.python_sil or timed:
             build_cmds[-1] += ["--target", "sil_bridge_server"]
-            if args.python_sil in ("all", "gateway"):
+            if args.python_sil in ("all", "gateway", "loopback"):
                 build_cmds[-1].append("pi_gateway")
         for command in build_cmds:
             if args.dry_run:

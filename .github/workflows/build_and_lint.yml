@@ -239,22 +239,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Configure the native Clang build
-        run: cmake --preset sil-debug
-      - name: Build the simulator and gateway
-        run: cmake --build --preset sil-debug --target sil_bridge_server pi_gateway
+      - name: Test private loopback listeners and restart behavior
+        run: python rov.py test --python-sil loopback --preset sil-debug
       - name: Check the gateway mixer offline
         run: ./build/sil-debug/tools/pi_gateway/pi_gateway.exe --test-mix
-      - name: Test private loopback listeners and restart behavior
-        run: |
-          $env:X19_SIL_SERVER = (Resolve-Path 'build/sil-debug/tests/sil_bridge_server.exe').Path
-          python -m unittest -v `
-            tests.sil_stimulus.test_gateway `
-            tests.sil_stimulus.test_companion_link `
-            tests.sil_stimulus.test_protocol_roundtrip.TestSilServerProcess `
-            tests.sil_stimulus.test_stimulus_flows.TestEngineOwnership `
-            tests.sil_stimulus.test_dashboard_control.TestDashboardEngineRestart `
-            tests.sil_stimulus.test_dashboard_control.TestDashboardFeedback `
-            tests.sil_stimulus.test_dashboard_control.TestDashboardControlAgainstServer.test_busy_port_keeps_the_existing_session_and_the_new_clients_stop `
-            tests.sil_stimulus.test_dashboard_control.TestDashboardControlAgainstServer.test_an_offline_stop_survives_a_clear_brake_readback_on_reconnect `
-            tests.sil_stimulus.test_dashboard_control.TestDashboardControlAgainstServer.test_emergency_break_latches_and_blocks_further_commands

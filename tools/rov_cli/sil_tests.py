@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import glob
 import os
 import sys
@@ -20,8 +21,24 @@ PATTERNS = {
     "hil": "test_hil_safety.py",  # Mock bus and clock only.
 }
 
-# Preserve the CI guard against an incomplete discovery or a missing module.
+# Standard library only. Run the same private socket tests locally and on Windows.
+LOOPBACK = (
+    "test_gateway",
+    "test_companion_link",
+    "test_protocol_roundtrip",
+    "test_soak",
+    "test_stimulus_flows.TestEngineOwnership",
+    "test_dashboard_control",
+)
+
+# A complete suite can still exceed the count floor after losing both dashboard
+# modules. Require actual cases from each component on unfiltered runs.
 MIN_FULL_SUITE = 250
+REQUIRED_MODULES = (
+    "test_companion_link", "test_dashboard_app", "test_dashboard_control",
+    "test_gateway", "test_hil_safety", "test_protocol_roundtrip", "test_soak",
+    "test_stimulus_cli", "test_stimulus_flows",
+)
 
 
 def selected_server(root: Path, build_dir: str) -> Path | None:
@@ -42,31 +59,47 @@ def run(root: Path, build_dir: str, group: str, contains: str, compact: bool) ->
         return False
 
     loader = unittest.TestLoader()
+    missing = set()
     if contains:
         loader.testNamePatterns = ["*" + glob.escape(contains) + "*"]
+    elif group == "loopback":
+        missing = {name.partition(".")[0] for name in LOOPBACK}
+    elif "*" in PATTERNS[group]:
+        missing = set(fnmatch.filter(REQUIRED_MODULES, PATTERNS[group].removesuffix(".py")))
+
+    class ModuleResult(unittest.TextTestResult):
+        def startTest(self, test):
+            missing.discard(type(test).__module__.rsplit(".", 1)[-1])
+            super().startTest(test)
+
     with ExitStack() as stack:
         stack.enter_context(patch.dict(os.environ, X19_SIL_SERVER=str(executable), ROV_TEST_FILTER=""))
         if compact:
             sink = stack.enter_context(open(os.devnull, "w"))
             stack.enter_context(redirect_stdout(sink))
             stack.enter_context(redirect_stderr(sink))
-        if group == "companion":
-            # This directory is intentionally outside single-repo discovery.
-            start = top = root / "tests/sil_companion_bridge"
+        if group == "loopback":
+            suite = loader.loadTestsFromNames([f"tests.sil_stimulus.{name}" for name in LOOPBACK])
         else:
-            start = root / "tests/sil_stimulus"
-            top = root
-        suite = loader.discover(str(start), pattern=PATTERNS[group], top_level_dir=str(top))
-        result = unittest.TextTestRunner(verbosity=2).run(suite)
+            if group == "companion":
+                # This directory is intentionally outside single-repo discovery.
+                start = top = root / "tests/sil_companion_bridge"
+            else:
+                start = root / "tests/sil_stimulus"
+                top = root
+            suite = loader.discover(str(start), pattern=PATTERNS[group], top_level_dir=str(top))
+        result = unittest.TextTestRunner(verbosity=2, resultclass=ModuleResult).run(suite)
 
     ran = result.testsRun
     minimum = MIN_FULL_SUITE if group == "all" and not contains else 1
-    if result.wasSuccessful() and not (result.skipped or result.expectedFailures) and ran >= minimum:
+    if result.wasSuccessful() and not (result.skipped or result.expectedFailures or missing) and ran >= minimum:
         print(f"python SIL checks: ok={ran} skipped=0")
         return True
 
     print(f"Python SIL {group} ran {ran} tests, {len(result.skipped)} skipped, "
           f"{len(result.failures)} failures, {len(result.errors)} errors.", file=sys.stderr)
+    if missing:
+        print("No tests ran from: " + ", ".join(sorted(missing)), file=sys.stderr)
     if group == "companion" and result.errors:
         print("The companion suite needs X19-Core, X19-Surface, pyzmq and protobuf. "
               "See docs/sil_simulation_guide.md section 7.6.", file=sys.stderr)

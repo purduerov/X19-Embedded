@@ -124,8 +124,8 @@ class TestSilSelection(unittest.TestCase):
             self.assertEqual(caught.exception.code, 2)
             command.assert_not_called()
 
-    def test_full_and_gateway_groups_build_the_matching_gateway(self):
-        for group in ("gateway", "all", "protocol"):
+    def test_groups_using_the_gateway_build_it_from_the_same_tree(self):
+        for group in ("gateway", "all", "loopback", "protocol"):
             out = io.StringIO()
             with (
                 self.subTest(group=group),
@@ -199,14 +199,14 @@ class TestSilResult(unittest.TestCase):
         self.binary.parent.mkdir(parents=True)
         self.binary.touch(mode=0o755)
 
-    def report(self, suite, group="protocol"):
+    def report(self, suite, group="protocol", contains=""):
         out = io.StringIO()
         with (
             patch.object(unittest.TestLoader, "discover", return_value=suite) as discover,
             patch.dict(os.environ, {"X19_SIL_SERVER": "original"}),
             redirect_stdout(out), redirect_stderr(out),
         ):
-            success = sil_tests.run(self.root, "build", group, "", True)
+            success = sil_tests.run(self.root, "build", group, contains, True)
             self.assertEqual(os.environ["X19_SIL_SERVER"], "original")
         return success, out.getvalue(), discover
 
@@ -288,6 +288,47 @@ class TestSilResult(unittest.TestCase):
                 success, text, _ = self.report(suite, group)
                 self.assertFalse(success, text)
                 self.assertIn(reason, text)
+
+    @staticmethod
+    def module_suite(modules, count):
+        cases = [
+            type("Case", (unittest.TestCase,), {
+                "__module__": "tests.sil_stimulus." + module, "runTest": lambda self: None,
+            })
+            for module in modules
+        ]
+        return unittest.TestSuite(cases[i % len(cases)]() for i in range(count))
+
+    def test_a_large_suite_cannot_hide_missing_dashboard_modules(self):
+        other = ["test_stimulus_flows", "test_companion_link", "test_protocol_roundtrip",
+                 "test_hil_safety", "test_gateway", "test_soak", "test_stimulus_cli"]
+        dashboard = ["test_dashboard_app", "test_dashboard_control"]
+        ok, text, _ = self.report(self.module_suite(other, 253), "all")
+        self.assertFalse(ok, text)
+        for name in dashboard:
+            self.assertIn(name, text)
+        ok, text, _ = self.report(self.module_suite(other + dashboard, 253), "all")
+        self.assertTrue(ok, text)
+
+    def test_a_partial_group_is_only_allowed_with_a_filter(self):
+        for group, module, missing in (
+            ("dashboard", "test_dashboard_control", "test_dashboard_app"),
+            ("stimulus", "test_stimulus_flows", "test_stimulus_cli"),
+        ):
+            with self.subTest(group=group):
+                ok, text, _ = self.report(self.module_suite([module], 2), group)
+                self.assertFalse(ok, text)
+                self.assertIn(missing, text)
+                ok, text, _ = self.report(self.module_suite([module], 2), group, "Case")
+                self.assertTrue(ok, text)
+
+    def test_loopback_can_filter_the_windows_selection_without_running_a_server(self):
+        for term, expected in (("test_signed_throttle_distinguishes_stop", True), ("no_such_case", False)):
+            with self.subTest(term=term):
+                ok, text, discovery = self.report(unittest.TestSuite(), "loopback", term)
+                discovery.assert_not_called()
+                self.assertEqual(ok, expected, text)
+                self.assertIn("ok=1" if expected else "No Python SIL tests", text)
 
     def test_filter_is_literal_and_does_not_match_an_unrelated_test(self):
         selected = []
