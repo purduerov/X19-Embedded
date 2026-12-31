@@ -26,20 +26,30 @@ checks cannot establish electrical cutoff or worst-case response time.
 
 ## Missing generated startup and board configuration
 
-`nodes/node1_pi_shield/Core/Src/main.c` and
-`nodes/node3_power_slab/Core/Src/main.c` call `HAL_Init()`,
-`SystemClock_Config()`, `MX_GPIO_Init()`, `MX_FDCAN1_Init()`, and `MX_I2C1_Init()`,
-but none of those definitions are present in this checkout, and the corresponding
-startup assembly and linker scripts are also absent. The root cross build
-therefore does not build the STM32C542 images by default; set
-`X19_BUILD_NODE1_ROOT` or `X19_BUILD_NODE3_ROOT` to `ON` once the generated files
-land. Those files must be regenerated or supplied by the board owners before a
-target image can be built or accepted.
+The root `arm-c542-*` presets build libraries by default. Leave
+`X19_BUILD_NODE1_ROOT` and `X19_BUILD_NODE3_ROOT` off until the Pi Shield
+and Power Slab have their own board integration. Both targets lack the
+generated startup, linker script, HAL, clock, GPIO, FDCAN1 and I2C1 setup.
+The handwritten headers lack the required pins and even the declarations
+for `HAL_GetTick` and `HAL_Delay`. The separate CubeMX2 control board
+project belongs to Node 2.
 
-The Node 1 and Node 3 BSPs also depend on generated pin macros that are absent
-from their checked-in `main.h` files. This change does not guess those pin
-assignments. The target readiness tests are expected to remain red until the
-real CubeMX configuration is restored.
+Restoring generated code alone will leave unresolved application dependencies.
+An offline M33 diagnostic link supplied only the two missing time function
+declarations and kept the production pin definitions unchanged. It exposed
+the following additional work.
+
+- Both targets need watchdog service and CAN transport, including bus-off
+  recovery and emergency transmission. Node 3 also calls `can_poll`.
+- The [shared I²C adapter](../shared/src/rov_bsp_i2c.c) needs four board
+  operations. [Node 1](../nodes/node1_pi_shield/Core/Src/bsp.c) has conditional
+  read, write and probe functions and needs `bsp_i2c_mem_read`.
+  [Node 3](../nodes/node3_power_slab/Core/Src/bsp.c) needs all four.
+- [Emergency shutdown](../services/src/safety_service.c) calls
+  `actuators_stop_all` and pulls in DShot, PWM and valve writes on both
+  targets. Node 3 also lacks the local brake implementation. Define a
+  verifiable cutoff contract per board before linking a vehicle image.
+  A bench stub or simulated pin assignment cannot provide that evidence.
 
 ## CAN and FDCAN ownership
 
@@ -120,7 +130,9 @@ check remains red pending an independent cutoff for both banks.
 
 Node 2 treats CAN 0x110 as a level command. With the ESC gate open, the
 selected coils stay on until the mask changes, the thrust heartbeat expires
-(after 250 ms) or a safety stop clears them. A fresh heartbeat alone does
+(after 250 ms), a receive fault or backlog invalidates motion, or a safety
+stop clears them. See the [receive queue and interlocks](sil_simulation_guide.md#node-2-receive-queue-and-valve-interlocks)
+for the 32-poll limit. A fresh heartbeat alone does
 not restore a cleared mask. Sending both coils of a pair clears the bank.
 The C542 releases outgoing GPIOs before asserting new ones. This ordering
 does not establish dead time at the coil or prove the valve has shifted.
@@ -134,13 +146,12 @@ and [valve diagrams](https://content2.smcetech.com/pdf/SY_3000.pdf#page=95).
 
 ## Sensor integration
 
-The BME280, INA226, INA237, and TMP1075 drivers read the injected I2C bus
-(`rov_i2c_bus_t`) and convert raw registers to engineering units per datasheet;
-their host tests drive the real driver against a device model in the mock
-register file, and no driver carries a value hook. INA226 validates its
-manufacturer and die ID; TMP1075N and INA237 have no usable ID register and
-validate arguments only. On target, each driver still needs a board
-`bsp_i2c_bus()` implementation and, for INA237, a configured I2C peripheral.
+The BME280, INA226, INA237 and TMP1075 drivers read the injected I²C bus
+(`rov_i2c_bus_t`) and convert raw registers to engineering units. Host tests
+exercise the drivers against device models. INA226 checks the manufacturer
+and die ID. TMP1075 and INA237 initialization do not verify the device ID.
+INA237 also writes the ADC configuration and shunt calibration. Each board
+needs a configured peripheral and the adapter operations listed above.
 The slab power service reads U4 at 0x48 every 50 ms for both telemetry
 and the sequencer. A failed transfer invalidates that sample and trips the
 sequencer. Physical bus setup, sampling latency and thermal response still

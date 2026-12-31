@@ -1,12 +1,36 @@
 # X19 firmware issue review and handoff
 
-**Updated 29 December 2026 · [PR #341](https://github.com/purduerov/X19-Embedded/pull/341) · Software review only. No hardware was flashed, powered or actuated during this review.**
+**Updated 30 December 2026 · [PR #341](https://github.com/purduerov/X19-Embedded/pull/341) · Software review only. No hardware was flashed, powered or actuated during this review.**
 
 ## Where to resume
 
+**Treat all four 12 V outputs as potentially live at power-up.** The three
+[board acceptance gaps](#read-before-connecting-hardware) are still open.
+G474 is a development board. Leave the motor examples disabled and keep
+its CAN FD bus separate from C542.
+
+From a clean clone of `purduerov/X19-Embedded`, run `gh pr checkout 341`.
+Check `git status -sb` and `gh pr checks 341` before resuming. The branch is
+`fix/issue-review-remaining`. Start with the [fresh PC commands](#fresh-pc)
+and the [latest results](#30-december-software-verification). Use a fresh
+build tree. Local logs, toolchains, generated images, vendor packs and
+sibling checkouts do not travel with Git.
+
+Run `./rov context 341` to find these sections offline. Use a number such
+as `./rov context 174` for the archived finding and any indexed follow-up.
+On Windows, use `.\rov.bat context 341`. Check GitHub for live issue status.
+
+**Rebuild older images.** The [F411 and F446 bench targets](f4-bench.md)
+previously used the same F446 image. Old G474 `_app.bin` files lack the
+[node and length record](../bootloader/README.md). Offline verification
+checks the linked image. A device updater and a verified
+[C542 recovery path](c542-recovery.md) remain outstanding.
+
+### Original review scope
+
 The first 41 commits are [already on master](https://github.com/purduerov/X19-Embedded/compare/0278e62...23c2c44). GitHub accepted the direct push and reported a bypass of its PR and required-check rules. The [first run](https://github.com/purduerov/X19-Embedded/actions/runs/52256207029) failed on a stale generated API map. Commit `8722b79` regenerated it and the [next run passed](https://github.com/purduerov/X19-Embedded/actions/runs/52257010885). Commit `a5213ed` removes the duplicate Python APIs. This PR also contains this handoff. It is left open for transfer, with no automatic merge.
 
-On the next PC, run `gh pr checkout 341` from a clean checkout of `purduerov/X19-Embedded`. Use `git log --oneline 0278e62..HEAD` to see all the work and `gh pr checks 341` to check the latest workflow. The branch is `fix/issue-review-remaining`. Run `./rov context <topic>` (Windows `.\rov.bat context <topic>`) for a short list of relevant files and a suggested host check. Use a fresh build tree. Local logs, absolute paths, CubeMX installation, generated build products and sibling checkouts do not travel with Git. Do not replay the first 41 commits.
+Use `git log --oneline 0278e62..HEAD` to see the work. Do not replay the first 41 commits.
 
 **60 reports received software fixes** across the original review and follow-up investigation. This counts individual reports, including overlapping reports. No issue was closed or automatically marked verified. All 142 issue numbers were still open at the handoff snapshot. The PR number is separate.
 
@@ -17,6 +41,108 @@ On the next PC, run `gh pr checkout 341` from a clean checkout of `purduerov/X19
 | Partial implementation or validation outstanding | 21 | 0 |
 | Keep agreed behavior | 2 | 0 |
 | Hardware, integration, broader milestones or unresolved risks | 18 | 6 |
+
+### 30 December software verification
+
+The [Linux and Windows jobs for the valve fix](https://github.com/purduerov/X19-Embedded/actions/runs/52833235623)
+passed at `7c17dae`. The test groups below overlap. CI checks the known board
+failures separately. Use `gh pr checks 341` for the current revision.
+
+| Check | Evidence |
+| --- | --- |
+| Host firmware | All 50 required CTests passed in the default, Release and sanitizer builds. The separate target selection passed 5 of 8. All three failures were known board contracts. |
+| Accelerated burn-in | `93a57df` exercises 2,520,000 drive ticks plus startup and shutdown. It checks all eight thrusters, ten valve coils, three telemetry streams and 25,200 watchdog stops. The final stop reaches Node 2 before Node 3 so a shared mock brake cannot conceal a missed stop. |
+| Private loopback | 431 Python SIL and dashboard tests passed with AddressSanitizer and UndefinedBehaviorSanitizer. Windows passed its 157-test selection. All 119 isolated end-to-end checks passed without skips. |
+| Companion | 13 tests passed with X19-Core `9bd1281` and X19-Surface `eff8388`. The two schemas were loaded independently. This group needs both sibling repositories and runs separately from CI. |
+| Tooling | 264 tooling tests passed on each of Python 3.10 and 3.14. All 12 DBC checks, the repository map, layer and invariant checks and formatting passed. The CTest manifest now handles a symlink to the same source tree. |
+| Cross builds | Rebuilt the M4 images, the standalone G474 and F446 projects and the C542 control board. The known direct call paths in the standalone G474 and C542 Node 2 Debug builds used 760 and 396 bytes respectively of 1,024 reserved. These estimates exclude unmeasured library, interrupt and indirect call paths. |
+
+### Interrupted endurance checks
+
+**None of the five long runs completed.** They used separate older builds
+and private loopback connections. The host entered software-requested sleep
+at 02:30:45 Pacific on 30 December, followed by repeated wake and sleep
+events. The clients exited with errors between 02:34 and 02:39. The counts
+below are partial observations. The executable and source files in each
+recorded manifest still matched after the interruption.
+
+| Revision | Requested | Seed | Snapshots | Watchdog cycles completed | First failure |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `5290bc4` | 20 h | 341 | 5,256,558 | 79,901 | All eight PWM readings went neutral with mask `0x0002` still selected. |
+| `1991267` | 17 h | 20261229 | 4,419,281 | 67,125 | Neutral before the command marker. |
+| `07791cb` | 10 h | 20261230 | 1,814,752 | 26,695 | Neutral before the command marker. |
+| `1d20806` | 8 h | 341305 | 972,782 | 14,317 | Neutral before the command marker. |
+| `a84defb` | 7 h | 341306 | 724,771 | 10,639 | Neutral before the command marker. |
+
+The first failure exposed a reproducible Node 2 problem. Replaying the
+eight PWM values from cycle 79,902 and delivering a heartbeat plus mask
+at 260 ms reproduced the selected coil. A sanitizer harness tried all
+243 valid masks from ten starting coils with and without clock wrap.
+Before `7c17dae`, 4,840 of 4,860 cases left a nonzero mask on the timeout
+step. After the fix all 4,860 released, and a later request still worked.
+The [permanent regression test](../tests/test_node2_control_board.c)
+checks gaps of 250, 251, 260 and 500 ms.
+
+Pausing a client for 400 ms reproduced the other failure signature. The
+old logs cannot establish the exact delay for each run. A short sanitizer
+control run with seed 341306 passed two watchdog cycles, the final brake
+and zero-load checks. All 14 focused soak tests passed with the
+[timing diagnostics](sil_simulation_guide.md#instrumented-simulation-and-endurance-tests)
+in `b8fddd1`. The 431-test CI count above predates the new failure-report test.
+There is no full-duration result for the corrected firmware. Use the
+accelerated burn-in for routine reviews.
+
+### Build and tooling changes
+
+- **Arm build directories.** Reusing a C542 directory for an M4 preset
+  produced a G474 ELF with M33 code. `bdde591` checks C, assembly and linker
+  flags during configuration and verifies the linked core in the symbol
+  checks. Rebuild images from mixed directories. Keep the M4 and M33
+  directories separate. The root C542 presets build libraries. See the
+  [missing board dependencies](target-integration-blockers.md#missing-generated-startup-and-board-configuration)
+  before enabling either unfinished vehicle target.
+- **CI setup.** `ef9d949` keeps the desktop C++ compiler and skips the
+  optional Arm C++ runtime for C firmware. The measured Ubuntu package
+  download fell from [607 MB](https://github.com/purduerov/X19-Embedded/actions/runs/52715575621)
+  to [119 MB](https://github.com/purduerov/X19-Embedded/actions/runs/52722870272).
+  The 24 M4 payloads matched byte for byte. `9c2785a` limits the Ubuntu
+  install step to ten minutes.
+- **Review tools.** `2d6637e` resolves all 142 archived reports offline.
+  `f9e8c2d` processes telemetry incrementally. `8b8b650` validates the RTT
+  buffer before advancing the reader in target RAM. See the
+  [RTT limits](cubemx2_workflow.md) before attempting a live monitor.
+  These tests used synthetic samples and fake probes.
+
+### Behavior to preserve in review
+
+- **Node 1.** The first leak latches the stop. Later leak causes still appear
+  in `0x210`. A healthy sample cannot erase an earlier cause.
+- **Node 2.** A valid thrust frame has 16 bytes. A valve frame has two.
+  Oversized thrust cannot renew the heartbeat. Conflicting coils or an
+  invalid length release the valve bank. On heartbeat expiry a queued
+  heartbeat can start the next ramp. All coils stay off for that step
+  and need a later valve request. A nonzero mask waits for the last
+  request in the batch and successful DShot service. The mock records even
+  transient coil selections. See [the queue rules](sil_simulation_guide.md#node-2-receive-queue-and-valve-interlocks)
+  and `12b6265`.
+- **Node 3.** Check incoming stops both before sampling and before a converter
+  enable. An unhealthy sample or a protection violation latches a fault.
+  Each converter has a 300 W software limit and the logic rail has a 50 W
+  limit, in addition to current and aggregate limits. The physical enable
+  and sensing gaps still apply.
+- **Power telemetry (#133, #220, #256, #180, #179, #219).** The logic voltage service returns 32-bit millivolts. Node 3 checks the range before sending. Both logic and tether voltage use unsigned 16-bit millivolts on CAN.
+  See the [service](../services/include/power_service.h), [Node 3](../nodes/node3_power_slab/Core/Src/app.c)
+  and [DBC](../shared/can/x19_rov.dbc).
+- **Clock and field decoding.** Keep the heartbeat expired across a repeating
+  millisecond tick. Downward synchronization corrections must preserve
+  monotonic navigation time while synchronized. Signed sensor fields and
+  DShot packet arithmetic now use explicit widths. Keep the boundary cases
+  in the sanitizer suite.
+- **Host control.** The dashboard, bridge and Pi gateway discard stale control
+  input and honor queued stops. A new connection needs fresh feedback.
+  [Companion telemetry](sil_simulation_guide.md) needs valid depth, usable IMU
+  data and an enclosure temperature received within 2.5 s on that connection.
+  A missing reading cannot be replaced with a plausible zero.
 
 ## Follow-up after the transfer
 
@@ -48,7 +174,7 @@ The [documentation check on ceb5dd8](https://github.com/purduerov/X19-Embedded/a
 
 [GitHub CI on cb75eb2](https://github.com/purduerov/X19-Embedded/actions/runs/52577604815) passed the required checks and reported all three hardware gaps separately. A follow-up verified both this Mac's existing Makefiles tree and a fresh Ninja tree. The host test command preserves the configured generator. The formatter also searches Homebrew's LLVM directories.
 
-### Local verification
+### 29 December local verification
 
 | Check on macOS | Result |
 | --- | --- |
@@ -72,7 +198,7 @@ The live dashboard test originally saw 29 frames in two seconds against a minimu
 
 ## Engineering decisions to keep
 
-- **Heartbeat and brake.** Keep the three-second arming gate. After more than 250 ms without valid thrust, return to neutral and clear the coils. A new valid command resumes ramping after initial arming. The old solenoid mask stays cleared. Emergency stops remain latched. Do not restore queued motion after bus-off.
+- **Heartbeat and brake.** Keep the three-second arming gate. After more than 250 ms without valid thrust, return to neutral and clear the coils. After bus-off, a failed read or 32 consecutive nonempty polls, wait for an empty online queue and then a fresh command. The old solenoid mask stays cleared. Emergency stops remain latched. Do not restore queued motion after bus-off.
 - **Pneumatics.** Keep `0x110` as a ten-bit level mask while the thrust heartbeat remains valid. Reject opposing coils and clear outgoing pins before setting new pins. A fixed 100 ms pulse could vent the work ports of the specified exhaust-center SY3400 before travel finishes. Verify the fitted suffix, continuous-duty rating, valves, plumbing, safe position and coil turn-off timing. See the [SMC ordering table](https://smc-static-resources-prd.s3.eu-central-1.amazonaws.com/products/catalogues/SY-3-position_leaflet_en.pdf#page=3) and [valve diagrams](https://content2.smcetech.com/pdf/SY_3000.pdf#page=95).
 - **Vacuum test.** `services/src/enclosure.c` uses the first valid sample as ambient. A drop over 100 hPa begins the pump phase. Fifteen stable one-second windows below 10 Pa/s lead into sixty ten-second checks. A rise above 170 Pa/min, telemetry gap during a hold or a leak fails it. Monitoring continues after ten good minutes. A humidity rise over 15 percentage points within 60 seconds can trigger leak handling. Bench validation remains open.
 - **Unsupported hardware stays visible.** The slab's INA237 at `0x40` measures the 48 V tether through a 1 mΩ shunt. The Flex logic converter has no PMBus interface at `0x44`. The proposed Delta addresses exceed the module selector range. The TMP1075 at `0x48` is separate. Keep the address map unset until the actual straps and reserved addresses are resolved. See the [component-by-component review](board_findings.md#x19-power-slab-board-node-3).
@@ -84,7 +210,7 @@ The live dashboard test originally saw 29 frames in two seconds against a minimu
 | Firmware ownership | Services initialize explicitly. The BSP owns outputs and readback. The leak interrupt asserts cutoff immediately and defers sending CAN alerts. Safety reset rechecks probes and verifies brake release. See `428a361`, `3cb7a22` and `f9ae4d0`. |
 | Board implementations | Root and standalone G474 now link the same platform. The F4 bench and research images share their applicable platform sources. Removed the unused one-channel Node 2 BSP. Check the strong symbols that each ELF actually links. See `5fed3d7`, `97c8a41` and `7d29c5c`. |
 | Drivers and simulation | Inject `rov_i2c_bus_t` for raw transfers and command reads. PMBus and MS5837 tests now go through the driver. Use the shared scanner and sensor examples. Avoid maintaining separate mock formulas in the application. See `3baa6ca`, `08dca10`, `f54e296` and `6bb2ef3`. |
-| CAN | Call `can_init(can_rx_mode_t mode)` with the board's receive policy. The control board has four dual-ID filters. Stop and eFuse traffic have priority. Recovery drops stale motion. See `70d77b9`, `d4ca77d` and `024b0e9`. |
+| CAN | Call `can_init(can_rx_mode_t mode)` with the board’s receive policy. Platform ports must now implement `can_poll()`. Handle `CAN_POLL_EMPTY`, `CAN_POLL_FRAME`, `CAN_POLL_IGNORED` and `CAN_POLL_ERROR` separately. `can_receive()` is a Boolean convenience for observers. See [can_interface.h](../shared/include/can_interface.h) and `6c32192`. |
 | C migration | `23c2c44` removes unused `x19_*` functions, types and forwarding headers, plus `x19_shared` and `x19_drivers` aliases. Use `rov_*` symbols and targets and `ROV_UNIT_TEST`. For example, call `rov_can_pack_env_telemetry` directly. The old wrapper's only caller in this checkout was a compatibility test. External callers must migrate. Use the [generated API map](REPO_MAP.md). |
 | Python migration | Use `tools/can_stimulus.py` and its `--node2-*` flags. The old `node2_stimulus.py`, package-wide re-exports and `tests/sil_companion_bridge/sil_protocol.py` have been removed. Import codecs and conflict checks from `tools.rov_can.protocol`, discovery and reads from `tools.rov_can.sil`, and checks from `tools.can_stimulus_pkg.tester`. See the [CLI migration table](sil_simulation_guide.md#migrating-node-2-commands). |
 | Telemetry contracts | The 20-byte `0x210` payload retains rail offsets 13 and 15 and adds vacuum state at byte 17. The 48-byte `0x200` payload uses byte 41 for depth status, with 0 for legacy, 1 valid, 2 pending and 3 unavailable. The companion bridge suppresses a combined sensor update when depth is invalid and the sibling schema cannot express validity. Coordinate an explicit validity field before changing that boundary. |
@@ -93,7 +219,7 @@ The live dashboard test originally saw 29 frames in two seconds against a minimu
 
 ### Remaining design work, in priority order
 
-1. Resolve the vehicle electrical blockers with the board owners. Keep the logic rail distinct from the tether supply. The design overview in the root README still describes intended features including TIM6 ramping, IMU acquisition and bootloader support. Use the board-specific sources and blocker list for current capability.
+1. Resolve the vehicle electrical blockers with the board owners. Keep the logic rail distinct from the tether supply. Use the [board-specific blockers](target-integration-blockers.md) when assessing IMU acquisition, the independent brake and firmware recovery.
 2. Keep the G474 isolated and its motor examples disabled. Only revisit matching CAN FD data rates if a shared bus is needed. Confirm the actual board revision and input wiring before selecting any operator input. The [Nucleo C05 schematic](https://www.st.com/resource/en/schematic_pack/mb1367-g474re-c05_schematic.pdf#page=3) applies only to matching hardware. The host tests and cross-builds cannot establish electrical behavior.
 3. Review the remaining development defaults above before promoting any bench build. Add a dedicated symbol check when Node 1 or Node 3 gains a complete vehicle image.
 4. The signed `rov_throttle_step_ramp` is active. `rov_pwm_step_ramp` and `rov_pwm_apply_expo` have only test callers in this checkout. Confirm intended PWM support before retiring those functions. The TPS25990 driver has tests but no confirmed application consumer. Remove it if the final bill of materials excludes it. Keep unsupported IMU acquisition disabled until the SPI bus and hardware are real. Gyro integration alone does not provide fused attitude.
@@ -114,34 +240,57 @@ These results are from the original handoff at `ceb5dd8`. See [the follow-up](#f
 
 ### Fresh PC
 
-Use Python 3.14, Ninja, CMake, a native C compiler, Arm GNU Toolchain and the project's formatter. See the [CI workflow](../.github/workflows/build_and_lint.yml) for the Linux equivalents. PowerShell commands from the repository root follow. Run the harness tests separately from builds because they create temporary source fixtures.
+Use a clean checkout and an active virtual environment. CI exercises
+Python 3.14 and checks the CLI on 3.10. Install Ninja, a native C/C++
+compiler, CMake and the project formatter. Use the
+[CI workflow](../.github/workflows/build_and_lint.yml) for tool versions.
+Run these commands at the repository root.
 
 ~~~powershell
-python -m pip install "streamlit>=1.40,<2" python-can cantools
+python -m pip install -e ".[can]" "streamlit>=1.40,<2" cantools
+python rov.py check --host-only --compact
+python rov.py context check
 python rov.py map --check
-python rov.py lint --format-check
+python rov.py lint --format-check --compact
 python tools/check_layers.py --self-test
 python tools/check_invariants.py --self-test
 python rov.py can timing
-python -m unittest -v tests/test_agent_harness.py tests/test_can_flash.py tests/test_can_sniffer.py tests/test_can_timing.py tests/test_rov_build.py
+python rov.py test --tools --compact
 python tests/test_dbc_fidelity.py
-cmake -S . -B build-native -G Ninja -DCMAKE_BUILD_TYPE=Debug
-cmake --build build-native
-ctest --test-dir build-native --output-on-failure --no-tests=error -E "^target_bsp_"
-ctest --test-dir build-native --output-on-failure --no-tests=error -R "^target_bsp_"
-python -m unittest -v tests.e2e.tier1_features.test_r4_can_cli tests.e2e.tier1_features.test_r4_can_transport tests.e2e.tier3_combinations.test_can_sil_bridge tests.e2e.tier4_real_world.test_safety_estop_workflow tests.e2e.tier4_real_world.test_ping_pong_workflow tests.e2e.tier4_real_world.test_telemetry_stream_workflow
-$env:X19_SIL_SERVER = (Resolve-Path build-native/tests/sil_bridge_server.exe).Path
-python -m unittest discover -s tests/sil_stimulus -p "test_*.py" -v
+python rov.py test --list --suite driver
+python rov.py test --python-sil gateway --list --compact
+python rov.py test --preset sil-debug --compact
+python rov.py test --python-sil --preset sil-debug --compact
+python rov.py test --suite burnin --preset sil-release --compact
+python rov.py test --target --compact
 ~~~
 
-The second CTest command intentionally exposes the three unresolved board contracts. On Linux use the executable without `.exe`. With the two sibling projects and their Python dependencies available, run `python -m unittest discover -s tests/sil_companion_bridge -p "test_full_system_sil.py" -v`.
+The last command exposes the three known failures. Inspect any new failure.
+For Clang with sanitizer runtimes, use `--preset sil-sanitize` on the host
+and Python SIL runs. The [burn-in](sil_simulation_guide.md#5-headless-fast-forward-mode)
+uses virtual time and runs without sockets. Reserve a timed
+[loopback soak](sil_simulation_guide.md#instrumented-simulation-and-endurance-tests)
+for checking scheduling and reconnects.
+
+For [companion tests](sil_simulation_guide.md#76-running-the-python-sil-suites),
+set `X19_CORE_DIR` and `X19_SURFACE_DIR` to the respective checkouts with
+generated Protobuf modules. Install `pyzmq` and `protobuf`, then run
+`python rov.py test --python-sil companion --compact`.
+
+Install Arm GNU tools for the cross builds. The following PowerShell steps
+only build and inspect binaries. Restoring the pinned C542 packs needs a
+network connection or a populated pack cache.
 
 ~~~powershell
+python rov.py check --build-only --compact
 cmake --preset arm-c542-debug
 cmake --build --preset arm-c542-debug
 cmake --preset arm-m4-debug -DX19_BUILD_NODE2_ROOT=ON
 cmake --build --preset arm-m4-debug
 cmake --build --preset arm-m4-debug --target g474_node2_control_board_app
+$app = "build/arm-m4-debug/boards/g474_nucleo/g474_node2_control_board_app"
+python bootloader/tools/firmware_image.py --profile g474-app --target control_board "$app.elf"
+python bootloader/tools/can_flash.py --check-only --json --target control_board --bin "$app.bin"
 Push-Location nodes/node2_control_board
 cmake --preset Debug
 cmake --build --preset Debug
@@ -150,9 +299,19 @@ cmake -S nodes/testing_and_rnd/Projects --preset Debug
 cmake --build nodes/testing_and_rnd/Projects/build/Debug
 cmake -P cmake/restore_c542_packs.cmake
 python rov.py build control_board -b stm32c5_mx2
+$elf = "boards/stm32c5_mx2/build/debug_GCC_STM32C542CCT6/stm32c5_mx2.elf"
+python bootloader/tools/firmware_image.py --profile c542 --target control_board "$elf"
+python rov.py stack "$elf"
+python tests/e2e/run_all.py --strict
 ~~~
 
-See the [CubeMX2 workflow](cubemx2_workflow.md) for the STM32 tool environment. Verify `can_init`, `bsp_i2c_read`, `bsp_i2c_write`, `bsp_dshot_service` and `HAL_TIM_ErrorCallback` in the C542 ELF with `arm-none-eabi-nm`. Keep the production board implementations linked when changing library order.
+The end-to-end runner copies the source into a temporary directory.
+It uses mock probes and a private loopback simulator. Strict mode rejects
+skipped checks, including a missing C542 toolchain or vendor packs. See
+the [CubeMX2 workflow](cubemx2_workflow.md) for setup. Keep the production
+board implementations linked when changing library order. Check the ELF
+for `can_init`, `can_poll`, `bsp_i2c_read`, `bsp_i2c_write`,
+`bsp_dshot_service` and `HAL_TIM_ErrorCallback`.
 
 ## Original reports
 
