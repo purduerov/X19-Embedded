@@ -56,6 +56,9 @@ class Monitor:
 
     def __init__(self):
         self.last = None
+        self._last_wall_ns = None
+        self._max_wall_gap_ns = 0
+        self._gap_after_tick = None
         self.elapsed_ms = 0
         self.counts = dict(snapshots=0, nav=0, environment=0, power=0, power_ready=0,
                            power_stopped=0, watchdog_stops=0, reconnections=0)
@@ -63,6 +66,11 @@ class Monitor:
         self.last_nav_us = None
         self.depth_valid = False
         self.enabled = 0
+
+    def statistics(self):
+        return dict(self.counts, simulated_ms=self.elapsed_ms,
+                    max_wall_gap_ms=round(self._max_wall_gap_ns / 1e6, 3),
+                    gap_after_tick_ms=self._gap_after_tick)
 
     def _check_navigation(self, payload):
         nav = can.NavTelemetry.unpack(payload)
@@ -159,6 +167,14 @@ class Monitor:
         else:
             raise SoakFailure("Missing SIL output snapshots")
 
+        # Wall time includes periods when the host is suspended on macOS.
+        # Clock corrections can also change it. Keep this diagnostic separate
+        # from the simulator tick and all output and timing assertions.
+        wall_ns = time.time_ns()
+        if self.last is not None and wall_ns - self._last_wall_ns > self._max_wall_gap_ns:
+            self._max_wall_gap_ns = wall_ns - self._last_wall_ns
+            self._gap_after_tick = self.last.tick
+        self._last_wall_ns = wall_ns
         try:
             state = Snapshot(*can.unpack_sil_output_status(payload, validate=True))
         except ValueError as exc:
@@ -309,7 +325,7 @@ def run(seconds: float, *, seed: int = DEFAULT_SEED, executable: Path | None = N
                         now = time.monotonic()
                         if now >= report_at:
                             progress = dict(
-                                monitor.counts, event="soak_progress", simulated_ms=monitor.elapsed_ms,
+                                monitor.statistics(), event="soak_progress",
                                 drive_seconds=round(now - drive_start, 6), elapsed_seconds=round(now - start, 3),
                             )
                             print(json.dumps(progress, sort_keys=True), file=sys.stderr, flush=True)
@@ -333,10 +349,12 @@ def run(seconds: float, *, seed: int = DEFAULT_SEED, executable: Path | None = N
             if not server.is_running:
                 raise SoakFailure("Simulator exited before the final output checks completed")
     except (OSError, RuntimeError, ValueError) as exc:
+        failure = dict(monitor.statistics(), **launch, event="soak_failed", error=str(exc),
+                       elapsed_seconds=round(time.monotonic() - start, 3))
+        print(json.dumps(failure, sort_keys=True), file=sys.stderr, flush=True)
         raise SoakFailure(f"{exc}\nserver={selected} sha256={digest}\nseed={seed} counts={monitor.counts}\n"
                           f"{server.server_output()[-1200:]}") from exc
-    return dict(monitor.counts, **launch, drive_seconds=round(drive_seconds, 6),
-                simulated_ms=monitor.elapsed_ms,
+    return dict(monitor.statistics(), **launch, drive_seconds=round(drive_seconds, 6),
                 elapsed_seconds=round(time.monotonic() - start, 3), brake_latched=monitor.last.brake)
 
 

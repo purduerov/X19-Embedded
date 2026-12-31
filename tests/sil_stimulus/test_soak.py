@@ -163,6 +163,35 @@ class TestSoak(unittest.TestCase):
         with self.assertRaisesRegex(soak.SoakFailure, "marker"):
             soak.wait_for_marker(lambda: soak.Snapshot([1500] * 8, False, 0, 4410), [1580] * 8, 0)
 
+    def test_failure_records_host_gap_without_hiding_the_bad_tick_or_passing(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(soak, "SilServerProcess") as factory:
+            executable = Path(folder) / "server"
+            executable.write_bytes(b"fake server")
+            server = factory.return_value
+            server.port = 8790
+            server.server_output.return_value = soak.listener_banner(server.port)
+            stream = BytesIO(snapshot(100) + snapshot(110) + snapshot(120, 1510, coils=2))
+            server.connect_socket.return_value.__enter__.return_value.makefile.return_value = stream
+            result, log = StringIO(), StringIO()
+            with redirect_stdout(result), redirect_stderr(log), patch.object(
+                soak.time, "time_ns", side_effect=[0, 10_000_000, 410_000_000]
+            ):
+                code = soak.print_report(1, 341, executable=executable)
+            self.assertEqual(code, 1)
+            self.assertEqual(result.getvalue(), "")
+            events = [json.loads(line) for line in log.getvalue().splitlines() if line.startswith("{")]
+            self.assertEqual([event["event"] for event in events], ["soak_started", "soak_failed"])
+            failed = events[-1]
+            self.assertEqual(failed["max_wall_gap_ms"], 400)
+            self.assertEqual(failed["gap_after_tick_ms"], 110)
+            self.assertEqual(failed["snapshots"], 2)
+            self.assertEqual(failed["watchdog_stops"], 0)
+            self.assertEqual(failed["seed"], 341)
+            self.assertEqual(failed["server_sha256"], events[0]["server_sha256"])
+            self.assertIn("Excessive throttle step", failed["error"])
+            self.assertIn("tick=120", failed["error"])
+            self.assertIn("Simulation failed:", log.getvalue())
+
     def test_one_complete_cycle_against_native_firmware(self):
         executable = require_server_executable()
         result, log = StringIO(), StringIO()
@@ -191,5 +220,7 @@ class TestSoak(unittest.TestCase):
         self.assertGreater(report["power_ready"], 0)
         self.assertGreater(report["power_stopped"], 0)
         self.assertGreater(report["snapshots"], 250)
+        self.assertGreater(report["max_wall_gap_ms"], 0)
+        self.assertIsInstance(report["gap_after_tick_ms"], int)
         for channel in ("nav", "environment", "power"):
             self.assertGreater(report[channel], 0)

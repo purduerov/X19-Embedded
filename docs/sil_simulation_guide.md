@@ -222,12 +222,20 @@ After verifying the listener and executable, the test writes a
 `soak_started` JSON line to stderr. It identifies the binary actually
 launched, including any rebuild during configuration. A `soak_progress`
 line follows every five minutes with stream counts, elapsed time, drive
-time and simulated time. Failures also go to stderr. Only a successful run
-writes a JSON object to stdout. It includes the absolute server path, SHA-256 digest
+time and simulated time. A failed simulation writes a `soak_failed` JSON
+line to stderr with the error and counters, followed by readable details.
+Only a successful run writes a JSON object to stdout. It includes the absolute server path, SHA-256 digest
 at startup, UTC start time, seed, requested and actual drive durations,
 total elapsed time, simulated time, stream counts and final brake state.
 If you rebuild during a long check, use the digest to identify the tested
 binary. The results describe the software model only.
+
+Check `max_wall_gap_ms` for the longest wall-clock interval between output
+snapshots and `gap_after_tick_ms` for the preceding simulation tick.
+Suspension, scheduling delays, reconnections and wall-clock adjustments
+can all affect this measurement. A long gap cannot excuse an output
+failure. Keep interrupted runs separate from completed runs. For a
+quick repeatable check, use the [virtual burn-in](#5-headless-fast-forward-mode).
 
 To repeat the Linux CI checks after installing the [Python dependencies](#76-running-the-python-sil-suites), run
 
