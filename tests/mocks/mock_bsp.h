@@ -70,6 +70,9 @@ void mock_bsp_set_dshot_init_ok(bool ok);
  */
 uint16_t mock_bsp_get_solenoid_mask(void);
 
+/** Union of coils selected since mock_bsp_reset(), including brief pulses. */
+uint16_t mock_bsp_get_solenoid_history(void);
+
 /**
  * @brief Inject wet/dry state on floor leak probe (0 or 1).
  */
@@ -93,6 +96,9 @@ void mock_bsp_set_brake_stuck(bool stuck);
  * @brief Drop the next count PMBus word reads from a specific slave.
  */
 void mock_bsp_pmbus_fail_reads(uint8_t address, uint8_t count);
+
+/** Fire a one-shot event during the next simulated converter transaction. */
+void mock_bsp_on_next_pmbus_read(void (*event)(void));
 
 /**
  * @brief Set independent logic rail readings and the simulated PMBus map.
@@ -189,6 +195,9 @@ void mock_bsp_i2c_set_present(uint8_t addr, bool present);
  * @return true if the brick is enabled.
  */
 bool mock_bsp_is_power_brick_enabled(uint8_t brick_idx);
+
+/** All enable requests since reset, including ones undone in the same step. */
+uint32_t mock_bsp_power_brick_enable_count(void);
 
 #ifdef __cplusplus
 }

@@ -16,6 +16,8 @@ if not __package__:
 from tools.rov_can.protocol import (
     CAN_ID_EMERGENCY_BREAK,
     CAN_ID_EFUSE_FAULT_ALERT,
+    is_stop_request,
+    non_vehicle_frame,
     CAN_ID_TIME_SYNC_MASTER,
     CAN_ID_TIME_SYNC_REQ,
     CAN_ID_TIME_SYNC_RESP,
@@ -28,6 +30,8 @@ from tools.rov_can.protocol import (
     EnvTelemetry,
     NavTelemetry,
     PowerTelemetry,
+    SOLENOID_MASK_MAX,
+    solenoid_labels,
     SolenoidCommand,
     ThrusterCommand,
     TimeSyncMaster,
@@ -50,6 +54,9 @@ def _format_timestamp(timestamp: float) -> str:
 
 
 def decode_msg(msg):
+    if reason := non_vehicle_frame(msg):
+        print(f"[{_format_timestamp(msg.timestamp)}] CAN {reason} 0x{msg.arbitration_id:X} {msg.data.hex(' ')}")
+        return
     decode_frame(msg.arbitration_id, msg.data, msg.timestamp)
 
 
@@ -58,15 +65,17 @@ def decode_frame(msg_id: int, data: bytes, timestamp: float) -> None:
     ts = _format_timestamp(timestamp)
 
     if msg_id == CAN_ID_EMERGENCY_BREAK:
-        if len(data) >= 2 and data[0] == 0xAA and data[1] == 0x55:
-            print(f"[{ts}] [CAN 0x001] *** EMERGENCY BREAK / LEAK SHUTDOWN ACTIVE ***")
+        if is_stop_request(msg_id, data):
+            print(f"[{ts}] [CAN 0x001] *** EMERGENCY BREAK REQUEST ***")
         else:
             print(f"[{ts}] [CAN 0x001] WARNING: Malformed EMERGENCY BREAK packet (len={len(data)})")
 
     elif msg_id == CAN_ID_EFUSE_FAULT_ALERT:
-        if len(data) >= 1:
-            fault_code = data[0]
-            print(f"[{ts}] [CAN 0x005] *** POWER SLAB EFUSE FAULT ALERT: Code 0x{fault_code:02X} ***")
+        if is_stop_request(msg_id, data):
+            flags = f"flags 0x{data[2]:02X}" if len(data) >= 3 else "flags unavailable"
+            print(f"[{ts}] [CAN 0x005] *** POWER SLAB EFUSE FAULT ALERT ({flags}) ***")
+        elif len(data) == 1:
+            print(f"[{ts}] [CAN 0x005] Legacy Code 0x{data[0]:02X} (unverified signature)")
         else:
             print(f"[{ts}] [CAN 0x005] WARNING: Malformed EFUSE FAULT ALERT packet (len={len(data)})")
 
@@ -93,17 +102,27 @@ def decode_frame(msg_id: int, data: bytes, timestamp: float) -> None:
 
     elif msg_id == CAN_ID_THRUSTER_CMD:
         if len(data) == 16:
-            throttles = ThrusterCommand.unpack(data).throttle
-            thr_str = " ".join(f"T{i+1}:{throttles[i]:+d}" for i in range(8))
-            print(f"[{ts}] [CAN 0x100] Thruster Throttles -> {thr_str}")
+            try:
+                throttles = ThrusterCommand.unpack(data).throttle
+            except ValueError as exc:
+                print(f"[{ts}] [CAN 0x100] WARNING: Invalid thruster command: {exc}")
+                return
+            thr_str = " ".join(f"T{i+1}:{value:+d}" for i, value in enumerate(throttles))
+            print(f"[{ts}] [CAN 0x100] Requested throttle -> {thr_str}")
         else:
             print(f"[{ts}] [CAN 0x100] WARNING: Malformed Thruster CMD packet (len={len(data)}, expected 16)")
 
     elif msg_id == CAN_ID_SOLENOID_CMD:
         if len(data) == 2:
-            mask = SolenoidCommand.unpack(data).solenoid_mask
-            active = [f"V{i+1}" for i in range(10) if (mask & (1 << i))]
-            print(f"[{ts}] [CAN 0x110] Solenoids -> Active: {active if active else 'None'}")
+            if int.from_bytes(data, "little") & ~SOLENOID_MASK_MAX:
+                print(f"[{ts}] [CAN 0x110] WARNING: Ignoring reserved solenoid bits")
+            try:
+                mask = SolenoidCommand.unpack(data).solenoid_mask
+            except ValueError as exc:
+                print(f"[{ts}] [CAN 0x110] WARNING: Invalid solenoid command: {exc}")
+                return
+            coils = ", ".join(solenoid_labels(mask))
+            print(f"[{ts}] [CAN 0x110] Requested solenoid coils: {coils or 'None'}")
         else:
             print(f"[{ts}] [CAN 0x110] WARNING: Malformed Solenoid CMD packet (len={len(data)}, expected 2)")
 
@@ -112,20 +131,24 @@ def decode_frame(msg_id: int, data: bytes, timestamp: float) -> None:
             nav = NavTelemetry.unpack(data)
             label = " (Legacy 33B)" if len(data) == 33 else f" [ts={nav.timestamp_us}us]"
             depth = f"{nav.depth_meters:.2f}m" if nav.depth_available else nav.depth_label.lower()
-            print(
-                f"[{ts}] [CAN 0x200] Nav{label}: Depth={depth} | "
-                f"Gyro=({nav.gyro_x_rad_s:+.2f}, {nav.gyro_y_rad_s:+.2f}, {nav.gyro_z_rad_s:+.2f}) | "
-                f"Quat=({nav.q_w:.2f}, {nav.q_x:.2f}, {nav.q_y:.2f}, {nav.q_z:.2f}) | Cal={nav.imu_status}"
-            )
+            imu = "IMU unavailable"
+            if nav.imu_available:
+                imu = (f"Gyro=({nav.gyro_x_rad_s:+.2f}, {nav.gyro_y_rad_s:+.2f}, {nav.gyro_z_rad_s:+.2f}) | "
+                       f"Quat=({nav.q_w:.2f}, {nav.q_x:.2f}, {nav.q_y:.2f}, {nav.q_z:.2f})")
+            print(f"[{ts}] [CAN 0x200] Nav{label}: Depth={depth} | {imu} | Cal={nav.imu_status}")
         else:
             print(f"[{ts}] [CAN 0x200] WARNING: Malformed Nav Telemetry packet (len={len(data)}, expected 48, 41 or 33)")
 
     elif msg_id == CAN_ID_ENV_TELEMETRY:
         if len(data) in (17, 20):
             env = EnvTelemetry.unpack(data)
+            measurements = "BME280 unavailable"
+            if env.measurement_available:
+                measurements = (f"P={env.pressure_hpa:6.1f}hPa | Hum={env.humidity_pct:4.1f}% | "
+                                f"Temp={env.temperature_c:4.1f}C")
             print(
-                f"[{ts}] [CAN 0x210] Env: P={env.pressure_hpa:6.1f}hPa | Hum={env.humidity_pct:4.1f}% | "
-                f"Temp={env.temperature_c:4.1f}C | Rail={env.rail_voltage_mv/1000.0:4.2f}V "
+                f"[{ts}] [CAN 0x210] Env: {measurements} | Leak=0x{env.leak_flags:02X} | "
+                f"Rail={env.rail_voltage_mv/1000.0:4.2f}V "
                 f"@ {env.rail_current_ma}mA | Vacuum={env.vacuum_label} | Status={env.enclosure_status}"
             )
         else:
@@ -135,10 +158,11 @@ def decode_frame(msg_id: int, data: bytes, timestamp: float) -> None:
         if len(data) == 20:
             power = PowerTelemetry.unpack(data)
             bricks = ", ".join(f"{current}mA" for current in power.v12_current_ma)
+            warning = " | Node 3 fault, zero values may be missing readings" if power.faulted else ""
             print(
                 f"[{ts}] [CAN 0x300] Power: Tether={power.tether_voltage_mv/1000.0:4.1f}V "
                 f"@ {power.tether_current_ma/1000.0:4.1f}A | 5V Rail={power.v5_voltage_mv/1000.0:4.2f}V | "
-                f"Bricks=[{bricks}] | Temp={power.pcb_temp_c_tenths/10.0:.1f}C | Flags=0x{power.status_flags:04X}"
+                f"Bricks=[{bricks}] | MaxTemp={power.pcb_temp_c_tenths/10.0:.1f}C | Flags=0x{power.status_flags:04X}{warning}"
             )
         else:
             print(f"[{ts}] [CAN 0x300] WARNING: Malformed Power Telemetry packet (len={len(data)}, expected 20)")

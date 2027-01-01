@@ -15,6 +15,7 @@
  * CLI flags:
  *   --port <N>            Listen on port N instead of default 8765.
  *   --cycles <N>          Exit after N simulation cycles (0 = run indefinitely).
+ *   --quiet               Omit command and periodic tick logs for long runs.
  *   --fast-forward <N>    Run N cycles as fast as possible (no real-time sleep).
  *                         Physics engine is enabled. Useful for CI burn-in.
  *   --realtime            Pace the engine at true 100 Hz wall clock (default).
@@ -24,28 +25,16 @@
  *                         ~11 ms of wall time.
  */
 
-#include "mocks/mock_bme280.h"
 #include "mocks/mock_bsp.h"
 #include "mocks/mock_can.h"
-#include "mocks/mock_physics.h"
-#include "mocks/mock_sensors.h"
 #include "rov_can_protocol.h"
 #include "rov_parameters.h"
+#include <errno.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/*
- * Nominal enclosure conditions for the modelled BME280, and the address the
- * model is placed at. tests/sil_stimulus/test_stimulus_flows.py asserts against
- * these through the 0x210 stream, so they are shared deliberately rather than
- * duplicated as literals in the server.
- */
-#define SIL_BME280_I2C_ADDR     0x76u
-#define SIL_BME280_PRESSURE_HPA 1013.25f
-#define SIL_BME280_HUMIDITY_PCT 35.0f
-#define SIL_BME280_TEMP_C       24.0f
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -55,9 +44,9 @@ typedef SOCKET socket_t;
 #define CLOSE_SOCKET(s)      closesocket(s)
 #else
 #include <arpa/inet.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -86,13 +75,13 @@ typedef struct {
 } sil_can_packet_t;
 #pragma pack(pop)
 
-static void set_nonblocking(socket_t sock) {
+static bool set_nonblocking(socket_t sock) {
 #ifdef _WIN32
     u_long mode = 1;
-    ioctlsocket(sock, FIONBIO, &mode);
+    return ioctlsocket(sock, FIONBIO, &mode) == 0;
 #else
     int flags = fcntl(sock, F_GETFL, 0);
-    fcntl(sock, F_SETFL, flags | O_NONBLOCK);
+    return flags >= 0 && fcntl(sock, F_SETFL, flags | O_NONBLOCK) == 0;
 #endif
 }
 
@@ -113,7 +102,9 @@ static void platform_sleep_ms(uint32_t ms) {
 #ifdef _WIN32
     Sleep(ms);
 #else
-    usleep(ms * 1000);
+    /* Darwin can coalesce a 10 ms usleep into most of a 100 ms window.
+     * A timeout with no descriptors also keeps this wait interruptible. */
+    (void)poll(NULL, 0, (int)ms);
 #endif
 }
 
@@ -173,36 +164,23 @@ static sil_send_result_t send_sil_frame(socket_t sock, uint32_t id, const uint8_
 
 typedef enum { SIL_MODE_LOGICAL, SIL_MODE_REALTIME } sil_scheduler_mode_t;
 
-static void initialize_vehicle(void) {
-    mock_bsp_reset();
-    mock_bsp_set_auto_advance_delay(false);
-    mock_can_reset();
-    mock_sensors_reset();
-    mock_bme280_present(SIL_BME280_I2C_ADDR);
-    mock_bme280_set_reading(SIL_BME280_I2C_ADDR, SIL_BME280_PRESSURE_HPA, SIL_BME280_HUMIDITY_PCT, SIL_BME280_TEMP_C);
-    mock_physics_set_enabled(true);
-
-    for (int i = 0; i < sil_vehicle_node_count(); i++) {
-        const sil_node_t *node = sil_vehicle_node(i);
-        if (node->init) {
-            mock_can_set_current_node(node->can_node_id);
-            node->init();
-        }
+static bool parse_number(const char *arg, int min_value, int max_value, int *result) {
+    if (arg == NULL || *arg < '0' || *arg > '9') {
+        return false;
     }
-}
-
-static void step_vehicle(void) {
-    for (int i = 0; i < sil_vehicle_node_count(); i++) {
-        const sil_node_t *node = sil_vehicle_node(i);
-        if (node->step) {
-            mock_can_set_current_node(node->can_node_id);
-            node->step();
-        }
+    char *end;
+    errno = 0;
+    long value = strtol(arg, &end, 10);
+    if (errno != 0 || *end != '\0' || value < min_value || value > max_value) {
+        return false;
     }
+    *result = (int)value;
+    return true;
 }
 
 int main(int argc, char **argv) {
     int port = SIL_BRIDGE_DEFAULT_PORT;
+    bool quiet = false;
     int max_cycles = 0;   /* 0 = run indefinitely */
     int fast_forward = 0; /* 0 = disabled; > 0 = run N cycles headless and exit */
     /* Default to REALTIME: every launcher (tests, dashboards, hand-runs) starts
@@ -213,16 +191,35 @@ int main(int argc, char **argv) {
     static sil_scheduler_mode_t s_mode = SIL_MODE_REALTIME;
 
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
-            port = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--cycles") == 0 && i + 1 < argc) {
-            max_cycles = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--fast-forward") == 0 && i + 1 < argc) {
-            fast_forward = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--logical") == 0) {
+        const char *option = argv[i];
+        if (strcmp(option, "--port") == 0) {
+            if (!parse_number(argv[++i], 1, 65535, &port)) {
+                fprintf(stderr, "SIL Bridge: --port needs a number from 1 through 65535\n");
+                return 2;
+            }
+        } else if (strcmp(option, "--cycles") == 0) {
+            if (!parse_number(argv[++i], 0, INT_MAX, &max_cycles)) {
+                fprintf(stderr, "SIL Bridge: --cycles needs a nonnegative cycle count\n");
+                return 2;
+            }
+        } else if (strcmp(option, "--fast-forward") == 0) {
+            if (!parse_number(argv[++i], 1, INT_MAX, &fast_forward)) {
+                fprintf(stderr, "SIL Bridge: --fast-forward needs a positive cycle count\n");
+                return 2;
+            }
+        } else if (strcmp(option, "--logical") == 0) {
             s_mode = SIL_MODE_LOGICAL;
-        } else if (strcmp(argv[i], "--realtime") == 0) {
+        } else if (strcmp(option, "--realtime") == 0) {
             s_mode = SIL_MODE_REALTIME;
+        } else if (strcmp(option, "--quiet") == 0) {
+            quiet = true;
+        } else if (strcmp(option, "--help") == 0 || strcmp(option, "-h") == 0) {
+            puts("Usage: sil_bridge_server [--port N] [--cycles N] [--quiet] [--realtime|--logical]\n"
+                 "       sil_bridge_server --fast-forward N  (headless, no TCP)");
+            return 0;
+        } else {
+            fprintf(stderr, "SIL Bridge: unknown option '%s'. Try --help.\n", option);
+            return 2;
         }
     }
 
@@ -233,11 +230,11 @@ int main(int argc, char **argv) {
         printf("================================================================\n");
         fflush(stdout);
 
-        initialize_vehicle();
+        sil_vehicle_reset_all();
 
         for (int ff = 0; ff < fast_forward; ff++) {
             mock_bsp_advance_time_ms(10);
-            step_vehicle();
+            sil_vehicle_step_all();
 
             if ((ff + 1) % 10000 == 0) {
                 printf("[FF] Cycle %d / %d | SimTime=%u ms | PWMs: [%u, %u, %u, %u, %u, %u, %u, %u]\n", ff + 1,
@@ -291,12 +288,22 @@ int main(int argc, char **argv) {
     }
 
     int opt = 1;
-    setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+#ifdef _WIN32
+    /* Winsock SO_REUSEADDR can bind a second listener over the first. */
+    const int bind_option = SO_EXCLUSIVEADDRUSE;
+#else
+    const int bind_option = SO_REUSEADDR;
+#endif
+    if (setsockopt(server_fd, SOL_SOCKET, bind_option, (const char *)&opt, sizeof(opt)) < 0) {
+        fprintf(stderr, "SIL Bridge: Failed to configure the listener socket.\n");
+        CLOSE_SOCKET(server_fd);
+        return 1;
+    }
 
     struct sockaddr_in address;
     memset(&address, 0, sizeof(address));
     address.sin_family = AF_INET;
-    address.sin_addr.s_addr = inet_addr("127.0.0.1");
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons((uint16_t)port);
 
     if (bind(server_fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
@@ -311,7 +318,11 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    set_nonblocking(server_fd);
+    if (!set_nonblocking(server_fd)) {
+        fprintf(stderr, "SIL Bridge: Failed to make the listener nonblocking.\n");
+        CLOSE_SOCKET(server_fd);
+        return 1;
+    }
 
     printf("===============================================================\n");
     printf(" X19 Software-in-the-Loop (SIL) Multi-Node Bus Server Active\n");
@@ -319,7 +330,7 @@ int main(int argc, char **argv) {
     printf("===============================================================\n");
     fflush(stdout);
 
-    initialize_vehicle();
+    sil_vehicle_reset_all();
 
     socket_t client_fd = INVALID_SOCKET;
     uint32_t cycle_count = 0;
@@ -342,17 +353,20 @@ int main(int argc, char **argv) {
         socklen_t addrlen = sizeof(client_addr);
 #endif
         socket_t new_client = accept(server_fd, (struct sockaddr *)&client_addr, &addrlen);
-        if (!IS_INVALID_SOCKET(new_client)) {
+        if (!IS_INVALID_SOCKET(new_client) && !set_nonblocking(new_client)) {
+            /* A blocking read would stall the simulation and its watchdog. */
+            CLOSE_SOCKET(new_client);
+        } else if (!IS_INVALID_SOCKET(new_client)) {
             if (!IS_INVALID_SOCKET(client_fd)) {
                 CLOSE_SOCKET(client_fd);
             }
             client_fd = new_client;
-            set_nonblocking(client_fd);
             rx_stream_len = 0;
             s_env_initial_sent = false;
             s_pwr_initial_sent = false;
-            printf("SIL Bridge: Client connected from %s:%d\n", inet_ntoa(client_addr.sin_addr),
-                   ntohs(client_addr.sin_port));
+            char peer[INET_ADDRSTRLEN];
+            const char *ip = inet_ntop(AF_INET, &client_addr.sin_addr, peer, sizeof(peer));
+            printf("SIL Bridge: Client connected from %s:%d\n", ip ? ip : "unknown", ntohs(client_addr.sin_port));
             fflush(stdout);
         }
 
@@ -366,13 +380,14 @@ int main(int argc, char **argv) {
             if (bytes_read > 0) {
                 rx_stream_len += (size_t)bytes_read;
                 while (rx_stream_len >= sizeof(sil_can_packet_t)) {
-                    sil_can_packet_t *pkt = (sil_can_packet_t *)rx_stream_buf;
-                    if (pkt->magic == SIL_MAGIC_HEADER || pkt->magic == SIL_MAGIC_HEADER_LEGACY) {
+                    sil_can_packet_t pkt;
+                    memcpy(&pkt, rx_stream_buf, sizeof(pkt));
+                    if (pkt.magic == SIL_MAGIC_HEADER || pkt.magic == SIL_MAGIC_HEADER_LEGACY) {
                         /* Security: Validate payload length to prevent buffer over-read */
-                        if (pkt->len > 64) {
+                        if (pkt.len > 64) {
                             printf(
                                 "SIL Bridge: WARNING: Dropped malformed packet with length %u (exceeds maximum 64)\n",
-                                pkt->len);
+                                pkt.len);
                             fflush(stdout);
                             memmove(rx_stream_buf, rx_stream_buf + 1, rx_stream_len - 1);
                             rx_stream_len--;
@@ -380,25 +395,24 @@ int main(int argc, char **argv) {
                         }
 
                         mock_can_set_current_node(ROV_NODE_PI_CORE);
-                        can_send(pkt->id, pkt->data, pkt->len);
+                        can_send(pkt.id, pkt.data, pkt.len);
 
-                        /* Log C-level execution for real-time verification */
-                        if (pkt->id == ROV_CAN_ID_THRUSTER_CMD && pkt->len >= 16) {
+                        /* Log the request. Only the output snapshot confirms its effect. */
+                        if (!quiet && pkt.id == ROV_CAN_ID_THRUSTER_CMD && pkt.len >= 16) {
                             int16_t throttles[ROV_NUM_THRUSTERS];
-                            memcpy(throttles, pkt->data, sizeof(throttles));
-                            printf("[C STM32 CAN-RX] ID=0x%03X (THRUSTER_CMD) -> Throttles: [%d, %d, %d, %d, %d, %d, "
+                            memcpy(throttles, pkt.data, sizeof(throttles));
+                            printf("[SIL CAN-RX] ID=0x%03X (THRUSTER_CMD) -> Throttles: [%d, %d, %d, %d, %d, %d, "
                                    "%d, %d]\n",
-                                   pkt->id, throttles[0], throttles[1], throttles[2], throttles[3], throttles[4],
+                                   pkt.id, throttles[0], throttles[1], throttles[2], throttles[3], throttles[4],
                                    throttles[5], throttles[6], throttles[7]);
                             fflush(stdout);
-                        } else if (pkt->id == ROV_CAN_ID_SOLENOID_CMD && pkt->len >= 2) {
-                            const uint16_t *mask = (const uint16_t *)pkt->data;
-                            printf("[C STM32 CAN-RX] ID=0x%03X (SOLENOID_CMD) -> Mask: 0x%04X\n", pkt->id, *mask);
+                        } else if (!quiet && pkt.id == ROV_CAN_ID_SOLENOID_CMD && pkt.len >= 2) {
+                            /* The payload begins at byte 9, which can be unaligned. */
+                            unsigned mask = pkt.data[0] | ((unsigned)pkt.data[1] << 8);
+                            printf("[SIL CAN-RX] ID=0x%03X (SOLENOID_CMD) -> Mask: 0x%04X\n", pkt.id, mask);
                             fflush(stdout);
-                        } else if (pkt->id == ROV_CAN_ID_EMERGENCY_BREAK) {
-                            printf(
-                                "[C STM32 CAN-RX] ID=0x%03X (EMERGENCY_BREAK) -> TIMx_BDTR Hardware Clamp Tripped!\n",
-                                pkt->id);
+                        } else if (pkt.id == ROV_CAN_ID_EMERGENCY_BREAK) {
+                            printf("[SIL CAN-RX] ID=0x%03X (EMERGENCY_BREAK) request received\n", pkt.id);
                             fflush(stdout);
                         }
 
@@ -423,7 +437,7 @@ int main(int argc, char **argv) {
             }
         }
 
-        step_vehicle();
+        sil_vehicle_step_all();
 
         /* SIL-only feedback lets integration tests inspect actual mocked outputs. */
         if (!IS_INVALID_SOCKET(client_fd)) {
@@ -501,7 +515,7 @@ int main(int argc, char **argv) {
         }
 
         cycle_count++;
-        if (cycle_count % 200 == 0) {
+        if (!quiet && cycle_count % 200 == 0) {
             printf("[C Engine Tick] SimTime=%u ms | Active TIMx PWMs: [%u, %u, %u, %u, %u, %u, %u, %u] us\n",
                    time_get_ms(), mock_bsp_get_pwm_us(0), mock_bsp_get_pwm_us(1), mock_bsp_get_pwm_us(2),
                    mock_bsp_get_pwm_us(3), mock_bsp_get_pwm_us(4), mock_bsp_get_pwm_us(5), mock_bsp_get_pwm_us(6),

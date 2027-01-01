@@ -6,6 +6,7 @@
 
 #include "ms5837.h"
 #include "bsp_time.h"
+#include "register_decode.h"
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>
@@ -40,7 +41,7 @@ static bool ms5837_read_prom_word(const ms5837_dev_t *dev, uint8_t index, uint16
         return false;
     }
 
-    *value = (uint16_t)(((uint16_t)data[0] << 8U) | data[1]);
+    *value = read_u16_be(data);
 
     return true;
 }
@@ -57,7 +58,7 @@ static bool ms5837_read_adc(const ms5837_dev_t *dev, uint32_t *value) {
         return false;
     }
 
-    uint32_t adc = ((uint32_t)data[0] << 16U) | ((uint32_t)data[1] << 8U) | (uint32_t)data[2];
+    uint32_t adc = read_u24_be(data);
     if (adc == 0U) {
         return false;
     }
@@ -111,70 +112,53 @@ static void ms5837_calculate_depth(ms5837_dev_t *dev, float fluid_density_kg_m3)
     dev->depth_meters = delta_p_pa * dev->inv_rho_g;
 }
 
+static inline int64_t ms5837_square(int32_t value) {
+    return (int64_t)value * value;
+}
+
+/* OFF uses shifts 17/6 or 16/7, SENS uses 16/7 or 15/8. Each pair sums
+ * to 23. A separate calculation limits 64-bit temporaries at -O0. */
+static inline int64_t ms5837_coefficient(uint16_t base, uint16_t slope, int32_t d_t, unsigned int thermal_shift) {
+    return ((int64_t)base << (23U - thermal_shift)) + (((int64_t)slope * d_t) >> thermal_shift);
+}
+
 static void ms5837_compensate(ms5837_dev_t *dev) {
-    int32_t d_t = (int32_t)dev->raw_temperature - ((int32_t)dev->cal_coeffs[5] << 8U);
-    int32_t temperature = 2000 + (int32_t)(((int64_t)d_t * (int64_t)dev->cal_coeffs[6]) >> 23U);
+    const uint16_t *c = dev->cal_coeffs;
+    int32_t d_t = (int32_t)dev->raw_temperature - ((int32_t)c[5] << 8U);
+    int32_t temperature = 2000 + (int32_t)(((int64_t)d_t * c[6]) >> 23U);
+    int64_t offset = ms5837_coefficient(c[2], c[4], d_t, dev->is_model_02ba ? 6U : 7U);
+    int64_t sensitivity = ms5837_coefficient(c[1], c[3], d_t, dev->is_model_02ba ? 7U : 8U);
 
-    int64_t offset;
-    int64_t sensitivity;
-
-    if (dev->is_model_02ba) {
-        offset = ((int64_t)dev->cal_coeffs[2] << 17U) + (((int64_t)dev->cal_coeffs[4] * (int64_t)d_t) >> 6U);
-        sensitivity = ((int64_t)dev->cal_coeffs[1] << 16U) + (((int64_t)dev->cal_coeffs[3] * (int64_t)d_t) >> 7U);
-    } else {
-        offset = ((int64_t)dev->cal_coeffs[2] << 16U) + (((int64_t)dev->cal_coeffs[4] * (int64_t)d_t) >> 7U);
-        sensitivity = ((int64_t)dev->cal_coeffs[1] << 15U) + (((int64_t)dev->cal_coeffs[3] * (int64_t)d_t) >> 8U);
-    }
-
-    int64_t temp_correction = 0;
-    int64_t offset_correction = 0;
-    int64_t sensitivity_correction = 0;
-    int64_t d_t_sq = (int64_t)d_t * (int64_t)d_t;
+    int64_t delta_sq = ms5837_square(temperature - 2000);
+    int64_t d_t_sq = ms5837_square(d_t);
 
     if (dev->is_model_02ba) {
         if (temperature < 2000) {
-            int64_t temp_delta = (int64_t)temperature - 2000LL;
-            int64_t temp_delta_sq = temp_delta * temp_delta;
-            temp_correction = (11LL * d_t_sq) >> 35U;
-            offset_correction = (31LL * temp_delta_sq) >> 3U;
-            sensitivity_correction = (63LL * temp_delta_sq) >> 5U;
+            temperature -= (int32_t)((11LL * d_t_sq) >> 35U);
+            offset -= (31LL * delta_sq) >> 3U;
+            sensitivity -= (63LL * delta_sq) >> 5U;
         }
+    } else if (temperature < 2000) {
+        /* Test the first-order value before applying the cold correction. */
+        if (temperature < -1500) {
+            int64_t cold_sq = ms5837_square(temperature + 1500);
+            offset -= 7LL * cold_sq;
+            sensitivity -= 4LL * cold_sq;
+        }
+        temperature -= (int32_t)((3LL * d_t_sq) >> 33U);
+        offset -= (3LL * delta_sq) >> 1U;
+        sensitivity -= (5LL * delta_sq) >> 3U;
     } else {
-        if (temperature < 2000) {
-            int64_t temp_delta = (int64_t)temperature - 2000LL;
-            int64_t temp_delta_sq = temp_delta * temp_delta;
-
-            temp_correction = (3LL * d_t_sq) >> 33U;
-            offset_correction = (3LL * temp_delta_sq) >> 1U;
-            sensitivity_correction = (5LL * temp_delta_sq) >> 3U;
-
-            if (temperature < -1500) {
-                int64_t very_low_delta = (int64_t)temperature + 1500LL;
-                int64_t very_low_delta_sq = very_low_delta * very_low_delta;
-
-                offset_correction += 7LL * very_low_delta_sq;
-                sensitivity_correction += 4LL * very_low_delta_sq;
-            }
-        } else {
-            int64_t temp_delta = (int64_t)temperature - 2000LL;
-            temp_correction = (2LL * d_t_sq) >> 37U;
-            offset_correction = (temp_delta * temp_delta) >> 4U;
-            sensitivity_correction = 0LL;
-        }
+        temperature -= (int32_t)((2LL * d_t_sq) >> 37U);
+        offset -= delta_sq >> 4U;
     }
 
-    temperature -= (int32_t)temp_correction;
-    offset -= offset_correction;
-    sensitivity -= sensitivity_correction;
-
+    int64_t pressure = (((int64_t)dev->raw_pressure * sensitivity) >> 21U) - offset;
     dev->temperature_c = (float)temperature / 100.0f;
-
     if (dev->is_model_02ba) {
-        int32_t p = (int32_t)(((((int64_t)dev->raw_pressure * sensitivity) >> 21U) - offset) >> 15U);
-        dev->pressure_mbar = (float)p / 100.0f;
+        dev->pressure_mbar = (float)(int32_t)(pressure >> 15U) / 100.0f;
     } else {
-        int32_t pressure_x10 = (int32_t)(((((int64_t)dev->raw_pressure * sensitivity) >> 21U) - offset) >> 13U);
-        dev->pressure_mbar = (float)pressure_x10 / 10.0f;
+        dev->pressure_mbar = (float)(int32_t)(pressure >> 13U) / 10.0f;
     }
 }
 

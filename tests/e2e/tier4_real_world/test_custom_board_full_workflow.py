@@ -5,20 +5,19 @@ Models a developer adding a new custom STM32 hardware board to the monorepo:
 2. Verifying the CLI dynamically registers the board without editing rov.toml
 3. Compiling a scratch C test program targeting the newly added board
 4. Verifying valid ELF binary output
-Authoritative source: ORIGINAL_REQUEST.md § R2, PROJECT.md § Tier 4.
 """
 
 from __future__ import annotations
 
 import unittest
-from pathlib import Path
 
 from tests.e2e.e2e_context import (
     VALID_SCRATCH_C,
     temp_board,
+    build_scratch,
     temp_scratch_file,
 )
-from tools.rov_cli.build import build_target, discover_ioc_targets
+from tools.rov_cli.build import discover_ioc_targets
 from tools.rov_cli.config import load_config
 
 
@@ -45,10 +44,10 @@ class TestCustomBoardFullWorkflow(unittest.TestCase):
 
             # 4. Compile a scratch C program targeting the newly added board
             with temp_scratch_file(VALID_SCRATCH_C) as scratch:
-                elf = build_target("sandbox", board_name, "debug", custom_file=str(scratch))
-                self.assertTrue(Path(elf).is_file())
-                self.assertIn(board_name, Path(elf).name)
-                self.assertEqual(Path(elf).read_bytes()[:4], b"\x7fELF")
+                elf = build_scratch(scratch, board_name, "debug")
+                self.assertTrue(elf.is_file())
+                self.assertIn(board_name, elf.name)
+                self.assertEqual(elf.read_bytes()[:4], b"\x7fELF")
 
 
 if __name__ == "__main__":

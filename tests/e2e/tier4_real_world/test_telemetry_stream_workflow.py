@@ -1,77 +1,44 @@
-"""Tier 4 Real-World Scenario: Telemetry Streaming & Decoding Workflow.
-
-Tests high-frequency subsea telemetry streams (Nav 100 Hz, Env 10 Hz, Power 20 Hz),
-verifying packet encoding, decoding, and telemetry validation.
-Authoritative source: ORIGINAL_REQUEST.md § R4, PROJECT.md § Tier 4.
-"""
-
-from __future__ import annotations
+"""Decode independent firmware-layout fixtures through the real host codecs."""
 
 import struct
 import unittest
 
-from tests.e2e.e2e_context import (
-    CAN_ID_ENV_TELEMETRY,
-    CAN_ID_NAV_TELEMETRY,
-    CAN_ID_POWER_TELEMETRY,
-    pack_sil_can_frame,
-    unpack_sil_can_frame,
-)
+from tests.e2e.e2e_context import pack_sil_can_frame
+from tools.rov_can import protocol
 
 
 class TestTelemetryStreamWorkflow(unittest.TestCase):
-    """Verify telemetry streaming, packet layouts, and decoding pipelines."""
+    def decode(self, can_id, payload, expected_id, decoder):
+        frame = pack_sil_can_frame(can_id, payload)
+        actual_id, data = protocol.unpack_sil_can_frame(frame)
+        self.assertEqual(actual_id, expected_id)
+        return decoder(data)
 
     def test_nav_telemetry_stream_encoding_and_decoding(self):
-        """Verify: 100 Hz Nav telemetry (0x200) packs and unpacks accurately."""
-        # 3-axis accel (3 x float), 3-axis gyro (3 x float), depth (float), temp (float) = 32 bytes
-        nav_format = "<8f"
-        test_values = (0.01, -0.02, 9.81, 0.05, -0.04, 0.02, 10.5, 22.4)
-        nav_payload = struct.pack(nav_format, *test_values)
-
-        frame = pack_sil_can_frame(CAN_ID_NAV_TELEMETRY, nav_payload)
-        _, arb_id, length, data = unpack_sil_can_frame(frame)
-
-        self.assertEqual(arb_id, CAN_ID_NAV_TELEMETRY)
-        self.assertEqual(length, 32)
-        unpacked_values = struct.unpack(nav_format, data)
-        for expected, actual in zip(test_values, unpacked_values):
-            self.assertAlmostEqual(expected, actual, places=4)
+        payload = struct.pack("<Q8fBB6x", 123456789, 1, 0, 0, 0, .5, -.25, .125, 10.5, 1, 1)
+        self.assertEqual(len(payload), 48)
+        nav = self.decode(0x200, payload, protocol.CAN_ID_NAV_TELEMETRY, protocol.NavTelemetry.unpack)
+        self.assertEqual(nav.timestamp_us, 123456789)
+        self.assertEqual((nav.q_w, nav.gyro_y_rad_s, nav.depth_meters), (1, -.25, 10.5))
+        self.assertEqual((nav.imu_status, nav.depth_status), (1, 1))
+        self.assertTrue(nav.depth_available)
 
     def test_env_telemetry_stream_encoding_and_decoding(self):
-        """Verify: 10 Hz Enclosure Environmental telemetry (0x210) packs and unpacks accurately."""
-        # temp (float), humidity (float), pressure (float), leak_flags (uint32) = 16 bytes
-        env_format = "<fffI"
-        test_values = (24.5, 35.0, 1013.25, 0)
-        env_payload = struct.pack(env_format, *test_values)
-
-        frame = pack_sil_can_frame(CAN_ID_ENV_TELEMETRY, env_payload)
-        _, arb_id, length, data = unpack_sil_can_frame(frame)
-
-        self.assertEqual(arb_id, CAN_ID_ENV_TELEMETRY)
-        self.assertEqual(length, 16)
-        t, h, p, leaks = struct.unpack(env_format, data)
-        self.assertAlmostEqual(t, 24.5, places=2)
-        self.assertAlmostEqual(h, 35.0, places=2)
-        self.assertAlmostEqual(p, 1013.25, places=2)
-        self.assertEqual(leaks, 0)
+        payload = struct.pack("<fffBHHB2x", 1013.25, 35.0, 24.5, 2, 5070, 1234, 3)
+        self.assertEqual(len(payload), 20)
+        env = self.decode(0x210, payload, protocol.CAN_ID_ENV_TELEMETRY, protocol.EnvTelemetry.unpack)
+        self.assertEqual((env.pressure_hpa, env.humidity_pct, env.temperature_c), (1013.25, 35, 24.5))
+        self.assertEqual((env.leak_flags, env.rail_voltage_mv, env.rail_current_ma, env.vacuum_state),
+                         (2, 5070, 1234, 3))
 
     def test_power_telemetry_stream_encoding_and_decoding(self):
-        """Verify: 20 Hz Power telemetry (0x300) packs and unpacks accurately."""
-        # bus_voltage (float), total_current (float), power (float), fault_mask (uint32)
-        power_format = "<fffI"
-        test_values = (48.2, 12.5, 602.5, 0)
-        power_payload = struct.pack(power_format, *test_values)
-
-        frame = pack_sil_can_frame(CAN_ID_POWER_TELEMETRY, power_payload)
-        _, arb_id, length, data = unpack_sil_can_frame(frame)
-
-        self.assertEqual(arb_id, CAN_ID_POWER_TELEMETRY)
-        v, i, p, faults = struct.unpack(power_format, data)
-        self.assertAlmostEqual(v, 48.2, places=2)
-        self.assertAlmostEqual(i, 12.5, places=2)
-        self.assertAlmostEqual(p, 602.5, places=2)
-        self.assertEqual(faults, 0)
+        payload = struct.pack("<8HhH", 48200, 12500, 5050, 650, 100, 200, 300, 400, -17, 0x100)
+        self.assertEqual(len(payload), 20)
+        power = self.decode(0x300, payload, protocol.CAN_ID_POWER_TELEMETRY, protocol.PowerTelemetry.unpack)
+        self.assertEqual((power.tether_voltage_mv, power.tether_current_ma), (48200, 12500))
+        self.assertEqual((power.v5_voltage_mv, power.v5_current_ma), (5050, 650))
+        self.assertEqual(power.v12_current_ma, [100, 200, 300, 400])
+        self.assertEqual((power.pcb_temp_c_tenths, power.status_flags), (-17, 0x100))
 
 
 if __name__ == "__main__":

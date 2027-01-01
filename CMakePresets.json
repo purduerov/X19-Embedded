@@ -8,6 +8,7 @@
     {"name": "arm-c542-release", "displayName": "ARM STM32C542 Nodes (Release)", "generator": "Ninja", "binaryDir": "${sourceDir}/build/arm-c542-release", "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "X19_ARM_CPU": "cortex-m33", "X19_ARM_FPU": "fpv5-sp-d16"}},
     {"name": "arm-m4-debug", "displayName": "ARM Cortex-M4 Nucleo Boards (Debug)", "generator": "Ninja", "binaryDir": "${sourceDir}/build/arm-m4-debug", "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake", "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug", "X19_ARM_CPU": "cortex-m4", "X19_ARM_FPU": "fpv4-sp-d16"}},
     {"name": "arm-m4-release", "displayName": "ARM Cortex-M4 Nucleo Boards (Release)", "generator": "Ninja", "binaryDir": "${sourceDir}/build/arm-m4-release", "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "X19_ARM_CPU": "cortex-m4", "X19_ARM_FPU": "fpv4-sp-d16"}},
+    {"name": "sil-sanitize", "displayName": "Host SIL (ASan and UBSan)", "inherits": "sil-debug", "binaryDir": "${sourceDir}/build/sil-sanitize", "cacheVariables": {"X19_SANITIZERS": "ON"}},
     {"name": "coverage", "displayName": "Host SIL (Coverage)", "generator": "Ninja", "binaryDir": "${sourceDir}/build-native-coverage", "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++", "CMAKE_C_FLAGS": "--coverage -fprofile-arcs -ftest-coverage", "CMAKE_CXX_FLAGS": "--coverage -fprofile-arcs -ftest-coverage"}}
   ],
   "buildPresets": [
@@ -17,6 +18,7 @@
     {"name": "arm-c542-release", "displayName": "Build ARM Nodes (Release)", "configurePreset": "arm-c542-release"},
     {"name": "arm-m4-debug", "displayName": "Build ARM Cortex-M4 Boards (Debug)", "configurePreset": "arm-m4-debug"},
     {"name": "arm-m4-release", "displayName": "Build ARM Cortex-M4 Boards (Release)", "configurePreset": "arm-m4-release"},
+    {"name": "sil-sanitize", "displayName": "Build Host SIL (ASan and UBSan)", "configurePreset": "sil-sanitize"},
     {"name": "coverage", "displayName": "Build Host SIL (Coverage)", "configurePreset": "coverage"}
   ],
   "testPresets": [
@@ -41,6 +43,13 @@
         }
       },
       "output": {"outputOnFailure": true}
+    },
+    {
+      "name": "sil-sanitize",
+      "displayName": "Test Host SIL (ASan and UBSan)",
+      "inherits": "sil-debug",
+      "configurePreset": "sil-sanitize",
+      "execution": {"noTestsAction": "error"}
     },
     {
       "name": "coverage",

@@ -2,7 +2,7 @@
 Reusable fixtures for driving the native X19 SIL bridge server from Python tests.
 
 The SIL wire format is defined exactly once, in
-``tests/sil_companion_bridge/sil_protocol.py``.  This module only adds process
+``tools/rov_can/protocol.py``.  This module only adds process
 and socket plumbing on top of it; it never redefines packet formats.
 
 Usage from the repository root::
@@ -16,95 +16,21 @@ import os
 import signal
 import socket
 import subprocess
-import sys
 import tempfile
+import threading
 import time
 import unittest
-import weakref
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Optional
 
-# tests/sil_stimulus/sil_test_support.py -> tests/sil_stimulus -> tests -> repo root
-REPO_ROOT = Path(__file__).resolve().parents[2]
-COMPANION_BRIDGE_DIR = REPO_ROOT / "tests" / "sil_companion_bridge"
-if str(COMPANION_BRIDGE_DIR) not in sys.path:
-    sys.path.insert(0, str(COMPANION_BRIDGE_DIR))
-
-from sil_protocol import (  # noqa: E402  (path setup must precede the import)
-    CAN_ID_EMERGENCY_BREAK,
-    CAN_ID_NAV_TELEMETRY,
-    CAN_ID_SIL_OUTPUT_STATUS,
-    CAN_ID_SOLENOID_CMD,
-    CAN_ID_THRUSTER_CMD,
-    SIL_PACKET_SIZE,
-    SolenoidCommand,
-    ThrusterCommand,
-    pack_sil_can_frame,
-    read_sil_frames,
-    unpack_sil_can_frame,
-    unpack_sil_output_status,
+from tools.rov_can.pacing import command_sleep
+from tools.rov_can.protocol import pack_sil_can_frame
+from tools.rov_can.sil import (
+    SERVER_SHUTDOWN_TIMEOUT_S,
+    SERVER_START_TIMEOUT_S,
+    listener_banner,
+    server_executable,
 )
-
-SERVER_STEM = "sil_bridge_server"
-SERVER_EXE = Path(
-    os.environ.get(
-        "X19_SIL_SERVER",
-        str(REPO_ROOT / "build-native" / "tests" / (f"{SERVER_STEM}.exe" if sys.platform == "win32" else SERVER_STEM)),
-    )
-)
-SERVER_START_TIMEOUT_S = 5.0
-SERVER_SHUTDOWN_TIMEOUT_S = 2.0
-
-_BUILD_DIR_CANDIDATES = ("build-native", "build", "build-test", "build-host")
-
-# socket.socket is a C type without a __dict__, so read-ahead buffers live in a
-# weak map keyed by socket identity and disappear when the socket is closed.
-_RX_BUFFERS: "weakref.WeakKeyDictionary[socket.socket, bytearray]" = weakref.WeakKeyDictionary()
-
-__all__ = [
-    "CAN_ID_EMERGENCY_BREAK",
-    "CAN_ID_NAV_TELEMETRY",
-    "CAN_ID_SIL_OUTPUT_STATUS",
-    "CAN_ID_SOLENOID_CMD",
-    "CAN_ID_THRUSTER_CMD",
-    "REPO_ROOT",
-    "SERVER_EXE",
-    "SERVER_STEM",
-    "SIL_PACKET_SIZE",
-    "ServerBackedTestCase",
-    "SilServerProcess",
-    "SolenoidCommand",
-    "ThrusterCommand",
-    "describe_exit",
-    "free_tcp_port",
-    "pack_sil_can_frame",
-    "recv_frames",
-    "require_server_executable",
-    "send_raw_frame",
-    "server_executable",
-    "unpack_sil_can_frame",
-    "unpack_sil_output_status",
-]
-
-
-def server_executable() -> Optional[Path]:
-    """
-    Locate the native ``sil_bridge_server`` binary.
-
-    ``X19_SIL_SERVER`` wins when set.  Returns ``None`` when the binary has not
-    been built so callers can skip instead of failing spuriously.
-    """
-    configured = os.environ.get("X19_SIL_SERVER")
-    if configured:
-        candidate = Path(configured)
-        return candidate if candidate.is_file() else None
-
-    for build_dir in _BUILD_DIR_CANDIDATES:
-        for name in (f"{SERVER_STEM}.exe", SERVER_STEM):
-            candidate = REPO_ROOT / build_dir / "tests" / name
-            if candidate.is_file():
-                return candidate
-    return None
 
 
 def require_server_executable() -> Path:
@@ -115,8 +41,7 @@ def require_server_executable() -> Path:
             "Native sil_bridge_server was not found, so server-dependent SIL tests are skipped. "
             "Build it with 'cmake -B build-native -G Ninja' then "
             "'cmake --build build-native --target sil_bridge_server', or point X19_SIL_SERVER "
-            f"at an existing binary. Searched {REPO_ROOT / '<build dir>' / 'tests'} and the default "
-            f"path {SERVER_EXE}."
+            "at an existing binary."
         )
     return resolved
 
@@ -155,56 +80,91 @@ def send_raw_frame(sock: socket.socket, can_id: int, payload: bytes) -> None:
     sock.sendall(pack_sil_can_frame(can_id, payload))
 
 
-def _rx_buffer(sock: socket.socket) -> bytearray:
-    """Per-socket read-ahead buffer so partial TCP reads survive across calls."""
-    buffer = _RX_BUFFERS.get(sock)
-    if buffer is None:
-        buffer = bytearray()
-        _RX_BUFFERS[sock] = buffer
-    return buffer
-
-
-def recv_frames(sock: socket.socket, timeout: float) -> List[Tuple[int, bytes]]:
+class ThrusterSendSpy:
     """
-    Drain-window read: collect every complete SIL frame available for up to
-    ``timeout`` seconds.
+    Record attempts to send a thruster frame with their monotonic timestamps.
 
-    This is not a read-one-frame primitive.  It keeps reading until the window
-    closes, so a burst is returned in one call and an idle period costs the full
-    ``timeout``.  Return value semantics:
-
-    * Frames arrive in order, and only whole ``SIL_PACKET_SIZE`` packets are
-      returned; a trailing partial packet is retained, not emitted.
-    * An exhausted window with nothing complete yields ``[]`` so callers can
-      poll without exception handling.
-    * A closed peer ends the window early and returns whatever was collected.
-
-    Cross-call buffering: leftover bytes are kept per-socket in
-    ``_RX_BUFFERS`` (a :class:`weakref.WeakKeyDictionary`), so a frame straddling
-    two calls is reassembled.  The buffer must not be per-call; that would drop
-    the partial tail and desynchronise every later frame boundary.
-
-    Malformed stream bytes are skipped until the next valid frame header.
+    Wrapping ``_send_thruster_frame`` measures the worker's true cadence
+    without adding test-only counters to the production class.  The timestamp
+    is taken when the send is *initiated*, not when it completes, so an injected
+    send cost correctly shows up as gap rather than hiding inside it.
     """
-    buffer = _rx_buffer(sock)
-    frames: List[Tuple[int, bytes]] = []
-    deadline = time.monotonic() + max(0.0, timeout)
 
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0.0:
-            break
-        sock.settimeout(remaining)
-        try:
-            chunk = sock.recv(SIL_PACKET_SIZE * 4)
-        except (socket.timeout, TimeoutError):
-            break
-        if not chunk:
-            break
+    def __init__(self, client) -> None:
+        self._client = client
+        # Captured before the attribute is replaced, so restore() can put the
+        # real bound method back.
+        self._original = client._send_thruster_frame
+        self.delegate = self._original
+        self.times: list = []
+        self.injected_delays: list[float] = []
+        self.payloads: list = []
+        self.lock = threading.Lock()
 
-        frames.extend(read_sil_frames(buffer, chunk))
+        def spy(pwms):
+            with self.lock:
+                self.times.append(time.monotonic())
+                self.payloads.append(list(pwms))
+            return self.delegate(pwms)
 
-    return frames
+        client._send_thruster_frame = spy
+
+    def restore(self) -> None:
+        """Put the real ``_send_thruster_frame`` back on the client."""
+        self.delegate = self._original
+        self._client._send_thruster_frame = self._original
+
+    def snapshot(self):
+        with self.lock:
+            return list(self.times), list(self.payloads)
+
+    def count(self) -> int:
+        with self.lock:
+            return len(self.times)
+
+    def wait_for_count(self, minimum: int, timeout_s: float) -> bool:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if self.count() >= minimum:
+                return True
+            time.sleep(0.005)
+        return self.count() >= minimum
+
+    def quiet_for(self, duration_s: float) -> bool:
+        """True when no further frame is transmitted for ``duration_s``."""
+        before = self.count()
+        time.sleep(duration_s)
+        return self.count() == before
+
+    def inject_send_latency(self, *costs: float):
+        """
+        Alternate short and long writes while the worker sends to the live bridge.
+        Sleep releases the GIL as a blocked socket write would.
+        """
+        spy = self
+        previous = self.delegate
+
+        class _Latency:
+            def __enter__(self_inner):
+                counter = {"n": 0}
+
+                def variable(pwms):
+                    index = counter["n"]
+                    counter["n"] += 1
+                    started = time.monotonic()
+                    command_sleep(costs[index % len(costs)])  # a blocked write
+                    elapsed = time.monotonic() - started
+                    with spy.lock:
+                        spy.injected_delays.append(elapsed)
+                    return previous(pwms)
+
+                spy.delegate = variable
+                return self_inner
+
+            def __exit__(self_inner, exc_type, exc, tb):
+                spy.delegate = previous
+
+        return _Latency()
 
 
 class SilServerProcess:
@@ -239,8 +199,9 @@ class SilServerProcess:
     #: bind failure, or a crash always is.
     REPORT_TAIL_LINES = 40
 
-    def __init__(self, executable: Path, port: Optional[int] = None) -> None:
+    def __init__(self, executable: Path, port: Optional[int] = None, *, quiet: bool = False) -> None:
         self.executable = Path(executable)
+        self.quiet = quiet
         self.port = int(port) if port is not None else free_tcp_port()
         self.process: Optional[subprocess.Popen] = None
         self._log_path: Optional[Path] = None
@@ -265,9 +226,12 @@ class SilServerProcess:
         self._log_handle = os.fdopen(handle, "w", encoding="utf-8", errors="replace")
         self._retained_output = ""
 
+        command = [str(self.executable), "--port", str(self.port), "--cycles", "0"]
+        if self.quiet:
+            command.append("--quiet")
         try:
             self.process = subprocess.Popen(
-                [str(self.executable), "--port", str(self.port), "--cycles", "0"],
+                command,
                 stdout=self._log_handle,
                 stderr=subprocess.STDOUT,
             )
@@ -281,17 +245,17 @@ class SilServerProcess:
         deadline = time.monotonic() + SERVER_START_TIMEOUT_S
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
+                reason = describe_exit(self.process.returncode)
+                self.stop()
                 raise RuntimeError(
-                    f"SIL server {describe_exit(self.process.returncode)} before listening "
+                    f"SIL server {reason} before listening "
                     f"on port {self.port}. Its own output was:\n{self.server_output()}"
                 )
-            try:
-                probe = socket.create_connection(("127.0.0.1", self.port), timeout=0.1)
-            except OSError:
-                time.sleep(0.02)
-            else:
-                probe.close()
+            # Connecting as a probe would displace another dashboard on a
+            # failed bind. Only this process can write to the fixture log.
+            if any(line.strip() == listener_banner(self.port) for line in self.server_output().splitlines()):
                 return
+            time.sleep(0.01)
 
         self.stop()
         raise RuntimeError(

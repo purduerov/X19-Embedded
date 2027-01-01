@@ -5,11 +5,15 @@ CLI argument parsing and command dispatch for can_stimulus.
 from __future__ import annotations
 
 import argparse
+import math
 from typing import Callable, List, Optional, Tuple
+
+from tools.rov_can.sil import validate_port
 
 from .constants import (
     DEFAULT_SIL_HOST,
     DEFAULT_SIL_PORT,
+    ESC_ARMING_SIM_MS,
 )
 from .models import CheckResult, StimulusReport
 from .protocol import _raw_frame, int_literal
@@ -29,31 +33,27 @@ ACTION_FLAGS = (
 )
 
 
-def build_parser(
-    prog: str = "can_stimulus.py", epilog: Optional[str] = None
-) -> argparse.ArgumentParser:
-    """
-    Build the canonical parser, with the two fields a wrapper legitimately owns.
+def _tcp_port(value: str) -> int:
+    try:
+        return validate_port(int(value))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("SIL port must be from 1 through 65535") from exc
 
-    ``prog`` defaults to this file's own name and is not derived from
-    ``sys.argv[0]``: the tool is run as a script *and* imported by the tests and
-    by ``tools/node2_stimulus.py``, so an argv-derived name would read ``-c`` or
-    the wrapper's path. Pinning it is what makes the usage line name the program
-    the operator ran.
 
-    ``epilog`` and the formatter are the other half of that: a wrapper needs to
-    print its own legacy table under the canonical flags, and it gets there by
-    passing them here rather than by mutating a parser it does not own. That is
-    why there is no second parser and no monkey-patch anywhere in this file.
-    """
+def _duration(value: str) -> float:
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError("duration must be finite and non-negative")
+    return seconds
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog=prog,
+        prog="can_stimulus.py",
         description=(
             "Inject stimulus at the X19 CAN boundary and verify the result. "
             "Exits nonzero unless every requested check passed."
         ),
-        epilog=epilog,
-        formatter_class=argparse.RawDescriptionHelpFormatter if epilog else argparse.HelpFormatter,
     )
     parser.add_argument(
         "--mode",
@@ -68,8 +68,8 @@ def build_parser(
             "whatever you hand it. Both need optional hardware packages (python-can, pyserial)."
         ),
     )
-    parser.add_argument("--host", default=DEFAULT_SIL_HOST, help="SIL engine host")
-    parser.add_argument("--port", type=int, default=DEFAULT_SIL_PORT, help="SIL engine TCP port")
+    parser.add_argument("--host", default=DEFAULT_SIL_HOST, help="SIL host. Remote hosts require --attach-existing.")
+    parser.add_argument("--port", type=_tcp_port, default=DEFAULT_SIL_PORT, help="SIL engine TCP port")
     parser.add_argument("--interface", default="can0", help="python-can interface for --mode can")
     parser.add_argument("--uart-port", default="/dev/ttyUSB0", help="serial port for --mode uart")
     parser.add_argument("--baudrate", type=int, default=115200, help="baud rate for --mode uart")
@@ -77,16 +77,13 @@ def build_parser(
         "--attach-existing",
         action="store_true",
         help=(
-            "deliberately drive the engine that is already listening on the port instead of "
-            "refusing to touch an engine this run did not start. The default is to refuse, "
-            "because every check here actuates and the emergency break latches the brake of "
-            "whatever engine it reaches, for the life of that engine. Cannot be combined with "
-            "--auto."
+            "use an existing simulator for selected checks. This disconnects its current client "
+            "and can latch its emergency brake. Fails if no engine answers. Incompatible with --auto."
         ),
     )
 
     parser.add_argument("--node1-env", action="store_true", help="monitor 0x210 enclosure telemetry")
-    parser.add_argument("--node2-arm", action="store_true", help="verify the 3000 ms ESC arming gate")
+    parser.add_argument("--node2-arm", action="store_true", help=f"verify the {ESC_ARMING_SIM_MS} ms ESC arming gate")
     parser.add_argument(
         "--node2-thruster",
         nargs=2,
@@ -98,13 +95,13 @@ def build_parser(
         "--node2-all", type=int, metavar="PULSE_US", help="drive all eight thruster channels"
     )
     parser.add_argument(
-        "--node2-depth", type=float, metavar="SECONDS", help="monitor 0x200 depth telemetry"
+        "--node2-depth", type=_duration, metavar="SECONDS", help="monitor 0x200 depth telemetry"
     )
     parser.add_argument(
         "--node2-solenoid",
         type=int_literal,
         metavar="MASK",
-        help="actuate a solenoid mask (one coil per valve; decimal or 0x/0o/0b)",
+        help="wait for arming, test a mask and release (at most one coil per valve, decimal or 0x/0o/0b)",
     )
     parser.add_argument("--node3-power", action="store_true", help="monitor 0x300 power telemetry")
     parser.add_argument("--emergency-break", action="store_true", help="trip and verify the emergency brake")
@@ -113,10 +110,10 @@ def build_parser(
         action="append",
         type=_raw_frame,
         metavar="ID:HEX",
-        help="write one raw frame, for example 0x100:D405DC05DC05DC05DC05DC05DC05DC05",
+        help="write an exact ID:HEX frame. Physical CAN requires a representable CAN FD byte count",
     )
     parser.add_argument(
-        "--sniff", type=float, metavar="SECONDS", help="decode and print every frame for a while"
+        "--sniff", type=_duration, metavar="SECONDS", help="count frames and print the first five per ID"
     )
     parser.add_argument(
         "--auto", action="store_true", help="run the whole vehicle smoke sequence"

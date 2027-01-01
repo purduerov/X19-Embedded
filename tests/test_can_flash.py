@@ -2,6 +2,7 @@
 
 import binascii
 import io
+import json
 import struct
 import unittest
 import zlib
@@ -12,13 +13,19 @@ from unittest.mock import mock_open, patch
 from bootloader.tools import can_flash as flash
 
 
-def image(size=97):
-    return struct.pack("<II", 0x20020000, 0x08004009) + bytes(i % 251 for i in range(size - 8))
+def image(size=97, node=2):
+    # Match the G474 startup table and the eight-byte record before .text.
+    # 480 is also a multiple of 48, so payload lengths cover chunk edges.
+    vectors = [0x20020000] + [0x080041E1] * 117
+    for i in (7, 8, 9, 10, 13, 101):
+        vectors[i] = 0
+    header = struct.pack("<118I2sBBI", *vectors, b"G4", 1, node, 480 + size)
+    return header + bytes(i % 251 for i in range(size))
 
 
 def reply(data, **flags):
     fields = dict(arbitration_id=0x700, data=data, is_extended_id=False, is_error_frame=False,
-                  is_remote_frame=False, is_fd=True)
+                  is_remote_frame=False, is_fd=True, bitrate_switch=True, dlc=len(data))
     return SimpleNamespace(**{**fields, **flags})
 
 
@@ -96,18 +103,19 @@ class TestCanFlash(unittest.TestCase):
                 self.assertEqual(flashed, padded)
 
     def test_rejection_stops_at_each_stage_including_jump(self):
-        for op, count in ((1, 1), (2, 2), (3, 3), (8, 4), (4, 7), (5, 8)):
+        for op, count in ((1, 1), (2, 2), (3, 3), (8, 4), (4, 17), (5, 18)):
             with self.subTest(op=op):
                 bus = Receiver(reject=op)
                 self.assertFalse(self.run_flash(bus, image()))
                 self.assertEqual(len(bus.sent), count)
 
     def test_ignore_legacy_stale_or_wrong_replies_before_erase(self):
-        valid = struct.pack("<BBBBIII", 6, 2, 2, 1, 0x01234567, 0x08004000, 112)
+        valid = struct.pack("<BBBBIII", 6, 2, 2, 1, 0x01234567, 0x08004000, 592)
         bus = Receiver()
         bus.pending = [reply(b"\x06\x02"), reply(valid, is_extended_id=True), reply(valid, is_fd=False),
                        reply(valid, is_error_frame=True), reply(valid, is_remote_frame=True),
-                       reply(valid, arbitration_id=0x701)]
+                       reply(valid, arbitration_id=0x701), reply(valid, bitrate_switch=False),
+                       reply(valid, dlc=15), reply(valid, dlc=17)]
         for position in (1, 2, 3, 4, 8, 12):
             stale = bytearray(valid)
             stale[position] ^= 1
@@ -148,12 +156,90 @@ class TestCanFlash(unittest.TestCase):
             (1, struct.pack("<II", 0x20020000, 0x08001001) + bytes(24)),
             (1, struct.pack("<II", 0x20020000, 0x08004010) + bytes(24)),
             (1, struct.pack("<II", 0x20020000, 0x08004101) + bytes(24)),
+            (2, struct.pack("<II", 0x20020000, 0x08004009) + b"x"),
+            (1, image()), ("power_slab", image()), (2, image(node=1)),
+            (4, image(node=4)), ("usb_hub", image(node=4)), (True, image(node=1)),
+            (2, image()[:-1]), (2, image() + b"\xff"),
         ):
             with self.subTest(target=target, size=len(raw)):
                 bus = Receiver()
                 self.assertFalse(self.run_flash(bus, raw, target))
                 self.assertFalse(bus.closed)
                 self.assertFalse(bus.sent)
+
+    def test_invalid_vectors_and_metadata_never_open_bus(self):
+        for offset, replacement in (
+            (0, 0x20000C80), (0, 0x20020004), (4, 0x080041E0), (4, 0x080041D9),
+            (4, 0x08004241), (8, 0), (12, 0xFFFFFFFF), (16, 0x080001E1),
+            (7 * 4, 0x080041E1), (117 * 4, 0x0801FFFF),
+            (472, 0), (472, 0x02023447), (476, 0xFFFFFFFF),
+        ):
+            raw = bytearray(image())
+            struct.pack_into("<I", raw, offset, replacement)
+            with self.subTest(offset=offset, value=replacement):
+                bus = Receiver()
+                self.assertFalse(self.run_flash(bus, bytes(raw)))
+                self.assertFalse(bus.closed)
+
+    def test_boundary_size_and_every_supported_node(self):
+        for name, node in (("pi_shield", 1), ("control_board", 2), ("power_slab", 3)):
+            with self.subTest(node=node):
+                self.assertTrue(self.run_flash(Receiver(), image(node=node), name))
+        largest = image(512 * 1024 - 0x4000 - 480)
+        self.assertEqual(flash.prepare_image(largest), largest)
+        with self.assertRaises(ValueError):
+            flash.prepare_image(largest + b"\0")
+
+    def test_check_only_reports_wire_values_without_python_can(self):
+        raw = image()
+        with (
+            patch("builtins.open", mock_open(read_data=raw)),
+            patch.object(flash, "can", None),
+            patch.object(flash, "flash_node", side_effect=AssertionError("transfer attempted")),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(flash.main(["--node-id", "0x02", "--check-only", "--json", "test.bin"]), 0)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["node"], 2)
+        self.assertEqual(report["raw_bytes"], 577)
+        self.assertEqual(report["wire_bytes"], 592)
+        self.assertEqual(report["chunks"], 13)
+        self.assertEqual(report["crc32"], zlib.crc32(raw + b"\xff" * 15))
+
+    def test_cli_rejects_ambiguous_targets_interfaces_and_paths(self):
+        for args in (
+            ["image.bin", "--bin", "other.bin"], ["--bin", "one.bin", "--bin", "two.bin"],
+            ["image.bin", "--node-id", "3"], ["image.bin", "--channel", "can0", "--interface", "can1"],
+            ["image.bin", "--json"], ["image.bin", "--check"],
+        ):
+            with self.subTest(args=args), patch.object(flash, "flash_node") as program:
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    flash.main(["--target", "control_board", *args])
+                self.assertEqual(error.exception.code, 2)
+                program.assert_not_called()
+
+    def test_failed_preflight_never_opens_an_interface_or_emits_a_report(self):
+        missing = mock_open()
+        missing.side_effect = FileNotFoundError("missing")
+        for fail in (mock_open(read_data=image(node=3)), mock_open(read_data=image()[:-1]), missing):
+            with (
+                patch("builtins.open", fail),
+                patch.object(flash, "can") as can,
+                patch.object(flash, "flash_node") as program,
+                redirect_stderr(io.StringIO()) as err,
+                redirect_stdout(io.StringIO()) as out,
+            ):
+                self.assertEqual(flash.main(["--target", "2", "--check-only", "--bin", "file", "--json"]), 1)
+                program.assert_not_called()
+                can.Bus.assert_not_called()
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("Invalid target or firmware", err.getvalue())
+
+    def test_explicit_transfer_dispatches_only_once(self):
+        with patch.object(flash, "flash_node", return_value=True) as program:
+            args = ["--channel", "test0", "--target", "pi_shield", "--bin", "image.bin"]
+            self.assertEqual(flash.main(args), 0)
+            program.assert_called_once_with("test0", "pi_shield", "image.bin")
 
 
 if __name__ == "__main__":

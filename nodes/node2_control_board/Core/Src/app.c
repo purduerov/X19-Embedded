@@ -16,14 +16,12 @@
 #include "ms5837.h"
 #include "rov_can_protocol.h"
 #include "rov_parameters.h"
-#include "rov_pwm_ramp.h"
 #include "rov_safety.h"
+#include "rov_throttle_ramp.h"
 #include "rov_timesync.h"
 #include "safety_service.h"
 #include <math.h>
 #include <string.h>
-
-#define ESC_ARMING_TIME_MS 3000U
 
 typedef enum { ESC_STATE_BOOT, ESC_STATE_ARMING, ESC_STATE_ACTIVE, ESC_STATE_DISARMED } esc_state_t;
 
@@ -43,6 +41,7 @@ static uint32_t g_last_nav_time = 0;
 static uint32_t g_last_ramp_time = 0;
 static bool g_can_ready = false;
 static can_recovery_t g_can_recovery;
+static bool g_discard_queued_motion;
 static bool g_dshot_ready = false;
 
 static void node2_force_thrusters_stop(void) {
@@ -66,6 +65,10 @@ static void node2_latch_emergency(void) {
     node2_force_neutral();
 }
 
+static bool node2_accepts_motion(void) {
+    return g_esc_state == ESC_STATE_ACTIVE && !g_safety_state.emergency_break_active && !g_discard_queued_motion;
+}
+
 void node2_app_init(void) {
     bsp_init();
     safety_service_init();
@@ -73,6 +76,7 @@ void node2_app_init(void) {
     rov_timesync_init(&g_timesync);
 
     g_can_recovery = (can_recovery_t){0};
+    g_discard_queued_motion = false;
     g_can_ready = can_init(CAN_RX_CONTROL_BOARD);
     g_dshot_ready = bsp_dshot_init();
     actuator_service_init();
@@ -108,38 +112,46 @@ void node2_app_step(void) {
 
     can_service_bus_off(&g_can_recovery, current_time);
 
-    if (g_esc_state == ESC_STATE_ARMING && (uint32_t)(current_time - g_esc_arming_start_ms) >= ESC_ARMING_TIME_MS) {
+    if (g_esc_state == ESC_STATE_ARMING && (uint32_t)(current_time - g_esc_arming_start_ms) >= ROV_ESC_ARMING_TIME_MS) {
         g_esc_state = ESC_STATE_ACTIVE;
         g_last_ramp_time = current_time;
     }
 
-    /* A queued command must not hide a timeout during a delayed loop iteration. */
-    if (g_esc_state == ESC_STATE_ACTIVE && g_safety_state.heartbeat_initialized &&
+    /* A queued heartbeat can start the next ramp. Keep the timeout visible
+     * for this whole step, including any valve requests behind that heartbeat. */
+    const bool watchdog_stop =
+        g_esc_state == ESC_STATE_ACTIVE && g_safety_state.heartbeat_initialized &&
         rov_safety_is_heartbeat_lost(&g_safety_state, current_time) &&
-        (!g_safety_state.watchdog_expired || current_time - g_last_ramp_time > ROV_HEARTBEAT_TIMEOUT_MS)) {
+        (!g_safety_state.watchdog_expired || current_time - g_last_ramp_time > ROV_HEARTBEAT_TIMEOUT_MS);
+    if (watchdog_stop) {
         g_safety_state.watchdog_expired = true;
         node2_force_neutral();
         g_last_ramp_time = current_time;
     }
 
-    /* A controller fault invalidates motion immediately. Drain any old
-     * command frames while offline but still honor a pending safety alert. */
-    if (g_can_recovery.offline)
-        g_safety_state.heartbeat_initialized = false;
-
     uint32_t rx_id;
     uint8_t rx_data[64];
     uint8_t rx_len;
+    uint16_t pending_coils = 0U;
+    bool drained = false;
 
-    for (uint32_t frame_budget = 0; frame_budget < 32U && can_receive(&rx_id, rx_data, &rx_len); frame_budget++) {
+    for (uint32_t frame_budget = 0; frame_budget < 32U; frame_budget++) {
+        can_poll_result_t result = can_poll(&rx_id, rx_data, &rx_len);
+        if (result == CAN_POLL_EMPTY) {
+            drained = true;
+            break;
+        }
+        if (result == CAN_POLL_IGNORED)
+            continue;
+        if (result != CAN_POLL_FRAME)
+            break;
         if (rx_len >= 2U && ((rx_id == ROV_CAN_ID_EMERGENCY_BREAK && rx_data[0] == 0xAA && rx_data[1] == 0x55) ||
                              (rx_id == ROV_CAN_ID_EFUSE_FAULT_ALERT && rx_data[0] == 0xEF && rx_data[1] == 0x01))) {
             node2_latch_emergency();
         } else if (g_can_recovery.offline) {
             continue;
         } else if (rx_id == ROV_CAN_ID_THRUSTER_CMD) {
-            /* Thruster commands are accepted only after ESC arming completes */
-            if ((g_esc_state == ESC_STATE_ACTIVE) && (!g_safety_state.emergency_break_active)) {
+            if (node2_accepts_motion()) {
                 rov_thruster_cmd_t cmd;
 
                 if (rov_can_unpack_thruster_cmd(rx_data, rx_len, &cmd) == ROV_OK) {
@@ -149,13 +161,15 @@ void node2_app_step(void) {
             }
         } else if (rx_id == ROV_CAN_ID_SOLENOID_CMD) {
             rov_solenoid_cmd_t sol;
-            if (g_esc_state == ESC_STATE_ACTIVE && !g_safety_state.emergency_break_active &&
-                !rov_safety_is_heartbeat_lost(&g_safety_state, current_time) &&
+            /* Release immediately. Delay any assertion until later frames,
+             * controller errors and the DShot service have been checked. */
+            pending_coils = 0U;
+            if (node2_accepts_motion() && !rov_safety_is_heartbeat_lost(&g_safety_state, current_time) &&
                 rov_can_unpack_solenoid_cmd(rx_data, rx_len, &sol) == ROV_OK) {
-                solenoid_set_mask(sol.solenoid_mask);
-            } else {
-                solenoid_set_mask(0);
+                pending_coils = sol.solenoid_mask;
             }
+            if (pending_coils == 0U)
+                solenoid_set_mask(0);
         } else if (rx_id == ROV_CAN_ID_TIME_SYNC_MASTER) {
             rov_time_sync_master_t sync_msg;
             if (rov_can_unpack_time_sync_master(rx_data, rx_len, &sync_msg) == ROV_OK) {
@@ -184,6 +198,13 @@ void node2_app_step(void) {
         }
     }
 
+    /* A failed read or exhausted budget can leave a stop behind motion.
+     * Invalidate the whole batch. Discard further motion until both FIFOs
+     * are observed empty online, including across arming and recovery. */
+    g_discard_queued_motion = !drained || g_can_recovery.offline;
+    if (g_discard_queued_motion)
+        g_safety_state.heartbeat_initialized = false;
+
     /* Check heartbeat timeout: if no thruster command in 250 ms, cut to stop (auto-recovers) */
     bool heartbeat_lost = rov_safety_is_heartbeat_lost(&g_safety_state, current_time);
     if (g_esc_state != ESC_STATE_ACTIVE || heartbeat_lost) {
@@ -210,6 +231,8 @@ void node2_app_step(void) {
     if (g_esc_state != ESC_STATE_DISARMED && !bsp_dshot_service()) {
         node2_latch_emergency();
     }
+    if (pending_coils != 0U && !watchdog_stop && node2_accepts_motion() && !heartbeat_lost)
+        solenoid_set_mask(pending_coils);
 
     /* 100 Hz Navigation Telemetry Stream (0x200) */
     if (current_time - g_last_nav_time >= (1000 / ROV_NAV_TELEMETRY_FREQ_HZ)) {
@@ -263,8 +286,8 @@ void node2_app_step(void) {
     }
 }
 
-#ifndef ROV_UNIT_TEST
-__attribute__((weak)) void app_main(void) {
+#if !defined(ROV_UNIT_TEST) && !defined(X19_RND_SELECTOR)
+void app_main(void) {
     node2_app_init();
     while (1) {
         node2_app_step();

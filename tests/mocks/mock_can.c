@@ -20,6 +20,8 @@ typedef struct {
     mock_can_fifo_t safety;
     can_rx_mode_t rx_mode;
     bool is_bus_off;
+    bool rx_fail;
+    unsigned reads_until_failure;
     bool tx_fail;
 } mock_node_bus_state_t;
 
@@ -85,8 +87,13 @@ static bool enqueue_node_frame(uint8_t node_idx, const mock_can_frame_t *frame) 
     return true;
 }
 
+static bool valid_frame_arguments(uint32_t id, const uint8_t *data, uint8_t len) {
+    /* Keep the exact test length so malformed DLCs can exercise the decoder. */
+    return id <= 0x7FFU && data != NULL && len <= MOCK_CAN_MAX_FRAME_SIZE;
+}
+
 bool mock_can_inject_node_rx(rov_node_id_t target_node, uint32_t id, const uint8_t *data, uint8_t len) {
-    if (len > MOCK_CAN_MAX_FRAME_SIZE) {
+    if (!valid_frame_arguments(id, data, len)) {
         return false;
     }
     mock_can_frame_t frame;
@@ -95,9 +102,7 @@ bool mock_can_inject_node_rx(rov_node_id_t target_node, uint32_t id, const uint8
     frame.len = len;
     frame.sender = ROV_NODE_BROADCAST;
     frame.timestamp_ms = time_get_ms();
-    if (data && len > 0) {
-        memcpy(frame.data, data, len);
-    }
+    memcpy(frame.data, data, len);
     return enqueue_node_frame(node_to_index(target_node), &frame);
 }
 
@@ -157,10 +162,20 @@ uint32_t mock_can_count_tx_by_id(uint32_t target_id) {
 
 void mock_can_set_bus_off(bool bus_off) {
     uint8_t cur_idx = node_to_index(g_current_node);
+    /* New traffic is blocked by enqueue_node_frame. Leave both queues
+     * intact so the application has to handle pre-fault traffic. */
     g_nodes[cur_idx].is_bus_off = bus_off;
-    /* A pending stop is still actionable. Old motion commands are not. */
-    if (bus_off)
-        g_nodes[cur_idx].normal.count = 0U;
+}
+
+void mock_can_set_rx_fail(bool fail) {
+    mock_node_bus_state_t *st = &g_nodes[node_to_index(g_current_node)];
+    st->rx_fail = fail;
+    st->reads_until_failure = 0;
+}
+
+void mock_can_fail_rx_after(unsigned frames) {
+    mock_can_set_rx_fail(true);
+    g_nodes[node_to_index(g_current_node)].reads_until_failure = frames;
 }
 
 void mock_can_set_tx_fail(bool fail) {
@@ -189,7 +204,7 @@ bool can_send(uint32_t id, const uint8_t *data, uint8_t len) {
     if (g_nodes[cur_idx].tx_fail) {
         return false;
     }
-    if (len > MOCK_CAN_MAX_FRAME_SIZE) {
+    if (!valid_frame_arguments(id, data, len)) {
         return false;
     }
 
@@ -205,9 +220,7 @@ bool can_send(uint32_t id, const uint8_t *data, uint8_t len) {
     frame.len = len;
     frame.sender = g_current_node;
     frame.timestamp_ms = time_get_ms();
-    if (data && len > 0) {
-        memcpy(frame.data, data, len);
-    }
+    memcpy(frame.data, data, len);
 
     /* Record in bus history */
     uint32_t hist_idx = g_total_tx_count % MOCK_CAN_HISTORY_SIZE;
@@ -229,27 +242,37 @@ bool can_send_emergency(uint32_t id, const uint8_t *data, uint8_t len) {
     return can_send(id, data, len);
 }
 
-bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
+can_poll_result_t can_poll(uint32_t *id, uint8_t *data, uint8_t *len) {
+    if (!id || !data || !len) {
+        return CAN_POLL_ERROR;
+    }
     uint8_t cur_idx = node_to_index(g_current_node);
     mock_node_bus_state_t *st = &g_nodes[cur_idx];
-    /* Only frames received before the fault can remain in the safety FIFO. */
+    /* Stops take priority even when reading a backlog during bus-off. */
     mock_can_fifo_t *fifo = st->safety.count ? &st->safety : &st->normal;
     if (fifo->count == 0) {
-        return false;
+        return CAN_POLL_EMPTY;
+    }
+    if (st->rx_fail) {
+        if (st->reads_until_failure == 0)
+            return CAN_POLL_ERROR;
+        --st->reads_until_failure;
     }
 
     mock_can_frame_t *frame = &fifo->queue[fifo->head];
-    if (id)
-        *id = frame->id;
-    if (len)
-        *len = frame->len;
-    if (data && frame->len > 0) {
-        memcpy(data, frame->data, frame->len);
-    }
+    *id = frame->id;
+    *len = frame->len;
+    memcpy(data, frame->data, frame->len);
 
     fifo->head = (fifo->head + 1) % MOCK_CAN_QUEUE_SIZE;
     fifo->count--;
-    return true;
+    return CAN_POLL_FRAME;
+}
+
+/* The mock models bus-off but has no hardware error counters. */
+bool can_get_diagnostics(can_diagnostics_t *diag) {
+    (void)diag;
+    return false;
 }
 
 bool can_is_bus_off(void) {

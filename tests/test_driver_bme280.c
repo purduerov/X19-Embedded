@@ -305,6 +305,82 @@ static void test_compensation(void) {
     assert(dev.pressure_hpa > 1006.4f && dev.pressure_hpa < 1006.7f);
 }
 
+static void test_signed_humidity_trim(void) {
+    bme280_dev_t dev;
+    setup_bme280();
+    for (uint32_t raw = 0; raw <= UINT16_MAX; ++raw) {
+        /* H2 is little endian. H4 and H5 share one byte but have independent signs. */
+        uint32_t h4 = raw % 4096U;
+        uint32_t h5 = raw / 16U;
+        uint32_t h6 = raw % 256U;
+        uint8_t trim[] = {(uint8_t)raw,
+                          (uint8_t)(raw / 256U),
+                          0U,
+                          (uint8_t)(h4 / 16U),
+                          (uint8_t)(16U * (h5 % 16U) + h4 % 16U),
+                          (uint8_t)(h5 / 16U),
+                          (uint8_t)h6};
+        mock_bsp_i2c_set_regs(BME280_TEST_ADDR, BME280_REG_CALIB26, trim, sizeof(trim));
+        assert(bme280_init(&dev, bsp_i2c_bus()) == ROV_OK);
+        assert(dev.calib.dig_H2 == (int32_t)raw - (raw >= 32768U ? 65536 : 0));
+        assert(dev.calib.dig_H4 == (int32_t)h4 - (h4 >= 2048U ? 4096 : 0));
+        assert(dev.calib.dig_H5 == (int32_t)h5 - (h5 >= 2048U ? 4096 : 0));
+        assert(dev.calib.dig_H6 == (int32_t)h6 - (h6 >= 128U ? 256 : 0));
+    }
+}
+
+static void test_negative_trim_coefficients(void) {
+    bme280_dev_t dev;
+    uint8_t signed_humidity[] = {0x80u, 0xF1u, 0xFFu};
+    uint8_t trim[2];
+    setup_bme280();
+    setup_measurement();
+    mock_bsp_i2c_set_regs(BME280_TEST_ADDR, BME280_REG_CALIB26 + 3u, signed_humidity, sizeof(signed_humidity));
+    write_s16_le(trim, -2855);
+    mock_bsp_i2c_set_regs(BME280_TEST_ADDR, BME280_REG_CALIB00 + 12u, trim, sizeof(trim));
+    write_s16_le(trim, -15500);
+    mock_bsp_i2c_set_regs(BME280_TEST_ADDR, BME280_REG_CALIB00 + 18u, trim, sizeof(trim));
+
+    assert(bme280_init(&dev, bsp_i2c_bus()) == ROV_OK);
+    assert(dev.calib.dig_H4 == -2047 && dev.calib.dig_H5 == -1);
+    assert(bme280_read_all(&dev) == ROV_OK);
+    /* Integer reference with the P4 and P7 signs reversed gives Q24.8 = 29319432. */
+    assert(fabsf(dev.pressure_hpa - 1145.2903f) < 0.001f);
+}
+
+static void test_corrupt_trim_rejects_unrepresentable_pressure(void) {
+    bme280_dev_t dev;
+    setup_bme280();
+    setup_measurement();
+    assert(bme280_init(&dev, bsp_i2c_bus()) == ROV_OK);
+    assert(bme280_read_all(&dev) == ROV_OK);
+    const bme280_dev_t previous = dev;
+
+    /* A tiny divisor would overflow the quadratic pressure correction. */
+    dev.calib.dig_P1 = 1;
+    mock_bsp_i2c_set_reg(BME280_TEST_ADDR, BME280_REG_DATA + 3u, 0x70u);
+    assert(bme280_read_all(&dev) == ROV_ERROR);
+
+    /* Exercise extreme 20-bit ADC and 16-bit trim products. */
+    uint8_t hot[] = {0xFFu, 0xFFu, 0xF0u};
+    mock_bsp_i2c_set_regs(BME280_TEST_ADDR, BME280_REG_DATA + 3u, hot, sizeof(hot));
+    dev.calib.dig_T1 = 1;
+    dev.calib.dig_T2 = INT16_MAX;
+    dev.calib.dig_T3 = INT16_MAX;
+    dev.calib.dig_P1 = UINT16_MAX;
+    dev.calib.dig_P3 = INT16_MAX;
+    assert(bme280_read_all(&dev) == ROV_ERROR);
+    dev.calib.dig_P3 = 0;
+    dev.calib.dig_P2 = 0;
+    dev.calib.dig_P6 = INT16_MIN;
+    assert(bme280_read_all(&dev) == ROV_ERROR);
+
+    assert(dev.t_fine == previous.t_fine);
+    assert(dev.temperature_c == previous.temperature_c);
+    assert(dev.pressure_hpa == previous.pressure_hpa);
+    assert(dev.humidity_pct == previous.humidity_pct);
+}
+
 /*
  * Verify humidity against a published vector rather than against its own clamp.
  *
@@ -448,6 +524,16 @@ static void test_power_on_sentinel_is_rejected(void) {
     uint8_t hum_sentinel[2] = {0x80u, 0x00u};
     mock_bsp_i2c_set_regs(BME280_TEST_ADDR, BME280_REG_DATA + 6u, hum_sentinel, sizeof(hum_sentinel));
     assert(bme280_read_all(&dev) != ROV_OK);
+    assert(!mock_bme280_get_modelled_reading(BME280_TEST_ADDR, NULL, NULL, NULL));
+
+    /* With the model's trim this lies between 0x8000 and 0x8001. A completed
+     * measurement must use the neighbouring code instead of the sentinel. */
+    mock_bme280_present(BME280_TEST_ADDR);
+    mock_bme280_set_reading(BME280_TEST_ADDR, 1013.25f, 62.914f, 25.08f);
+    assert(mock_bme280_get_modelled_reading(BME280_TEST_ADDR, NULL, NULL, NULL));
+    assert(bme280_init(&dev, bsp_i2c_bus()) == ROV_OK);
+    assert(bme280_read_all(&dev) == ROV_OK);
+    assert(fabsf(dev.humidity_pct - 62.914f) < 0.01f);
 }
 
 /*
@@ -527,6 +613,9 @@ void test_bme280_driver(void) {
     test_wrong_chip_id();
     test_invalid_calibration();
     test_compensation();
+    test_signed_humidity_trim();
+    test_negative_trim_coefficients();
+    test_corrupt_trim_rejects_unrepresentable_pressure();
     test_humidity_reference_vector();
     test_subzero_temperature_and_signed_t_fine();
     test_humidity_is_monotonic_across_the_threshold();

@@ -6,9 +6,9 @@
  * calibration trimming readouts, and live temperature, pressure, and humidity
  * compensation.
  *
- * Usage:
- *   python rov.py run sandbox/test_bme280.c -b f411
- *   python rov.py run sandbox/test_bme280.c -b g474
+ * Offline builds
+ *   python rov.py build sandbox/test_bme280.c -b f411
+ *   python rov.py build sandbox/test_bme280.c -b g474
  */
 
 #include "bme280.h"

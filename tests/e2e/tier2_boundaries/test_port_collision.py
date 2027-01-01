@@ -2,13 +2,15 @@
 
 Tests network error recovery, TCP port collisions, refused connections, and socket timeouts
 for the SIL TCP CAN bridge transport.
-Authoritative source: ORIGINAL_REQUEST.md § R4, PROJECT.md § Boundary Cases.
 """
 
 from __future__ import annotations
 
 import socket
 import unittest
+from unittest.mock import patch
+
+from tools.rov_can.transport import SilTcpTransport
 
 from tests.e2e.e2e_context import (
     MockSilTcpServer,
@@ -71,15 +73,11 @@ class TestPortCollision(unittest.TestCase):
         client.close()
 
     def test_socket_connect_timeout_behavior(self):
-        """Verify: Short connection timeout to non-responsive endpoint triggers TimeoutError."""
-        client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        client.settimeout(0.1)
-        # 192.0.2.1 is TEST-NET-1 (non-routable documentation network)
-        try:
-            with self.assertRaises((TimeoutError, OSError)):
-                client.connect(("192.0.2.1", 8765))
-        finally:
-            client.close()
+        """Verify the production transport forwards the timeout and reports a stalled peer."""
+        with patch.object(socket, "create_connection", side_effect=TimeoutError("timed out")) as connect:
+            with self.assertRaisesRegex(RuntimeError, "127.0.0.1:8765.*timed out"):
+                SilTcpTransport("127.0.0.1", 8765, connect_timeout_s=0.1)
+            connect.assert_called_once_with(("127.0.0.1", 8765), timeout=0.1)
 
 
 if __name__ == "__main__":

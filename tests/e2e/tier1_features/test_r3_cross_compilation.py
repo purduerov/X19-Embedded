@@ -1,14 +1,15 @@
 """Tier 1 Feature Coverage: R3 Hardware Target Cross-Compilation.
 
-Tests that all active hardware targets (g474, f411, stm32c5) cross-compile cleanly
+Tests that all active hardware targets (g474, f411, f446, stm32c5_mx2) cross-compile cleanly
 into valid 32-bit ARM ELF binaries.
-Authoritative source: ORIGINAL_REQUEST.md § R3, PROJECT.md § Feature 3.
 """
 
 from __future__ import annotations
 
-import os
+import json
 import struct
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -43,70 +44,99 @@ def _verify_arm_elf(path: Path) -> tuple[bool, str]:
     return True, "Valid ARM ELF"
 
 
-def _is_stm32c5_target_ready() -> bool:
-    """Check if Milestone 1 has completed the stm32c5 target."""
-    c5_dir = REPO_ROOT / "boards" / "stm32c5"
-    if not (c5_dir / "CMakeLists.txt").is_file():
-        return False
-    # Check if target is recognized by CMake
-    res = run_rov_cli(["build", "-b", "stm32c5"])
-    return res.returncode == 0
-
-
 class TestR3CrossCompilation(unittest.TestCase):
     """Verify clean cross-compilation for all active vehicle and bench targets."""
 
-    def test_r3_cross_compile_f411_produces_valid_elf(self):
-        """Verify: python rov.py build -b f411 compiles a valid ARM ELF binary."""
-        res = run_rov_cli(["build", "-b", "f411"])
-        self.assertEqual(res.returncode, 0, f"Build f411 failed:\n{res.stderr}\n{res.stdout}")
-        self.assertIn("[SUCCESS]", res.stdout)
+    @staticmethod
+    def _configure(preset: str, directory: str, *options: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["cmake", "--preset", preset, "-B", directory, *options],
+            cwd=REPO_ROOT, capture_output=True, text=True, timeout=60,
+        )
 
-        cfg = load_config()
-        bin_rel = cfg["nodes"]["pi_shield"]["binary_f411"]
-        elf_path = REPO_ROOT / bin_rel
-        is_valid, reason = _verify_arm_elf(elf_path)
-        self.assertTrue(is_valid, f"F411 binary at {bin_rel} is not valid: {reason}")
+    def test_r3_reusing_an_arm_build_tree_cannot_switch_processors(self):
+        for first, second in (("arm-m4-debug", "arm-c542-debug"), ("arm-c542-release", "arm-m4-release")):
+            with self.subTest(first=first), tempfile.TemporaryDirectory(prefix="arm build ") as tmp:
+                initial = self._configure(first, tmp)
+                self.assertEqual(initial.returncode, 0, initial.stderr)
+                keep = Path(tmp) / "previous-result"
+                keep.write_bytes(b"preserve")
+                changed = self._configure(second, tmp)
+                self.assertNotEqual(changed.returncode, 0, changed.stdout)
+                self.assertIn("CMAKE_C_FLAGS", changed.stderr)
+                self.assertIn("fresh build directory", " ".join(changed.stderr.split()))
+                self.assertEqual(keep.read_bytes(), b"preserve")
+                restored = self._configure(first, tmp)
+                self.assertEqual(restored.returncode, 0, restored.stderr)
+
+    def test_r3_reject_conflicting_flags_and_misplaced_vehicle_images(self):
+        for option, marker in (
+            ("-DCMAKE_ASM_FLAGS_DEBUG=-mcpu=cortex-m33", "CMAKE_ASM_FLAGS"),
+            ("-DCMAKE_EXE_LINKER_FLAGS=-mfpu=fpv5-sp-d16", "CMAKE_EXE_LINKER_FLAGS"),
+            ("-DCMAKE_C_FLAGS_DEBUG=-mfloat-abi=softfp", "CMAKE_C_FLAGS"),
+            ("-DX19_ARM_FPU=fpv5-sp-d16", "fpv4-sp-d16"),
+            ("-DX19_BUILD_NODE1_ROOT=ON", "C542"),
+            ("-DX19_BUILD_NODE3_ROOT=ON", "C542"),
+        ):
+            with self.subTest(option=option), tempfile.TemporaryDirectory() as tmp:
+                # Prime CMake's toolchain probes before disturbing a cached flag.
+                initial = self._configure("arm-m4-debug", tmp)
+                self.assertEqual(initial.returncode, 0, initial.stderr)
+                result = self._configure("arm-m4-debug", tmp, option)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(marker, result.stderr)
+
+    def _check_bench(self, board: str, node: str, profile: str = "debug") -> None:
+        res = run_rov_cli(["build", "-b", board, "-p", profile])
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        binary = load_config()["nodes"][node][f"binary_{board}"]
+        if profile == "release":
+            binary = binary.replace("arm-m4-debug/", "arm-m4-release/")
+        elf = REPO_ROOT / binary
+        self.assertIn(str(elf), res.stdout.splitlines()[-1])
+        valid, reason = _verify_arm_elf(elf)
+        self.assertTrue(valid, f"{board} {profile} image at {elf} failed: {reason}")
+
+    def test_r3_cross_compile_f411_produces_valid_elf(self):
+        self._check_bench("f411", "pi_shield")
+
+    def test_r3_cross_compile_f446_produces_valid_elf(self):
+        self._check_bench("f446", "pi_shield")
 
     def test_r3_cross_compile_g474_produces_valid_elf(self):
-        """Verify: python rov.py build -b g474 compiles a valid ARM ELF binary."""
-        res = run_rov_cli(["build", "-b", "g474"])
-        self.assertEqual(res.returncode, 0, f"Build g474 failed:\n{res.stderr}\n{res.stdout}")
-        self.assertIn("[SUCCESS]", res.stdout)
-
-        cfg = load_config()
-        bin_rel = cfg["nodes"]["control_board"]["binary_g474"]
-        elf_path = REPO_ROOT / bin_rel
-        is_valid, reason = _verify_arm_elf(elf_path)
-        self.assertTrue(is_valid, f"G474 binary at {bin_rel} is not valid: {reason}")
+        self._check_bench("g474", "control_board")
+        elf = REPO_ROOT / load_config()["nodes"]["control_board"]["binary_g474"]
+        wrong_core = subprocess.run(
+            ["cmake", "-DPROFILE=c542", "-DNODE=2", f"-DIMAGE={elf}",
+             "-P", str(REPO_ROOT / "cmake/check_firmware_symbols.cmake")],
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertNotEqual(wrong_core.returncode, 0)
+        self.assertIn("armv8-m.main", wrong_core.stderr)
 
     def test_r3_cross_compile_stm32c5_produces_valid_elf(self):
-        """Verify: python rov.py build -b stm32c5 compiles production STM32C5 binary."""
-        if not _is_stm32c5_target_ready() and os.environ.get("ROV_E2E_STRICT") != "1":
-            self.skipTest("Pending Milestone M1: STM32C5 Target Decoupling & Scaffolding")
-
-        res = run_rov_cli(["build", "-b", "stm32c5"])
-        self.assertEqual(res.returncode, 0, f"Build stm32c5 failed:\n{res.stderr}\n{res.stdout}")
-        self.assertIn("[SUCCESS]", res.stdout)
-
-        found_elfs = list((REPO_ROOT / "build/arm-c542-debug").glob("**/*stm32c5*.elf"))
-        self.assertGreater(len(found_elfs), 0, "Must generate at least one stm32c5 ELF binary")
-        is_valid, reason = _verify_arm_elf(found_elfs[0])
-        self.assertTrue(is_valid, f"STM32C5 binary is not valid: {reason}")
+        """Build the actual CubeMX2 vehicle project and check its declared image."""
+        project = REPO_ROOT / "boards/stm32c5_mx2"
+        if not all((project / p).is_dir() for p in ("arch/cmsis", "stm32c5xx_dfp", "stm32c5xx_drivers", "utilities/syscalls")):
+            self.skipTest("C542 vendor packs missing. See docs/cubemx2_workflow.md")
+        res = run_rov_cli(["build", "control_board", "-b", "stm32c5_mx2"], timeout=180)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        elf_path = REPO_ROOT / load_config()["nodes"]["control_board"]["binary_stm32c5_mx2"]
+        is_valid, reason = _verify_arm_elf(elf_path)
+        self.assertTrue(is_valid, f"C542 image at {elf_path} failed: {reason}")
 
     def test_r3_cross_compile_release_profile(self):
-        """Verify: python rov.py build -b f411 -p release compiles with release profile."""
-        res = run_rov_cli(["build", "-b", "f411", "-p", "release"])
-        self.assertEqual(res.returncode, 0, f"Release build failed:\n{res.stderr}\n{res.stdout}")
-        self.assertIn("[SUCCESS]", res.stdout)
+        self._check_bench("f411", "pi_shield", "release")
 
     def test_r3_toolchain_prerequisites_check(self):
-        """Verify: check command validates arm-none-eabi-gcc and cmake availability."""
-        res = run_rov_cli(["check"])
-        self.assertEqual(res.returncode, 0, f"Prerequisites check failed:\n{res.stderr}\n{res.stdout}")
-        self.assertIn("arm-none-eabi-gcc", res.stdout)
-        self.assertIn("cmake", res.stdout)
-        self.assertIn("ninja", res.stdout)
+        res = run_rov_cli(["check", "--build-only", "--json"])
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        report = json.loads(res.stdout)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["scope"], "build")
+        for tool in ("arm-none-eabi-gcc", "arm-none-eabi-nm", "cmake", "ninja", "clang++"):
+            self.assertTrue(report["tools"][tool]["ok"])
+        self.assertNotIn("STM32_Programmer_CLI", report["tools"])
 
 
 if __name__ == "__main__":

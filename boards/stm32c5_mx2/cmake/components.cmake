@@ -50,5 +50,15 @@ add_subdirectory(stm32c5xx_dfp)
 add_subdirectory(stm32c5xx_drivers)
 add_subdirectory(utilities/syscalls)
 add_subdirectory(generated/hal)
-add_subdirectory(generated/utilities)
-target_link_libraries(${CMAKE_PROJECT_NAME} generated_STMicroelectronics_stm32c5xx_hal_drivers_0_0_1 generated_STMicroelectronics_syscalls_2_0_0 STMicroelectronics_CMSIS_6_4_0 STMicroelectronics_stm32c5xx_dfp_2_2_0 STMicroelectronics_stm32c5xx_hal_drivers_2_2_0 STMicroelectronics_syscalls_2_0_2)
+# The repository excludes generated/utilities along with the vendor packs.
+# In standalone mode both translation units come directly from the ST pack.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated/utilities/CMakeLists.txt")
+  add_subdirectory(generated/utilities)
+  target_link_libraries(${CMAKE_PROJECT_NAME} generated_STMicroelectronics_syscalls_2_0_0)
+elseif("Cvendor:STMicroelectronics#Cclass:Utility#Cgroup:syscalls#Cvariant:Standalone syscalls#Cversion:1.0.0" IN_LIST CMSIS_COMPONENTS_LIST AND
+       "Cvendor:STMicroelectronics#Cclass:Utility#Cgroup:sysmem#Cvariant:Standalone sysmem#Cversion:1.0.0" IN_LIST CMSIS_COMPONENTS_LIST)
+  message(STATUS "Using standalone syscalls and sysmem from the ST pack")
+else()
+  message(FATAL_ERROR "Regenerate CubeMX2 utility sources for the selected syscalls configuration")
+endif()
+target_link_libraries(${CMAKE_PROJECT_NAME} generated_STMicroelectronics_stm32c5xx_hal_drivers_0_0_1 STMicroelectronics_CMSIS_6_4_0 STMicroelectronics_stm32c5xx_dfp_2_2_0 STMicroelectronics_stm32c5xx_hal_drivers_2_2_0 STMicroelectronics_syscalls_2_0_2)

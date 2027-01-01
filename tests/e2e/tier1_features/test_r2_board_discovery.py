@@ -3,11 +3,11 @@
 Tests that any board or dedicated test configuration with an .ioc file placed inside
 boards/<board_name>/ is automatically discovered by the build system and CLI without
 requiring manual edits to rov.toml.
-Authoritative source: ORIGINAL_REQUEST.md § R2, PROJECT.md § Feature 7 & 8.
 """
 
 from __future__ import annotations
 
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -15,6 +15,7 @@ from tests.e2e.e2e_context import (
     REPO_ROOT,
     VALID_SCRATCH_C,
     run_rov_cli,
+    scaffold_offline,
     temp_board,
     temp_scratch_file,
 )
@@ -86,15 +87,39 @@ class TestR2BoardDiscovery(unittest.TestCase):
         lookup, unique_paths = discover_ioc_targets()
         self.assertGreater(len(unique_paths), 0, "Must discover at least baseline .ioc targets")
 
-        # Baseline boards must be present in lookup
-        for baseline in ("f411", "g474"):
+        # The shared F4 directory only contains an F446 CubeMX project.
+        self.assertNotIn("f411", lookup)
+        for baseline in ("f446", "g474"):
             self.assertIn(baseline, lookup, f"Lookup must contain baseline '{baseline}'")
             self.assertTrue(lookup[baseline].is_file(), f"Target for '{baseline}' must be a file")
+
+    def test_reconfigure_after_part_change_replaces_the_linked_device(self):
+        """Use the same build tree throughout, including two rejected builds."""
+        name = "r2device"
+        with temp_board(name) as folder:
+            scaffold_offline(name)
+            image = REPO_ROOT / "build/arm-m4-debug/boards" / name / f"{name}_node2_control_board.elf"
+            for part, profile in (
+                ("STM32F411RET6", "f411"), ("STM32F446RET6", "f446"), ("STM32G474RET6", "g4"),
+                ("STM32F411RCT6", None), ("", None), ("STM32F411RETx", "f411"),
+            ):
+                with self.subTest(part=part):
+                    (folder / f"{name}.ioc").write_text(f"Mcu.CPN={part}\n", encoding="utf-8")
+                    result = run_rov_cli(["build", "control_board", "-b", name])
+                    if profile is None:
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        continue
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    check = subprocess.run(
+                        ["cmake", f"-DPROFILE={profile}", "-DNODE=2", f"-DIMAGE={image}",
+                         "-P", str(REPO_ROOT / "cmake/check_firmware_symbols.cmake")],
+                        capture_output=True, text=True, timeout=15,
+                    )
+                    self.assertEqual(check.returncode, 0, check.stderr)
 
     def test_r2_generate_scaffolds_cmakelists_on_minimal_ioc(self):
         """Verify: 'rov generate <board>' scaffolds CMakeLists.txt on minimal .ioc without CubeMX output.
 
-        Authoritative source: ORIGINAL_REQUEST.md § R2, Challenger M3 R1 handoff.
         """
         custom_board = "e2e_minimal_board"
         with temp_board(custom_board, mcu="STM32F411RETx", family="STM32F4") as b_dir:
@@ -102,14 +127,7 @@ class TestR2BoardDiscovery(unittest.TestCase):
             cmake_file = b_dir / "CMakeLists.txt"
             self.assertFalse(cmake_file.exists(), "CMakeLists.txt must not exist prior to generate")
 
-            # Execute rov generate <custom_board>
-            res = run_rov_cli(["generate", custom_board])
-
-            # Assert exit code 0 (non-fatal completion)
-            self.assertEqual(
-                res.returncode, 0,
-                f"rov generate must exit with code 0 on minimal .ioc. Stderr: {res.stderr}\nStdout: {res.stdout}",
-            )
+            output = scaffold_offline(custom_board)
 
             # Assert CMakeLists.txt was created and has non-zero size
             self.assertTrue(cmake_file.is_file(), "CMakeLists.txt was not scaffolded by rov generate")
@@ -126,26 +144,19 @@ class TestR2BoardDiscovery(unittest.TestCase):
 
             # Verify non-fatal notification in stdout
             self.assertTrue(
-                "[SUCCESS] Scaffolded" in res.stdout or "Notice:" in res.stdout,
-                f"Expected scaffold success or informative notice in output: {res.stdout}",
+                "[SUCCESS] Scaffolded" in output or "Notice:" in output,
+                f"Expected scaffold success or informative notice in output: {output}",
             )
 
     def test_r2_generate_zz_can_succeeds_without_error(self):
         """Verify: 'rov generate zz_can' completes with code 0 without unhandled exit 1.
 
-        Authoritative source: ORIGINAL_REQUEST.md § R2, Challenger M3 R1 handoff.
         """
         zz_can_dir = REPO_ROOT / "boards" / "zz_can"
         self.assertTrue(zz_can_dir.is_dir(), "boards/zz_can must exist in repository")
         self.assertTrue((zz_can_dir / "zz_can.ioc").is_file(), "boards/zz_can/zz_can.ioc must exist")
 
-        # Execute generate on existing zz_can target
-        res = run_rov_cli(["generate", "zz_can"])
-
-        self.assertEqual(
-            res.returncode, 0,
-            f"rov generate zz_can must exit with 0. Stderr: {res.stderr}\nStdout: {res.stdout}",
-        )
+        output = scaffold_offline("zz_can")
 
         # Ensure existing CMakeLists.txt was preserved and valid
         cmake_path = zz_can_dir / "CMakeLists.txt"
@@ -153,16 +164,15 @@ class TestR2BoardDiscovery(unittest.TestCase):
         self.assertIn("zz_can_sandbox.elf", cmake_path.read_text(encoding="utf-8"))
 
         # Confirm output contains non-blocking notice regarding missing Core/Src/main.c
-        self.assertIn("Notice:", res.stdout)
-        self.assertNotIn("Error: CubeMX ran but produced no Core/Src/main.c", res.stdout)
+        self.assertIn("Notice:", output)
+        self.assertNotIn("Error: CubeMX ran but produced no Core/Src/main.c", output)
 
     def test_r2_scratch_build_after_generate_on_custom_board(self):
         """Verify: Immediate compilation of scratch C file on a newly generated custom board."""
         board_name = "test_gen_board"
         with temp_board(board_name, mcu="STM32F411RETx", family="STM32F4") as b_dir:
             # Step 1 & 2: Generate board
-            res_gen = run_rov_cli(["generate", board_name])
-            self.assertEqual(res_gen.returncode, 0, f"Generate failed: {res_gen.stderr}")
+            scaffold_offline(board_name)
             self.assertTrue((b_dir / "CMakeLists.txt").is_file())
 
             # Step 3 & 4: Build scratch file
@@ -174,7 +184,7 @@ class TestR2BoardDiscovery(unittest.TestCase):
                 )
 
                 # Step 5: Verify ELF output
-                expected_elf = REPO_ROOT / "build" / "arm-c542-debug" / "boards" / board_name / f"{board_name}_sandbox.elf"
+                expected_elf = REPO_ROOT / "build" / "arm-m4-debug" / "boards" / board_name / f"{board_name}_sandbox.elf"
                 self.assertTrue(expected_elf.is_file(), f"Output binary missing: {expected_elf}")
 
                 # Verify ELF header magic (\x7fELF)

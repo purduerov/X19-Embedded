@@ -5,6 +5,7 @@
  */
 
 #include "dshot.h"
+#include <stddef.h>
 
 /* Universal 5B4B GCR Lookup Table */
 static const uint8_t s_gcr_decode_table[32] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x09, 0x0A,
@@ -12,65 +13,60 @@ static const uint8_t s_gcr_decode_table[32] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF
                                                0x06, 0x07, 0xFF, 0x00, 0x08, 0x01, 0xFF, 0x04, 0x0C, 0xFF};
 
 /* XOR of the three nibbles of a 12-bit payload; shared by command and telemetry frames. */
-static uint16_t dshot_checksum(uint16_t payload_12) {
-    return (uint16_t)((payload_12 ^ (payload_12 >> 4) ^ (payload_12 >> 8)) & 0x0FU);
+static uint32_t dshot_checksum(uint32_t payload) {
+    return (payload ^ (payload >> 4U) ^ (payload >> 8U)) & 0x0FU;
 }
 
 uint16_t dshot_prepare_packet(uint16_t value, bool telemetry, bool invert_crc) {
-    uint16_t payload = (uint16_t)(((value & DSHOT_VALUE_MASK) << 1) | (telemetry ? 1U : 0U));
-    uint16_t csum = dshot_checksum(payload);
-    if (invert_crc) {
-        csum = (uint16_t)(~csum & 0x0FU);
-    }
-    return (uint16_t)((payload << 4) | csum);
+    uint32_t payload = ((value & DSHOT_VALUE_MASK) << 1U) | (telemetry ? 1U : 0U);
+    uint32_t csum = dshot_checksum(payload) ^ (invert_crc ? 0x0FU : 0U);
+    return (uint16_t)((payload << 4U) | csum);
 }
 
 bool dshot_decode_telemetry_frame(uint32_t raw_21_bits, uint16_t *out_telemetry_16) {
-    if (out_telemetry_16 == (void *)0) {
+    if (out_telemetry_16 == NULL) {
         return false;
     }
 
     /* 1. Undo differential encoding: value ^ (value >> 1) */
-    uint32_t gcr = raw_21_bits ^ (raw_21_bits >> 1);
+    uint32_t gcr = raw_21_bits ^ (raw_21_bits >> 1U);
 
     /* 2. Decode 4 nibbles using 5B4B GCR table */
-    uint8_t n3 = s_gcr_decode_table[(gcr >> 15) & 0x1FU];
-    uint8_t n2 = s_gcr_decode_table[(gcr >> 10) & 0x1FU];
-    uint8_t n1 = s_gcr_decode_table[(gcr >> 5) & 0x1FU];
-    uint8_t n0 = s_gcr_decode_table[gcr & 0x1FU];
+    uint32_t n3 = s_gcr_decode_table[(gcr >> 15U) & 0x1FU];
+    uint32_t n2 = s_gcr_decode_table[(gcr >> 10U) & 0x1FU];
+    uint32_t n1 = s_gcr_decode_table[(gcr >> 5U) & 0x1FU];
+    uint32_t n0 = s_gcr_decode_table[gcr & 0x1FU];
 
-    if (n3 == 0xFF || n2 == 0xFF || n1 == 0xFF || n0 == 0xFF) {
+    if (n3 == 0xFFU || n2 == 0xFFU || n1 == 0xFFU || n0 == 0xFFU) {
         return false;
     }
 
-    uint16_t frame = (uint16_t)((n3 << 12) | (n2 << 8) | (n1 << 4) | n0);
-
-    /* 3. Check 4-bit inverted CRC (BDShot: all 4 nibbles XOR to 0x0F). */
-    uint8_t csum = (uint8_t)((n3 ^ n2 ^ n1 ^ n0) & 0x0FU);
-    if (csum != 0x0FU) {
+    /* 3. BDShot transmits the inverted checksum in the low nibble. */
+    uint32_t payload = (n3 << 8U) | (n2 << 4U) | n1;
+    if (n0 != (dshot_checksum(payload) ^ 0x0FU)) {
         return false;
     }
 
-    *out_telemetry_16 = frame;
+    *out_telemetry_16 = (uint16_t)((payload << 4U) | n0);
     return true;
 }
 
 dshot_telemetry_type_t dshot_parse_telemetry(uint16_t frame_16, uint8_t motor_pole_pairs, dshot_telemetry_t *telem) {
-    if (telem == (void *)0) {
+    if (telem == NULL) {
         return DSHOT_TELEMETRY_NONE;
     }
 
-    uint16_t data = frame_16 >> 4;
+    uint32_t data = (uint32_t)frame_16 >> 4U;
 
     /* EDT frames are the "impossible" eRPM encodings: bit8 == 0 with a
      * non-zero exponent. All normalized eRPM frames have bit8 == 1 or
      * exponent == 0, so that is the exact discriminator. */
-    uint8_t exponent = (uint8_t)((data >> 9) & 0x07U);
+    uint8_t exponent = (uint8_t)((data >> 9U) & 0x07U);
     bool is_edt = ((data & 0x0100U) == 0U) && (exponent != 0U);
 
     if (is_edt) {
         /* EDT Frame: prefix = eee0 in the top nibble */
-        uint8_t type = (uint8_t)((data >> 8) & 0x0EU);
+        uint8_t type = (uint8_t)((data >> 8U) & 0x0EU);
         uint8_t val = (uint8_t)(data & 0xFFU);
 
         switch (type) {
@@ -106,8 +102,8 @@ dshot_telemetry_type_t dshot_parse_telemetry(uint16_t frame_16, uint8_t motor_po
         }
     } else {
         /* eRPM Frame */
-        uint16_t mantissa = data & 0x01FFU;
-        uint32_t period_us = (uint32_t)mantissa << exponent;
+        uint32_t mantissa = data & 0x01FFU;
+        uint32_t period_us = mantissa << exponent;
 
         if (period_us == 0U || period_us >= DSHOT_ERPM_PERIOD_STOPPED) {
             telem->erpm = 0U;
@@ -123,7 +119,7 @@ dshot_telemetry_type_t dshot_parse_telemetry(uint16_t frame_16, uint8_t motor_po
 }
 
 void dshot_cmd_queue_init(dshot_cmd_queue_t *queue, bool invert_crc) {
-    if (queue == (void *)0) {
+    if (queue == NULL) {
         return;
     }
     queue->state = DSHOT_CMD_STATE_IDLE;
@@ -133,7 +129,7 @@ void dshot_cmd_queue_init(dshot_cmd_queue_t *queue, bool invert_crc) {
 }
 
 bool dshot_cmd_request(dshot_cmd_queue_t *queue, uint8_t cmd_code) {
-    if (queue == (void *)0 || cmd_code == 0 || cmd_code >= 48) {
+    if (queue == NULL || cmd_code == 0 || cmd_code >= 48) {
         return false;
     }
     /* Do not cut a command short: settings commands need every repeat to take effect. */
@@ -148,7 +144,7 @@ bool dshot_cmd_request(dshot_cmd_queue_t *queue, uint8_t cmd_code) {
 }
 
 uint16_t dshot_cmd_get_frame(dshot_cmd_queue_t *queue, uint16_t throttle, bool telemetry) {
-    if (queue == (void *)0) {
+    if (queue == NULL) {
         return dshot_prepare_packet(throttle, telemetry, false);
     }
     if (queue->state == DSHOT_CMD_STATE_SENDING) {

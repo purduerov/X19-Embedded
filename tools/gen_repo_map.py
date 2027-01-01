@@ -5,16 +5,14 @@ from __future__ import annotations
 
 import argparse
 import re
-import sys
 from pathlib import Path
 
-TOOLS_DIR = Path(__file__).resolve().parent
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
+if __package__:
+    from . import check_layers
+else:
+    import check_layers
 
-import check_layers  # noqa: E402
-
-REPO_ROOT = TOOLS_DIR.parent
+REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = REPO_ROOT / "docs" / "REPO_MAP.md"
 
 HEADER_GLOBS = (
@@ -25,40 +23,50 @@ HEADER_GLOBS = (
 
 TYPEDEF_END_RE = re.compile(r"^\s*\}\s*([A-Za-z_][A-Za-z0-9_]*_t)\s*;")
 TYPEDEF_ALIAS_RE = re.compile(r"^\s*typedef\s+.+?\s+([A-Za-z_][A-Za-z0-9_]*_t)\s*;")
-FN_PROTO_RE = re.compile(
-    r"^\s*(?:static\s+inline\s+|extern\s+)?([A-Za-z_][A-Za-z0-9_\s\*]+?\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^;{}]*\))\s*;"
-)
+TYPEDEF_CALLBACK_RE = re.compile(r"^typedef\s+.+?\(\s*\*\s*(\w+)\s*\)\s*\(")
+FN_PROTO_RE = re.compile(r"(?:[A-Za-z_]\w*\s+)+(?:\*\s*)*[A-Za-z_]\w*\s*\([^;{}]*\)")
+DELIMITER_RE = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[;{}]''')
+
+
+def _public_signatures(source: str) -> list[str]:
+    """Collect declarations across lines. Skip bodies, fields and literal punctuation."""
+    signatures: list[str] = []
+    depth = start = 0
+    for match in DELIMITER_RE.finditer(source):
+        token = match.group()
+        if token == "}":
+            depth = max(0, depth - 1)
+            if not depth:
+                start = match.end()
+        elif token in (";", "{"):
+            if not depth:
+                sig = " ".join(source[start:match.start()].split()).removeprefix("extern ")
+                sig = sig.replace("( ", "(").replace(" )", ")")
+                if (not sig.startswith("typedef ") and FN_PROTO_RE.fullmatch(sig)
+                        and sig not in signatures):
+                    signatures.append(sig)
+                start = match.end()
+            if token == "{":
+                depth += 1
+    return signatures
 
 
 def _extract_symbols(header: Path) -> tuple[list[str], list[str]]:
     raw = header.read_text(encoding="utf-8", errors="replace")
-    stripped = check_layers.strip_comments(raw)
+    # Splice continuation lines before ignoring preprocessor directives.
+    stripped = check_layers.strip_comments(raw.replace("\\\n", ""))
+    stripped = re.sub(r'(?m)^[ \t]*(?:#.*|extern[ \t]+"C"[ \t]*\{[ \t]*$)', "", stripped)
     types: list[str] = []
-    protos: list[str] = []
 
     for line in stripped.splitlines():
         s = line.strip()
         if not s or s.startswith("#"):
             continue
-        m_end = TYPEDEF_END_RE.match(s)
-        if m_end:
-            tname = m_end.group(1)
-            if tname not in types:
-                types.append(tname)
-            continue
-        m_alias = TYPEDEF_ALIAS_RE.match(s)
-        if m_alias:
-            tname = m_alias.group(1)
-            if tname not in types:
-                types.append(tname)
-            continue
-        m_fn = FN_PROTO_RE.match(s)
-        if m_fn and not s.startswith(("typedef ", "return ")):
-            sig = " ".join(m_fn.group(1).split())
-            if len(sig) <= 110:
-                protos.append(sig)
+        match = TYPEDEF_END_RE.match(s) or TYPEDEF_ALIAS_RE.match(s) or TYPEDEF_CALLBACK_RE.match(s)
+        if match and match.group(1) not in types:
+            types.append(match.group(1))
 
-    return types, protos
+    return types, _public_signatures(stripped)
 
 
 def build_repo_map(root: Path = REPO_ROOT) -> str:
@@ -82,10 +90,8 @@ def build_repo_map(root: Path = REPO_ROOT) -> str:
         lines.append(f"## `{rel}`")
         if types:
             lines.append(f"- Types: {', '.join(f'`{t}`' for t in types)}")
-        for sig in protos[:15]:
+        for sig in protos:
             lines.append(f"- `{sig};`")
-        if len(protos) > 15:
-            lines.append(f"- ... (+{len(protos) - 15} more)")
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"

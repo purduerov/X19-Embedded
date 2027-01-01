@@ -15,17 +15,16 @@ include(cmake/files.cmake)
 include(cmake/flags.cmake)
 include(cmake/components.cmake)
 
-# Stubs to be able to add compiler flag overrides, e.g. -Os
+# The vehicle links only its own board support.
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/platform/platform_bsp.c
   ${CMAKE_CURRENT_SOURCE_DIR}/platform/platform_can.c
   ${CMAKE_CURRENT_SOURCE_DIR}/platform/platform_dshot.c
   ${CMAKE_CURRENT_SOURCE_DIR}/platform/platform_rtt.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_bsp_i2c.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_bsp_stub.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_can_protocol.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_i2c_recovery.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_pwm_ramp.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_throttle_ramp.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_safety.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/src/rov_timesync.c
   ${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/src/bmi270.c
@@ -63,4 +62,13 @@ target_link_directories(${CMAKE_PROJECT_NAME} PUBLIC
 
 target_link_libraries(${CMAKE_PROJECT_NAME}
   m
+)
+
+# HAL provides weak IRQ and error callbacks, so linking alone cannot verify them.
+set(symbol_check "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/check_firmware_symbols.cmake")
+set_property(TARGET ${CMAKE_PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS "${symbol_check}")
+add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
+  COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DIMAGE=$<TARGET_FILE:${CMAKE_PROJECT_NAME}>"
+          -DPROFILE=c542 -DNODE=2 -P "${symbol_check}"
+  VERBATIM
 )

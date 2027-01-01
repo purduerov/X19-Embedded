@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ master, main ]
 
+permissions:
+  contents: read
+
 jobs:
   build-and-lint:
     name: Cross-Compile STM32 Firmware & Check Formatting
@@ -13,7 +16,9 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Validate Project Structure
         run: |
@@ -24,9 +29,14 @@ jobs:
           fi
 
       - name: Install Toolchain Dependencies
+        # Bound a stalled package mirror without limiting the build or SIL tests.
+        timeout-minutes: 10
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi ninja-build clang-format
+          # The host gateway needs C++. Firmware links only C and assembly.
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ninja-build clang clang-format libclang-rt-dev \
+            gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
 
       - name: Check Code Formatting (clang-format)
         run: |
@@ -47,11 +57,8 @@ jobs:
           cmake --build --preset arm-c542-debug --verbose
           cmake --preset arm-m4-debug -DX19_BUILD_NODE2_ROOT=ON
           cmake --build --preset arm-m4-debug
-          cmake --build --preset arm-m4-debug --target g474_node2_control_board_app
-          for image in g474_node2_control_board g474_node2_control_board_app; do
-            addr=$(arm-none-eabi-objdump -h "build/arm-m4-debug/boards/g474_nucleo/$image.elf" | awk '$2==".isr_vector"{print $4}')
-            if [[ "$image" == *_app ]]; then test "$addr" = 08004000; else test "$addr" = 08000000; fi
-          done
+          cmake --build --preset arm-m4-debug --target \
+            g474_node1_pi_shield_app g474_node2_control_board_app g474_node3_power_slab_app
 
       - name: Configure Node 2 STM32G474
         working-directory: nodes/node2_control_board
@@ -63,15 +70,106 @@ jobs:
         run: |
           cmake --build --preset Debug
 
+      - name: Check passive G474 examples and sensor diagnostics
+        run: |
+          root=build/arm-m4-debug/boards
+          standalone=nodes/node2_control_board/build/Debug
+          for image in "$root/g474_nucleo/g474_sandbox.elf" "$root/zz_can/zz_can_sandbox.elf" \
+                       "$standalone/sandbox.elf" "$root/g474_nucleo/g474_i2c_scanner.elf" \
+                       "$standalone/node2_i2c_scanner.elf"; do
+            arm-none-eabi-nm --defined-only "$image" > "$RUNNER_TEMP/g474-symbols"
+            if grep -E ' [TtW] (HAL_TIM_PWM_Start(_DMA|_IT)?|dshot_dma_write|spin_operator_input|_printf_float)$' "$RUNNER_TEMP/g474-symbols"; then
+              echo "Unexpected motor startup or float formatter in $image"
+              exit 1
+            fi
+          done
+          # Reuse the two HAL builds when switching sample source files.
+          build="$RUNNER_TEMP/g474-samples"
+          for example in spin_only spin_hwtimer; do
+            cmake -S nodes/node2_control_board --preset Debug -B "$build" \
+              -DSANDBOX_FILE="$PWD/sandbox/$example.c"
+            cmake --build "$build" --target sandbox
+            arm-none-eabi-nm "$build/sandbox.elf" > "$build/symbols"
+            if grep -E ' [TtW] (bsp_init|HAL_TIM_PWM_Start(_DMA|_IT)?|spin_operator_input)$' "$build/symbols"; then
+              echo "Unexpected vehicle PWM startup or operator adapter in $example"
+              exit 1
+            fi
+          done
+          for example in test_bme280 test_ms5837 i2c_scanner; do
+            for board in g474 f446; do
+              if [ "$board" = g474 ]; then
+                src=nodes/node2_control_board
+                target=sandbox
+                image=sandbox.elf
+              else
+                src=nodes/testing_and_rnd/Projects
+                target=bench_sandbox.elf
+                image=bench_sandbox.elf
+              fi
+              build="$RUNNER_TEMP/$board-samples"
+              cmake -S "$src" --preset Debug -B "$build" -DSANDBOX_FILE="$PWD/sandbox/$example.c"
+              cmake --build "$build" --target "$target"
+              arm-none-eabi-nm --defined-only "$build/$image" > "$build/symbols"
+              if grep -E ' [TtW] (MX_CAN1_Init|HAL_TIM_PWM_Start(_DMA|_IT)?)$' "$build/symbols"; then
+                echo "Unexpected CAN1 or PWM startup in $board $example"
+                exit 1
+              fi
+              case "$example" in
+                test_bme280) grep -q ' bme280_read_all$' "$build/symbols" ;;
+                test_ms5837) grep -q ' ms5837_read_sync$' "$build/symbols" ;;
+                i2c_scanner)
+                  grep -q ' bsp_i2c_scan$' "$build/symbols"
+                  if grep -q ' _printf_float$' "$build/symbols"; then exit 1; fi
+                  continue ;;
+              esac
+              grep -q ' _printf_float$' "$build/symbols"
+            done
+          done
+
       - name: Build F4 bench firmware and check selected board drivers
         run: |
           cmake -S nodes/testing_and_rnd/Projects --preset Debug
           cmake --build nodes/testing_and_rnd/Projects/build/Debug
-          for image in build/arm-m4-debug/boards/{g474_nucleo/g474,zz_can/zz_can}_node2_control_board.elf nodes/node2_control_board/build/Debug/node2_control_board.elf; do
-            arm-none-eabi-nm "$image" > "$RUNNER_TEMP/board-symbols"
-            for symbol in can_init can_receive bsp_i2c_read bsp_i2c_write time_get_ms; do
-              grep -E " T $symbol$" "$RUNNER_TEMP/board-symbols"
-            done
+          check_image() {
+            cmake -DPROFILE="$1" -DNODE="$2" -DIMAGE="$3" -P cmake/check_firmware_symbols.cmake
+          }
+          for spec in 1_pi_shield 2_control_board 3_power_slab; do
+            node="${spec%%_*}"
+            root=build/arm-m4-debug/boards
+            check_image f411 "$node" "$root/f411_nucleo/f411_node$spec.elf"
+            check_image f446 "$node" "$root/f411_nucleo/f446_node$spec.elf"
+            check_image f446 "$node" "nodes/testing_and_rnd/Projects/build/Debug/bench_node$spec.elf"
+            check_image g4 "$node" "$root/g474_nucleo/g474_node$spec.elf"
+            check_image g4 "$node" "$root/g474_nucleo/g474_node${spec}_app.elf"
+            check_image g4 "$node" "$root/zz_can/zz_can_node$spec.elf"
+          done
+          check_image g4 2 nodes/node2_control_board/build/Debug/node2_control_board.elf
+
+      - name: Set up Python for C542, end-to-end and SIL checks
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Build C542 and verify vehicle and development images offline
+        run: |
+          python -m pip install 'cmake>=3.30,<5'
+          cmake -P cmake/restore_c542_packs.cmake
+          python tools/rov.py build control_board -b stm32c5_mx2
+          python bootloader/tools/firmware_image.py --profile c542 --target control_board \
+            boards/stm32c5_mx2/build/debug_GCC_STM32C542CCT6/stm32c5_mx2.elf
+          python rov.py size --build-dir boards/stm32c5_mx2/build --top 5
+          python rov.py size --build-dir build/arm-m4-debug --top 5
+          # The standalone GCC Debug projects use -O0. Their frames can be
+          # substantially larger than those in the root -Og build.
+          python rov.py stack nodes/node2_control_board/build/Debug/node2_control_board.elf
+          python rov.py stack nodes/testing_and_rnd/Projects/build/Debug/bench_node2_control_board.elf
+          python rov.py stack boards/stm32c5_mx2/build/debug_GCC_STM32C542CCT6/stm32c5_mx2.elf
+          for spec in 1_pi_shield 2_control_board 3_power_slab; do
+            node="${spec%%_*}"
+            base="build/arm-m4-debug/boards/g474_nucleo/g474_node$spec"
+            python bootloader/tools/firmware_image.py --profile g474-swd --target "$node" "$base.elf"
+            python bootloader/tools/firmware_image.py --profile g474-app --target "$node" "${base}_app.elf"
+            python bootloader/tools/can_flash.py --check-only --target "$node" --bin "${base}_app.bin"
           done
 
       - name: Run Embedded Unit Tests (CTest)
@@ -83,61 +181,79 @@ jobs:
           # Startup is a required host contract. Electrical gaps are reported below.
           ctest --test-dir build-native -E "^target_bsp_" --no-tests=error --output-on-failure
 
-      - name: Set Up Python for SIL Checks
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.14'
+      - name: Run host tests under AddressSanitizer and UndefinedBehaviorSanitizer
+        run: |
+          python rov.py test --preset sil-sanitize --compact
+          test -x build/sil-sanitize/tests/sil_bridge_server
+
+      - name: Check offline test boundaries and run all four end-to-end tiers
+        run: |
+          python -m unittest -v tests/test_e2e_runner.py
+          python tests/e2e/run_all.py --strict
 
       - name: Run Python SIL and Dashboard Checks
         shell: bash
         run: |
           # A missing dashboard dependency skips a whole module.
-          # pyzmq and protobuf are deliberately NOT installed. Only
-          # tests/sil_companion_bridge/ needs them, and it also needs the sibling
-          # X19-Core / X19-Surface checkouts that are not part of this repository, so
-          # it is syntax-checked here and executed from the multi-repository
-          # workspace instead.
+          # The local bridge checks use private sockets and stand-in messages.
+          # The separate companion group also needs pyzmq, protobuf and sibling
+          # X19-Core and X19-Surface checkouts.
           #
           # Single source of truth for the bound, so the documented version in
           # docs/sil_simulation_guide.md cannot drift away from the installed one.
           STREAMLIT_SPEC="streamlit>=1.40,<2"
-          python -m pip install --disable-pip-version-check --upgrade "$STREAMLIT_SPEC" python-can cantools
+          python -m pip install --disable-pip-version-check --upgrade "$STREAMLIT_SPEC" python-can cantools unicorn==2.1.4
+          f4=build/arm-m4-debug/boards/f411_nucleo
+          python tests/hardware/check_f4_device.py f411 "$f4"/f411_*.elf
+          python tests/hardware/check_f4_device.py f446 "$f4"/f446_*.elf nodes/testing_and_rnd/Projects/build/Debug/*.elf
           grep -qF "$STREAMLIT_SPEC" docs/sil_simulation_guide.md || {
             echo "::error title=Streamlit bound drift::docs/sil_simulation_guide.md no longer states the bound this step installs ($STREAMLIT_SPEC). Update the guide and this step together."
             exit 1
           }
-          python -m py_compile tests/sil_dashboard/*.py tests/sil_companion_bridge/*.py tools/can_stimulus.py tools/node2_stimulus.py
-          python -m unittest -v tests/test_agent_harness.py tests/test_can_flash.py tests/test_can_sniffer.py tests/test_rov_build.py
+          python -m py_compile tests/sil_dashboard/*.py tests/sil_companion_bridge/*.py tools/can_stimulus.py tools/can_stimulus_pkg/*.py tools/rov_can/*.py
+          python rov.py can timing
+          python rov.py test --tools
           python tests/test_dbc_fidelity.py
 
-          # Runs after the native build so the engine exists. X19_SIL_SERVER is passed
-          # explicitly rather than relying on the build-native/tests default, so a
-          # renamed or relocated build tree cannot turn the whole suite into skips.
-          X19_SIL_SERVER="$PWD/build-native/tests/sil_bridge_server" \
-            python -m unittest discover -s tests/sil_stimulus -p 'test_*.py' -v 2>&1 | tee "$RUNNER_TEMP/sil-unittest.log"
-
-          # unittest exits 0 when every test skipped, so an all-skip run is
-          # indistinguishable from green by exit code alone. Count the results, and
-          # accept either shape of the "ok" token: an application that logs to stdout
-          # can push it onto a line of its own, which would under-count the run.
-          ok=$(grep -cE '^ok$|\.\.\. ok$' "$RUNNER_TEMP/sil-unittest.log" || true)
-          skipped=$(grep -c '\.\.\. skipped' "$RUNNER_TEMP/sil-unittest.log" || true)
-          echo "python SIL checks: ok=$ok skipped=$skipped"
-          tail -n 3 "$RUNNER_TEMP/sil-unittest.log"
-
-          # Detect missing modules as well as individual skipped tests.
-          if [ "$ok" -lt 250 ]; then
-            echo "::error title=Python SIL executed too few tests::only $ok test(s) reported ok and the floor is 250. A module that skipped whole, or a build tree the suites could not find, looks exactly like this."
-            exit 1
-          fi
-
-          if [ "$skipped" -ne 0 ]; then
-            echo "::error title=Python SIL tests skipped::a verified CI run must not skip anything, but $skipped entry did. Skipped lines:"
-            grep '\.\.\. skipped' "$RUNNER_TEMP/sil-unittest.log"
-            exit 1
-          fi
+          # The local runner also checks discovery, skipped modules and empty selections.
+          python rov.py test --python-sil --preset sil-sanitize
 
       - name: Check Target Hardware Readiness (Acceptance Contracts)
+        id: readiness
         continue-on-error: true
         run: |
-          ctest --test-dir build-native -R "^target_bsp_" --no-tests=error --output-on-failure
+          ctest --test-dir build-native -R "^target_bsp_" --no-tests=error --output-on-failure \
+            --output-junit "$RUNNER_TEMP/board-readiness.xml"
+
+      - name: Fail on new or missing board test results
+        run: |
+          python tests/hardware/check_readiness.py "$RUNNER_TEMP/board-readiness.xml" \
+            --outcome "${{ steps.readiness.outcome }}"
+
+      - name: Select the oldest supported Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.10'
+      - name: Check the Python 3.10 CLI and the existing CTest tree
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt -e '.[can]'
+          python rov.py check --host-only --compact
+          cd "$RUNNER_TEMP"
+          rov test --tools --compact
+          rov test --preset sil-sanitize -R '^test_registry_consistency$' --compact
+
+  windows-sil:
+    name: Windows simulator startup and reconnects
+    # This image pairs its LLVM 20 driver with compatible VS 2022 headers.
+    # The VS 2026 image currently ships headers that require Clang 22.
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test private loopback listeners and restart behavior
+        run: python rov.py test --python-sil loopback --preset sil-debug
+      - name: Check the gateway mixer offline
+        run: ./build/sil-debug/tools/pi_gateway/pi_gateway.exe --test-mix

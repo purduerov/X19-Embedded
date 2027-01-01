@@ -6,9 +6,6 @@
 
 #include "app.h"
 #include "bench_config.h"
-#include "bme280.h"
-#include "bsp.h"
-#include "can_interface.h"
 #include <stdio.h>
 
 #if defined(BENCH_APP_NODE1_PI_SHIELD)
@@ -17,50 +14,32 @@
 #include "../../node2_control_board/Core/Inc/app.h"
 #elif defined(BENCH_APP_NODE3_POWER)
 #include "../../node3_power_slab/Core/Inc/app.h"
+#else
+#include "bme280.h"
+#include "bsp.h"
 #endif
 
 void app_main(void) {
 #if defined(BENCH_APP_NODE1_PI_SHIELD)
-
-    printf("\r\n======================================================\r\n");
-    printf("  Bench Running: Node 1 (Pi Shield) on NUCLEO-F411RE \r\n");
-    printf("======================================================\r\n");
-
+    printf("\r\nF446 bench running Node 1 (Pi Shield)\r\n");
     node1_app_init();
-
     while (1) {
         node1_app_step();
     }
-
 #elif defined(BENCH_APP_NODE2_CONTROL)
-
-    printf("\r\n======================================================\r\n");
-    printf("  Bench Running: Node 2 (Control Board) on NUCLEO-F411\r\n");
-    printf("======================================================\r\n");
-
+    printf("\r\nF446 bench running Node 2 (Control Board)\r\n");
     node2_app_init();
-
     while (1) {
         node2_app_step();
     }
-
 #elif defined(BENCH_APP_NODE3_POWER)
-
-    printf("\r\n======================================================\r\n");
-    printf("  Bench Running: Node 3 (Power Slab) on NUCLEO-F411   \r\n");
-    printf("======================================================\r\n");
-
+    printf("\r\nF446 bench running Node 3 (Power Slab)\r\n");
     node3_app_init();
-
     while (1) {
         node3_app_step();
     }
-
-#else /* BENCH_APP_RND_SCANNER */
-
-    printf("\r\n======================================================\r\n");
-    printf("  Bench Running: R&D BME280 Hardware Test             \r\n");
-    printf("======================================================\r\n");
+#else
+    printf("\r\nF446 bench running the BME280 test\r\n");
 
     /*
      * PB8 = SCL

@@ -2,7 +2,6 @@
 
 Tests compiler diagnostic reporting and error handling when scratch C files contain
 syntax errors, missing symbols, or preprocessor errors.
-Authoritative source: ORIGINAL_REQUEST.md § R1, PROJECT.md § Boundary Cases.
 """
 
 from __future__ import annotations
@@ -16,39 +15,28 @@ from tests.e2e.e2e_context import (
     run_rov_cli,
     temp_scratch_file,
 )
-from tools.rov_cli.build import build_target
 
 
 class TestInvalidCSyntax(unittest.TestCase):
     """Verify clean compilation failures when invalid C code is provided."""
 
+    def check_compile_error(self, content, diagnostic):
+        with temp_scratch_file(content) as scratch:
+            result = run_rov_cli(["build", str(scratch), "-b", "f411"])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(diagnostic, result.stderr + result.stdout)
+
     def test_invalid_syntax_c_file_compilation_fails(self):
-        """Verify: Scratch file with syntax errors causes compilation failure with non-zero exit."""
-        with temp_scratch_file(SYNTAX_ERROR_C) as scratch:
-            with self.assertRaises(SystemExit) as cm:
-                build_target("sandbox", "f411", "debug", custom_file=str(scratch))
-            self.assertNotEqual(cm.exception.code, 0)
+        self.check_compile_error(SYNTAX_ERROR_C, "error:")
 
     def test_missing_app_main_symbol_link_fails(self):
-        """Verify: Scratch file missing app_main() fails at link time with undefined reference."""
-        with temp_scratch_file(MISSING_APP_MAIN_C) as scratch:
-            with self.assertRaises(SystemExit) as cm:
-                build_target("sandbox", "f411", "debug", custom_file=str(scratch))
-            self.assertNotEqual(cm.exception.code, 0)
+        self.check_compile_error(MISSING_APP_MAIN_C, "undefined reference to")
 
     def test_preprocessor_error_directive_aborts_compilation(self):
-        """Verify: C file with #error directive halts compilation."""
-        with temp_scratch_file(PREPROCESSOR_ERROR_C) as scratch:
-            with self.assertRaises(SystemExit) as cm:
-                build_target("sandbox", "f411", "debug", custom_file=str(scratch))
-            self.assertNotEqual(cm.exception.code, 0)
+        self.check_compile_error(PREPROCESSOR_ERROR_C, "Deliberate preprocessor compilation failure")
 
-    def test_empty_c_file_link_fails(self):
-        """Verify: Completely empty 0-byte .c file fails linking due to missing app_main."""
-        with temp_scratch_file("") as scratch:
-            with self.assertRaises(SystemExit) as cm:
-                build_target("sandbox", "f411", "debug", custom_file=str(scratch))
-            self.assertNotEqual(cm.exception.code, 0)
+    def test_empty_c_file_rejected_by_compiler(self):
+        self.check_compile_error("", "empty translation unit")
 
     def test_cli_reports_compiler_diagnostics_on_syntax_error(self):
         """Verify: rov CLI surfaces GCC diagnostic output on build failure."""

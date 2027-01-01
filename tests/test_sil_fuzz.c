@@ -215,10 +215,73 @@ void test_bus_off_fault_injection(void) {
     printf("[PASS] test_bus_off_fault_injection (neutral failsafe and recovery)\n");
 }
 
+static void test_invalid_bus_arguments_preserve_queued_stops(void) {
+    uint8_t received[MOCK_CAN_MAX_FRAME_SIZE] = {0};
+    const uint8_t stop[] = {0xAAU, 0x55U};
+    uint32_t id = 0;
+    uint8_t len = 0;
+    mock_can_reset();
+    assert(can_init(CAN_RX_CONTROL_BOARD));
+
+    /* A failed read must leave the pending stop for the application. */
+    assert(mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, stop, sizeof(stop)));
+    assert(!can_receive(&id, NULL, &len));
+    assert(!can_receive(NULL, received, &len));
+    assert(!can_receive(&id, received, NULL));
+    assert(can_poll(&id, NULL, &len) == CAN_POLL_ERROR);
+    mock_can_set_rx_fail(true);
+    assert(can_poll(&id, received, &len) == CAN_POLL_ERROR);
+    assert(!can_receive(&id, received, &len));
+    mock_can_set_rx_fail(false);
+    assert(can_poll(&id, received, &len) == CAN_POLL_FRAME);
+    assert(id == ROV_CAN_ID_EMERGENCY_BREAK && len == sizeof(stop));
+    assert(memcmp(received, stop, sizeof(stop)) == 0);
+    assert(can_poll(&id, received, &len) == CAN_POLL_EMPTY);
+
+    /* Bad injection arguments must not consume any of the three safety slots. */
+    for (unsigned i = 0; i < 3U; ++i) {
+        assert(!mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, NULL, sizeof(stop)));
+        assert(mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, stop, sizeof(stop)));
+    }
+    assert(!mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, stop, sizeof(stop)));
+    mock_can_set_bus_off(true);
+    for (unsigned i = 0; i < 3U; ++i) {
+        assert(can_receive(&id, received, &len));
+        assert(id == ROV_CAN_ID_EMERGENCY_BREAK && len == sizeof(stop));
+    }
+    assert(!can_receive(&id, received, &len));
+}
+
+static void test_invalid_writes_preserve_history_and_fault_injection(void) {
+    uint8_t data[MOCK_CAN_MAX_FRAME_SIZE] = {0};
+    uint8_t len = 0;
+    uint32_t id = 0;
+    mock_can_reset();
+    assert(can_init(CAN_RX_ALL_STANDARD));
+    assert(!mock_can_inject_rx(0x800U, data, 1U));
+    assert(!can_receive(&id, data, &len));
+
+    mock_can_set_drop_count(1U);
+    assert(!can_send(ROV_CAN_ID_THRUSTER_CMD, NULL, 16U));
+    assert(!can_send_emergency(ROV_CAN_ID_EMERGENCY_BREAK, NULL, 2U));
+    assert(!can_send(0x800U, data, 1U));
+    assert(!can_send(0x7FFU, data, MOCK_CAN_MAX_FRAME_SIZE + 1U));
+    assert(can_send(0x7FFU, data, 1U));
+    assert(mock_can_get_tx_count() == 0U);
+    assert(can_send(0x7FFU, data, sizeof(data)));
+    assert(mock_can_get_tx_count() == 1U);
+    mock_can_set_current_node(ROV_NODE_PI_CORE);
+    assert(can_receive(&id, data, &len));
+    assert(id == 0x7FFU && len == sizeof(data));
+    assert(!can_receive(&id, data, &len));
+}
+
 int main(void) {
     printf("Running SIL CAN FD Fuzz and Fault Injection Tests...\n");
     test_can_fuzz_robustness();
     test_bus_off_fault_injection();
+    test_invalid_bus_arguments_preserve_queued_stops();
+    test_invalid_writes_preserve_history_and_fault_injection();
     printf("All SIL Fuzz Tests Passed Successfully!\n");
     return 0;
 }

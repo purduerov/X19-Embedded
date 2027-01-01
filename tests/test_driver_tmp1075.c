@@ -50,6 +50,14 @@ void test_tmp1075_driver(void) {
     assert(dev.temperature_c == held);
     mock_bsp_i2c_set_fault(ROV_OK);
 
+    /* Exhaust all signed samples and verify that pad bits never change the reading. */
+    for (uint32_t word = 0; word <= UINT16_MAX; ++word) {
+        int32_t counts = (int32_t)(word / 16U) - (word >= 32768U ? 4096 : 0);
+        mock_bsp_i2c_set_word(0x48U, 0U, (uint16_t)word);
+        assert(tmp1075_read_temperature(&dev) == ROV_OK);
+        assert(dev.temperature_c == (float)counts / 16.0f);
+    }
+
     printf("[PASS] test_tmp1075_driver\n");
 }
 

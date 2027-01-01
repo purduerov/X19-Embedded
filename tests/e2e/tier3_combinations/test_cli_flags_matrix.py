@@ -1,20 +1,19 @@
 """Tier 3 Cross-Feature Combinations: CLI Flags Matrix.
 
 Tests pairwise combinations of CLI flags (commands x profiles x targets x options).
-Authoritative source: ORIGINAL_REQUEST.md § R1, PROJECT.md § Tier 3.
 """
 
 from __future__ import annotations
 
 import unittest
-from pathlib import Path
 
 from tests.e2e.e2e_context import (
     VALID_SCRATCH_C,
+    check_device_dispatch,
     run_rov_cli,
+    build_scratch,
     temp_scratch_file,
 )
-from tools.rov_cli.build import build_target
 
 
 class TestCliFlagsMatrix(unittest.TestCase):
@@ -22,8 +21,7 @@ class TestCliFlagsMatrix(unittest.TestCase):
 
     def test_run_with_timeout_flag(self):
         """Verify: rov run -b f411 -t 0.1 accepts timeout flag without crashing."""
-        res = run_rov_cli(["run", "-b", "f411", "-t", "0.1"])
-        self.assertNotIn("unrecognized arguments", res.stderr)
+        check_device_dispatch(["run", "-b", "f411", "-t", "0.1"], "pi_shield", "f411", timeout=0.1)
 
     def test_build_with_profile_release_flag(self):
         """Verify: rov build -b f411 -p release builds release profile cleanly."""
@@ -46,9 +44,9 @@ class TestCliFlagsMatrix(unittest.TestCase):
     def test_build_direct_file_with_release_profile_matrix(self):
         """Verify: Direct scratch C file with release profile compiles to release binary."""
         with temp_scratch_file(VALID_SCRATCH_C) as scratch:
-            elf = build_target("sandbox", "f411", "release", custom_file=str(scratch))
-            self.assertTrue(Path(elf).is_file())
-            self.assertIn("f411", Path(elf).name.lower())
+            elf = build_scratch(scratch, "f411", "release")
+            self.assertTrue(elf.is_file())
+            self.assertIn("f411", elf.name.lower())
 
 
 if __name__ == "__main__":

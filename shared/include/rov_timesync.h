@@ -8,7 +8,7 @@
  *
  * Features:
  *  - Clock offset tracking between Pi Core (Grandmaster Clock) and local STM32 hardware timers.
- *  - Slew-rate limited clock smoothing to guarantee monotonic time progression (d(T_sync)/dt > 0).
+ *  - Bounded clock correction without backward steps while continuously synchronized.
  *  - Two-way round-trip latency (RTT) and one-way bus propagation delay calculation.
  *  - Jitter and sync health monitoring with watchdog timeout fallback.
  *  - Integration with 100 Hz Navigation Telemetry (IMU timestamping).
@@ -30,7 +30,7 @@ extern "C" {
  * @brief Time Synchronization State Tracker.
  */
 typedef struct {
-    int64_t clock_offset_us;      /**< Clock offset: T_synced = T_local + clock_offset_us */
+    int64_t clock_offset_us;      /**< Target offset after the current correction completes */
     uint64_t last_sync_rx_us;     /**< Local hardware timestamp when last master sync was received */
     uint64_t last_master_time_us; /**< Master timestamp from last received sync frame */
     uint32_t last_seq;            /**< Last received sequence number */
@@ -40,6 +40,7 @@ typedef struct {
     bool synchronized;            /**< true if actively synchronized within timeout window */
     bool initial_sync_done;       /**< true after first valid sync frame */
     uint8_t master_status;        /**< Master status flags (e.g. topside NTP lock) */
+    uint32_t negative_slew_us;    /**< Downward adjustment scheduled at last_sync_rx_us */
 } rov_timesync_state_t;
 
 /**
@@ -57,7 +58,8 @@ void rov_timesync_init(rov_timesync_state_t *ts);
  * @param ts Pointer to timesync state tracker.
  * @param sync Pointer to unpacked master frame.
  * @param local_rx_us Local hardware timer timestamp at moment of frame reception.
- * @return ROV_OK on success, ROV_ERR_INVALID_ARG on null pointers.
+ * @return ROV_OK on success. Null pointers, stale sequences and unrepresentable
+ * timestamps or offsets return ROV_ERR_INVALID_ARG without refreshing the clock.
  */
 rov_status_t rov_timesync_process_master(rov_timesync_state_t *ts, const rov_time_sync_master_t *sync,
                                          uint64_t local_rx_us);
@@ -94,7 +96,10 @@ rov_status_t rov_timesync_update_latency(rov_timesync_state_t *ts, uint32_t rtt_
 /**
  * @brief Get current synchronized vehicle time in microseconds.
  *
- * Returns T_local + clock_offset_us. If synchronized is false, returns T_local.
+ * With a nondecreasing local timer and continuous lock, readings never go
+ * backward. A downward correction can repeat a microsecond. The adjusted
+ * clock saturates at UINT64_MAX. On loss of lock the result switches to
+ * local time, and the next lock after a timeout starts a new time base.
  *
  * @param ts Pointer to timesync state tracker.
  * @param local_now_us Current local hardware timer in microseconds.

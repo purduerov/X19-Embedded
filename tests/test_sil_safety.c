@@ -184,13 +184,9 @@ void test_solenoid_interlock(void) {
     assert(mock_bsp_get_solenoid_mask() == 0x0000);
 
     /* A malformed command requesting both coils for one valve must be rejected. */
-    rov_solenoid_cmd_t conflicting_cmd = {.solenoid_mask = 0x0003};
-    uint8_t conflicting_buf[2];
-    size_t conflicting_len = 0;
-    assert(rov_can_pack_solenoid_cmd(&conflicting_cmd, conflicting_buf, sizeof(conflicting_buf), &conflicting_len) ==
-           ROV_OK);
+    uint8_t conflicting_buf[] = {0x03, 0x00};
     mock_can_set_current_node(ROV_NODE_PI_CORE);
-    assert(can_send(ROV_CAN_ID_SOLENOID_CMD, conflicting_buf, (uint8_t)conflicting_len));
+    assert(can_send(ROV_CAN_ID_SOLENOID_CMD, conflicting_buf, sizeof(conflicting_buf)));
     mock_bsp_advance_time_ms(10);
     mock_can_set_current_node(ROV_NODE_CONTROL_BOARD);
     node2_app_step();
@@ -201,9 +197,9 @@ void test_solenoid_interlock(void) {
     rov_solenoid_cmd_t sol_cmd;
 
     /* Test each of the 5 valve pairs: alternating coil A and coil B */
-    for (int valve = 0; valve < ROV_NUM_SOLENOIDS; valve++) {
-        int ch_a = valve * 2;
-        int ch_b = valve * 2 + 1;
+    for (unsigned valve = 0; valve < ROV_NUM_SOLENOIDS; valve++) {
+        unsigned ch_a = valve * 2U;
+        unsigned ch_b = ch_a + 1U;
 
         /* Step 1: Command channel A only */
         sol_cmd.solenoid_mask = (uint16_t)(1u << ch_a);

@@ -5,6 +5,7 @@
 
 #define GPIO_PIN_2           PIN_2
 #define GPIO_PIN_3           PIN_3
+#define GPIO_PIN_8           PIN_8
 #define GPIO_MODE_AF_PP      3U
 #define GPIO_SPEED_FREQ_HIGH 2U
 #define GPIO_AF12_LPUART1    12U

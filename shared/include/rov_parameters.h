@@ -62,7 +62,8 @@ extern "C" {
 /* CAN FD BUS TIMING & BITRATES                                               */
 /* ========================================================================== */
 #define ROV_CAN_ARBITRATION_BITRATE_BPS (1000000) /* 1 Mbps */
-#define ROV_CAN_DATA_BITRATE_BPS        (4000000) /* 4 Mbps (exact 144 MHz / 36 TQ on STM32C542) */
+#define ROV_CAN_DATA_BITRATE_BPS        (4000000) /* C542 vehicle */
+#define ROV_CAN_G474_DATA_BITRATE_BPS   (5000000) /* Isolated development bus */
 #define ROV_CAN_MAX_PAYLOAD_BYTES       (64)
 
 /* ========================================================================== */
@@ -73,6 +74,7 @@ extern "C" {
 #define ROV_POWER_TELEMETRY_FREQ_HZ   (20)
 #define ROV_USB_HUB_TELEMETRY_FREQ_HZ (5)
 
+#define ROV_ESC_ARMING_TIME_MS      (3000U) /* Node 2 holds neutral and ignores motion at startup. */
 #define ROV_HEARTBEAT_TIMEOUT_MS    (250)
 #define ROV_WATCHDOG_TIMEOUT_MS     (150)
 #define ROV_I2C_RECOVERY_TIMEOUT_MS (10)
@@ -83,16 +85,16 @@ extern "C" {
 /* ========================================================================== */
 #define ROV_TIME_SYNC_MASTER_FREQ_HZ       (10)   /* Master time broadcast rate (10 Hz) */
 #define ROV_TIME_SYNC_TIMEOUT_MS           (1000) /* Timeout before dropping sync lock (1000 ms) */
-#define ROV_TIME_SYNC_DEFAULT_DELAY_US     (45)   /* Nominal CAN FD 1M/5M bus delay (45 us) */
+#define ROV_TIME_SYNC_DEFAULT_DELAY_US     (45)   /* Initial estimate until the bus delay is measured */
 #define ROV_TIME_SYNC_MAX_SLEW_US_PER_STEP (50)   /* Maximum slew adjustment per step (50 us) */
 #define ROV_TIME_SYNC_MAX_JITTER_US        (250)  /* Maximum tolerable CAN FD jitter */
 
 /* ========================================================================== */
-/* FLASH MEMORY & BOOTLOADER PARTITIONS                                       */
+/* G474 development _app targets only. No C542 update partition is defined.    */
 /* ========================================================================== */
 #define ROV_FLASH_BASE_ADDR             (0x08000000)
-#define ROV_FLASH_BOOTLOADER_SIZE_BYTES (0x4000)     /* 16 KB Sector 0 */
-#define ROV_FLASH_APP_START_ADDR        (0x08004000) /* Sector 1 Vector Table */
+#define ROV_FLASH_BOOTLOADER_SIZE_BYTES (0x4000)     /* Reserved prefix, 16 KiB */
+#define ROV_FLASH_APP_START_ADDR        (0x08004000) /* Offset vector table */
 
 #ifdef __cplusplus
 }

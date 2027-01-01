@@ -1,7 +1,6 @@
 """Tier 2 Boundary & Corner Cases: Non-Existent Board Handling.
 
 Tests boundary conditions when invalid, empty, or unconfigured board targets are supplied.
-Authoritative source: ORIGINAL_REQUEST.md § R1 & R2, PROJECT.md § Boundary Cases.
 """
 
 from __future__ import annotations

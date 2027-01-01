@@ -1,6 +1,6 @@
 /**
  * @file bsp_f411.c
- * @brief Board Support Package initialization entry point for NUCLEO-F411RE.
+ * @brief Board Support Package initialization entry point for NUCLEO-F411RE and F446RE.
  */
 
 #include "bsp.h"
@@ -17,6 +17,15 @@ void bsp_init(void) {
     bsp_watchdog_init(2000U);
 }
 
+/* Synthetic F4 bench readings. These do not measure a power slab. */
+uint32_t bsp_get_logic_voltage_mv(void) {
+    return 5200U;
+}
+
+bool bsp_lm74700_status_ok(void) {
+    return true;
+}
+
 void bsp_watchdog_init(uint32_t timeout_ms) {
 #if defined(__HAL_DBGMCU_FREEZE_IWDG)
     __HAL_DBGMCU_FREEZE_IWDG();
@@ -24,7 +33,7 @@ void bsp_watchdog_init(uint32_t timeout_ms) {
 #if defined(__HAL_DBGMCU_FREEZE_TIM1)
     __HAL_DBGMCU_FREEZE_TIM1();
 #endif
-#if defined(__HAL_DBGMCU_FREEZE_TIM8)
+#if defined(TIM8) && defined(__HAL_DBGMCU_FREEZE_TIM8)
     __HAL_DBGMCU_FREEZE_TIM8();
 #endif
 #if defined(IWDG)

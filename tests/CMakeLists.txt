@@ -18,7 +18,6 @@ add_library(rov_mocks OBJECT
     mocks/mock_physics.c
     harness/sil_clock.c
 )
-add_library(x19_mocks ALIAS rov_mocks)
 
 target_include_directories(rov_mocks PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/mocks
@@ -30,6 +29,33 @@ target_include_directories(rov_mocks PUBLIC
 target_link_libraries(rov_mocks PUBLIC rov_shared rov_drivers rov_services)
 if(NOT WIN32 OR MINGW)
     target_link_libraries(rov_mocks PUBLIC m)
+endif()
+
+add_executable(sil_bridge_server
+    sil_bridge_server.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/harness/sil_vehicle.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node1_pi_shield/Core/Src/app.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node2_control_board/Core/Src/app.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Src/app.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Src/power_sequence.c
+)
+target_include_directories(sil_bridge_server PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node1_pi_shield/Core/Inc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node2_control_board/Core/Inc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Inc
+)
+target_link_libraries(sil_bridge_server PRIVATE rov_mocks)
+if(WIN32)
+    target_link_libraries(sil_bridge_server PRIVATE ws2_32)
+endif()
+if(NOT WIN32 OR MINGW)
+    target_link_libraries(sil_bridge_server PRIVATE m)
+endif()
+
+# A Windows cross-build can link the standalone simulator but cannot
+# run its test executables on the build host.
+if(CMAKE_CROSSCOMPILING)
+    return()
 endif()
 
 # Add test registry function that creates executables and sets CTest labels
@@ -47,34 +73,36 @@ function(x19_add_node_test)
     if(N_SUITE)
         set_property(TEST ${N_NAME} APPEND PROPERTY LABELS "suite:${N_SUITE}")
     endif()
+    # CTest does not report an executable path before it has been built.
+    # A label lets rov test resolve dependencies even on the first run.
+    set_property(TEST ${N_NAME} APPEND PROPERTY LABELS "build:${N_NAME}")
+    if("rov_unity" IN_LIST N_LIBS)
+        # Keep the case labels used by rov test -k in sync with the Unity harness.
+        foreach(source IN LISTS N_SOURCES)
+            get_filename_component(source_path "${source}" ABSOLUTE)
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source_path}")
+            file(STRINGS "${source_path}" calls REGEX "^[ \t]*ROV_RUN_TEST\\(")
+            foreach(call IN LISTS calls)
+                if(call MATCHES "ROV_RUN_TEST\\([ \t]*([A-Za-z_][A-Za-z_0-9]*)[ \t]*\\)")
+                    set_property(TEST ${N_NAME} APPEND PROPERTY LABELS "case:${CMAKE_MATCH_1}")
+                endif()
+            endforeach()
+        endforeach()
+    endif()
 endfunction()
 
 # Vendored Unity test framework (ThrowTheSwitch/Unity v2.6.0, MIT)
 add_library(rov_unity STATIC vendor/unity/unity.c)
 target_include_directories(rov_unity PUBLIC vendor/unity)
 
-# Unity test framework smoke check
-add_executable(test_unity_smoke test_unity_smoke.c)
-target_link_libraries(test_unity_smoke PRIVATE rov_unity)
-add_test(NAME test_unity_smoke COMMAND test_unity_smoke)
-
-# ROV_TEST_MAIN filter harness (ROV_TEST_MAIN / ROV_RUN_TEST macros)
-add_executable(test_rov_test_main test_rov_test_main.c)
-target_include_directories(test_rov_test_main PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_rov_test_main PRIVATE rov_unity)
-add_test(NAME test_rov_test_main COMMAND test_rov_test_main)
-
-add_executable(test_sil_clock test_sil_clock.c)
-add_executable(test_sil_vehicle
-    test_sil_vehicle.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/harness/sil_vehicle.c
+# Unity harness and simulated vehicle checks
+x19_add_node_test(NAME test_unity_smoke SOURCES test_unity_smoke.c LIBS rov_unity)
+x19_add_node_test(NAME test_rov_test_main SOURCES test_rov_test_main.c LIBS rov_unity)
+x19_add_node_test(NAME test_sil_clock SOURCES test_sil_clock.c LIBS rov_unity rov_mocks)
+x19_add_node_test(NAME test_sil_vehicle
+    SOURCES test_sil_vehicle.c harness/sil_vehicle.c
+    LIBS rov_unity rov_mocks
 )
-target_include_directories(test_sil_vehicle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/harness)
-target_link_libraries(test_sil_vehicle PRIVATE rov_unity rov_mocks)
-add_test(NAME test_sil_vehicle COMMAND test_sil_vehicle)
-target_include_directories(test_sil_clock PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/harness)
-target_link_libraries(test_sil_clock PRIVATE rov_unity rov_mocks)
-add_test(NAME test_sil_clock COMMAND test_sil_clock)
 
 # Core Shared Library Tests
 x19_add_node_test(NAME test_can_protocol SUITE shared
@@ -90,9 +118,14 @@ if(NOT WIN32 OR MINGW)
     target_link_libraries(test_pwm_ramp PRIVATE m)
 endif()
 
+x19_add_node_test(NAME test_throttle_ramp SUITE shared
+    SOURCES test_throttle_ramp.c
+    LIBS rov_shared
+)
+
 x19_add_node_test(NAME test_safety SUITE safety
     SOURCES test_safety.c
-    LIBS rov_shared
+    LIBS rov_unity rov_shared
 )
 
 x19_add_node_test(NAME test_i2c_recovery SUITE shared
@@ -107,7 +140,7 @@ x19_add_node_test(NAME test_rov_i2c SUITE shared
 
 x19_add_node_test(NAME test_timesync SUITE shared
     SOURCES test_timesync.c
-    LIBS rov_shared rov_mocks
+    LIBS rov_shared
 )
 
 # Board Support Package (BSP) Tests
@@ -295,7 +328,7 @@ x19_add_node_test(NAME test_sil_fuzz SUITE fuzz
 )
 
 x19_add_node_test(NAME test_sil_burnin SUITE burnin
-    SOURCES test_sil_burnin.c
+    SOURCES test_sil_burnin.c harness/sil_vehicle.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node1_pi_shield/Core/Src/app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node2_control_board/Core/Src/app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Src/app.c
@@ -303,7 +336,7 @@ x19_add_node_test(NAME test_sil_burnin SUITE burnin
     INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node1_pi_shield/Core/Inc
             ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node2_control_board/Core/Inc
             ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Inc
-    LIBS rov_mocks
+    LIBS rov_unity rov_mocks
 )
 
 set_tests_properties(test_sil_burnin PROPERTIES TIMEOUT 300)
@@ -329,13 +362,23 @@ x19_add_node_test(NAME test_c542_outputs NODE control_board SUITE bsp
 )
 
 set(G474_PLATFORM "${PROJECT_SOURCE_DIR}/boards/g474_nucleo/platform")
-x19_add_node_test(NAME test_g474_outputs NODE control_board SUITE bsp
-    SOURCES hardware/test_g474_outputs.c hardware/fakes/fake_hal.c
-        ${G474_PLATFORM}/bsp_g474.c
-        ${G474_PLATFORM}/platform_pwm.c
-    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/hardware/fakes/g474
-        ${PROJECT_SOURCE_DIR}/shared/include
+foreach(test IN ITEMS test_g474_outputs test_g474_passive)
+    x19_add_node_test(NAME ${test} NODE control_board SUITE bsp
+        SOURCES hardware/${test}.c hardware/fakes/fake_hal.c
+            ${G474_PLATFORM}/bsp_g474.c
+            ${G474_PLATFORM}/platform_pwm.c
+        INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/hardware/fakes/g474
+            ${PROJECT_SOURCE_DIR}/shared/include
+    )
+endforeach()
+# Preserve fault-injection coverage for the legacy PWM path. No firmware
+# target selects it. Test the ordinary build separately with the same HAL.
+target_compile_definitions(test_g474_outputs PRIVATE X19_G474_BENCH_PWM=1)
+target_sources(test_g474_passive PRIVATE
+    ${PROJECT_SOURCE_DIR}/sandbox/sandbox.c
+    ${PROJECT_SOURCE_DIR}/boards/bench/platform/unsupported.c
 )
+target_compile_definitions(test_g474_passive PRIVATE STM32G474xx)
 
 # Target-readiness acceptance checks compile the real board BSPs and startup
 # entrypoints against a strict fake HAL. They are expected to expose missing
@@ -424,6 +467,12 @@ set_tests_properties(target_startup_node2 target_startup_g474_root target_startu
     PROPERTIES LABELS "target;node:control_board;suite:bsp")
 set_tests_properties(target_startup_node3 target_bsp_node3
     PROPERTIES LABELS "target;node:power_slab;suite:bsp")
+foreach(contract IN ITEMS target_startup_node1 target_startup_node2 target_startup_node3
+                          target_bsp_node1 target_bsp_node3)
+    set_property(TEST ${contract} APPEND PROPERTY LABELS "build:test_${contract}")
+endforeach()
+set_property(TEST target_bsp_node2 target_startup_g474_root target_startup_g474_standalone
+    APPEND PROPERTY LABELS "build:none")
 
 # Test-time drift guard: the CMake test registry must agree with rov.toml.
 find_program(PYTHON3_EXECUTABLE NAMES python3 python)
@@ -432,55 +481,41 @@ if(NOT PYTHON3_EXECUTABLE)
 endif()
 add_test(NAME test_registry_consistency
     COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_registry_consistency.py)
-set_tests_properties(test_registry_consistency PROPERTIES LABELS "suite:shared")
+set_tests_properties(test_registry_consistency PROPERTIES LABELS "suite:shared;build:none")
 add_test(NAME test_suite_manifest
     COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_suite_manifest.py --build-dir ${CMAKE_BINARY_DIR})
-set_tests_properties(test_suite_manifest PROPERTIES LABELS "suite:shared")
+set_tests_properties(test_suite_manifest PROPERTIES LABELS "suite:shared;build:none")
 
-# Software-in-the-Loop (SIL) Bridge Server (Host Native Only)
-if(NOT CMAKE_CROSSCOMPILING)
-    add_executable(sil_bridge_server
-        sil_bridge_server.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/harness/sil_vehicle.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node1_pi_shield/Core/Src/app.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node2_control_board/Core/Src/app.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Src/app.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Src/power_sequence.c
-    )
-    target_include_directories(sil_bridge_server PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node1_pi_shield/Core/Inc
-        ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node2_control_board/Core/Inc
-        ${CMAKE_CURRENT_SOURCE_DIR}/../nodes/node3_power_slab/Core/Inc
-    )
-    target_link_libraries(sil_bridge_server PRIVATE rov_mocks)
-    if(WIN32)
-        target_link_libraries(sil_bridge_server PRIVATE ws2_32)
-    endif()
-    if(NOT WIN32 OR MINGW)
-        target_link_libraries(sil_bridge_server PRIVATE m)
-    endif()
+add_executable(command_reference harness/command_reference.c)
+target_link_libraries(command_reference PRIVATE rov_mocks)
+add_test(NAME test_command_codec COMMAND
+    ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_command_codec.py $<TARGET_FILE:command_reference>)
+set_tests_properties(test_command_codec PROPERTIES LABELS "suite:shared;build:command_reference" TIMEOUT 60)
 
-    # Host SIL Developer Sandbox / Scratchpad Target
-    if(NOT DEFINED SANDBOX_FILE OR SANDBOX_FILE STREQUAL "")
-        set(SANDBOX_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../sandbox/sandbox.c")
-    endif()
-    get_filename_component(SANDBOX_FILE_ABS "${SANDBOX_FILE}" ABSOLUTE)
-
-    add_executable(sil_sandbox
-        sil_sandbox_main.c
-        ${SANDBOX_FILE_ABS}
-    )
-    target_link_libraries(sil_sandbox PRIVATE
-        rov_mocks
-        rov_shared
-        rov_drivers
-    )
-    if(NOT WIN32 OR MINGW)
-        target_link_libraries(sil_sandbox PRIVATE m)
-    endif()
-
-    # Pi Gateway Kinematics & Gateway Host Verification
-    add_test(NAME test_pi_gateway_mix COMMAND pi_gateway --test-mix)
-    set_property(TEST test_pi_gateway_mix APPEND PROPERTY LABELS "suite:gateway" "node:pi_core")
+# Host SIL Developer Sandbox / Scratchpad Target
+if(NOT DEFINED SANDBOX_FILE OR SANDBOX_FILE STREQUAL "")
+    set(SANDBOX_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../sandbox/sandbox.c")
 endif()
+get_filename_component(SANDBOX_FILE_ABS "${SANDBOX_FILE}" ABSOLUTE)
 
+add_executable(sil_sandbox
+    sil_sandbox_main.c
+    ${SANDBOX_FILE_ABS}
+)
+target_link_libraries(sil_sandbox PRIVATE rov_mocks)
+
+# Pi Gateway Kinematics & Gateway Host Verification
+add_test(NAME test_pi_gateway_mix COMMAND pi_gateway --test-mix)
+set_property(TEST test_pi_gateway_mix APPEND PROPERTY LABELS "suite:gateway" "node:pi_core" "build:pi_gateway")
+
+x19_add_node_test(NAME test_spin_bench NODE control_board SUITE safety
+    SOURCES test_spin_bench.c
+    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/../sandbox
+    LIBS rov_drivers
+)
+
+x19_add_node_test(NAME test_spin_dma NODE control_board SUITE safety
+    SOURCES hardware/test_spin_dma.c
+    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/../sandbox hardware/fakes/spin
+    LIBS rov_drivers
+)

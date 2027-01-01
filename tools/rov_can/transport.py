@@ -12,9 +12,15 @@ import time
 from abc import ABC, abstractmethod
 from typing import Optional, Tuple
 
-from . import protocol
+from tools.rov_params import (
+    ROV_CAN_ARBITRATION_BITRATE_BPS,
+    ROV_CAN_DATA_BITRATE_BPS,
+    ROV_CAN_G474_DATA_BITRATE_BPS,
+)
 
-MAX_FD_PAYLOAD = 64
+from . import protocol
+from .protocol import checked_payload
+
 DEFAULT_SIL_PORT = 8765
 
 Frame = Tuple[int, bytes]
@@ -40,13 +46,21 @@ class CanTransport(ABC):
         self.close()
 
 
-def _check(can_id: int, payload: bytes) -> bytes:
-    if not 0 <= can_id <= 0x7FF:
-        raise ValueError(f"CAN id 0x{can_id:X} outside 11-bit range")
-    payload = bytes(payload)
-    if len(payload) > MAX_FD_PAYLOAD:
-        raise ValueError(f"payload {len(payload)} B exceeds CAN FD max {MAX_FD_PAYLOAD} B")
-    return payload
+def receive_standard_frame(bus, timeout_s: float, *, on_filtered=None) -> Optional[Frame]:
+    """Read one standard data frame within the original timeout, even on a busy bus."""
+    remaining = max(0.0, timeout_s)
+    deadline = time.monotonic() + remaining
+    while True:
+        msg = bus.recv(timeout=remaining)
+        if msg is None:
+            return None
+        if protocol.non_vehicle_frame(msg) is None:
+            return int(msg.arbitration_id), bytes(msg.data)
+        if on_filtered is not None:
+            on_filtered(msg)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
 
 
 class SocketCanTransport(CanTransport):
@@ -68,13 +82,13 @@ class SocketCanTransport(CanTransport):
         except Exception as exc:
             raise RuntimeError(
                 f"could not open {interface}: {exc}. Verify a single CAN FD data rate on this bus "
-                "(C542 MX2 uses 4000000, G474 uses 5000000). "
-                f"sudo ip link set {interface} up type can bitrate 1000000 dbitrate <data-rate> fd on"
+                f"(C542 {ROV_CAN_DATA_BITRATE_BPS}, isolated G474 {ROV_CAN_G474_DATA_BITRATE_BPS}, "
+                f"arbitration {ROV_CAN_ARBITRATION_BITRATE_BPS} bit/s). Run 'rov can timing' offline."
             ) from exc
         self.interface = interface
 
     def send_message(self, can_id: int, payload: bytes) -> None:
-        payload = _check(can_id, payload)
+        payload = checked_payload(can_id, payload, physical=True)
         self._bus.send(
             self._can.Message(
                 arbitration_id=can_id,
@@ -85,9 +99,8 @@ class SocketCanTransport(CanTransport):
             )
         )
 
-    def receive_message(self, timeout_s: float = 1.0) -> Optional[Frame]:
-        msg = self._bus.recv(timeout=max(0.0, timeout_s))
-        return None if msg is None else (int(msg.arbitration_id), bytes(msg.data))
+    def receive_message(self, timeout_s: float = 1.0, *, on_filtered=None) -> Optional[Frame]:
+        return receive_standard_frame(self._bus, timeout_s, on_filtered=on_filtered)
 
     def close(self) -> None:
         try:
@@ -107,7 +120,6 @@ class SilTcpTransport(CanTransport):
             raise RuntimeError(f"no SIL bridge listening on {host}:{port} ({exc})") from exc
 
     def send_message(self, can_id: int, payload: bytes) -> None:
-        payload = _check(can_id, payload)
         self._sock.sendall(protocol.pack_sil_can_frame(can_id, payload))
 
     def receive_message(self, timeout_s: float = 1.0) -> Optional[Frame]:
@@ -134,8 +146,14 @@ class SilTcpTransport(CanTransport):
 
 
 def open_transport(interface: str = "can0", sil: Optional[str] = None) -> CanTransport:
-    """`sil` is 'HOST' or 'HOST:PORT' to use the simulator; otherwise SocketCAN."""
-    if sil:
-        host, _, port = sil.partition(":")
-        return SilTcpTransport(host or "127.0.0.1", int(port) if port else DEFAULT_SIL_PORT)
+    """Only an omitted SIL option selects SocketCAN. Keep :PORT as loopback."""
+    if sil is not None:
+        if not sil or any(c.isspace() or c in "/\\\0" for c in sil):
+            raise ValueError("--sil requires HOST, HOST:PORT or :PORT")
+        host, sep, port = sil.partition(":")
+        if sep and not (port.isascii() and port.isdecimal() and len(port) <= 5 and 1 <= int(port) <= 65535):
+            raise ValueError("--sil port must be an integer from 1 to 65535")
+        return SilTcpTransport(host or "127.0.0.1", int(port) if sep else DEFAULT_SIL_PORT)
+    if not interface or not interface.strip():
+        raise ValueError("--interface requires a SocketCAN interface name")
     return SocketCanTransport(interface)

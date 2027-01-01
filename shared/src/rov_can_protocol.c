@@ -76,11 +76,22 @@ rov_status_t rov_can_unpack_time_sync_resp(const uint8_t *buffer, size_t len, ro
     return ROV_OK;
 }
 
+static bool valid_throttles(const rov_thruster_cmd_t *cmd) {
+    ROV_STATIC_ASSERT(sizeof(cmd->throttle) == ROV_NUM_THRUSTERS * sizeof(cmd->throttle[0]),
+                      "Thruster count must match the CAN command");
+    for (size_t i = 0; i < ROV_NUM_THRUSTERS; ++i) {
+        if (cmd->throttle[i] < ROV_THROTTLE_MIN || cmd->throttle[i] > ROV_THROTTLE_MAX)
+            return false;
+    }
+    return true;
+}
+
 rov_status_t rov_can_pack_thruster_cmd(const rov_thruster_cmd_t *cmd, uint8_t *buffer, size_t max_len,
                                        size_t *packed_len) {
-    if (!cmd || !buffer || !packed_len)
+    if (!packed_len)
         return ROV_ERR_INVALID_ARG;
-    if (max_len < sizeof(rov_thruster_cmd_t))
+    *packed_len = 0;
+    if (!cmd || !buffer || max_len < sizeof(*cmd) || !valid_throttles(cmd))
         return ROV_ERR_INVALID_ARG;
     memcpy(buffer, cmd, sizeof(rov_thruster_cmd_t));
     *packed_len = sizeof(rov_thruster_cmd_t);
@@ -88,28 +99,24 @@ rov_status_t rov_can_pack_thruster_cmd(const rov_thruster_cmd_t *cmd, uint8_t *b
 }
 
 rov_status_t rov_can_unpack_thruster_cmd(const uint8_t *buffer, size_t len, rov_thruster_cmd_t *cmd) {
-    if (!buffer || !cmd)
+    if (!cmd)
         return ROV_ERR_INVALID_ARG;
-    if (len < sizeof(rov_thruster_cmd_t))
-        return ROV_ERR_INVALID_ARG;
-    memcpy(cmd, buffer, sizeof(rov_thruster_cmd_t));
-
-    /* Security enhancement: Validate signed throttle bounds (Sentinel) */
-    for (int i = 0; i < 8; i++) {
-        if (cmd->throttle[i] < ROV_THROTTLE_MIN || cmd->throttle[i] > ROV_THROTTLE_MAX) {
-            memset(cmd, 0, sizeof(rov_thruster_cmd_t));
-            return ROV_ERR_INVALID_ARG;
-        }
+    if (buffer && len == sizeof(*cmd)) {
+        memcpy(cmd, buffer, sizeof(*cmd));
+        if (valid_throttles(cmd))
+            return ROV_OK;
     }
-
-    return ROV_OK;
+    memset(cmd, 0, sizeof(*cmd));
+    return ROV_ERR_INVALID_ARG;
 }
 
 rov_status_t rov_can_pack_solenoid_cmd(const rov_solenoid_cmd_t *cmd, uint8_t *buffer, size_t max_len,
                                        size_t *packed_len) {
-    if (!cmd || !buffer || !packed_len)
+    if (!packed_len)
         return ROV_ERR_INVALID_ARG;
-    if (max_len < sizeof(rov_solenoid_cmd_t))
+    *packed_len = 0;
+    if (!cmd || !buffer || max_len < sizeof(*cmd) || cmd->solenoid_mask > ROV_SOLENOID_MASK ||
+        rov_solenoid_has_conflict(cmd->solenoid_mask))
         return ROV_ERR_INVALID_ARG;
     memcpy(buffer, cmd, sizeof(rov_solenoid_cmd_t));
     *packed_len = sizeof(rov_solenoid_cmd_t);
@@ -117,17 +124,16 @@ rov_status_t rov_can_pack_solenoid_cmd(const rov_solenoid_cmd_t *cmd, uint8_t *b
 }
 
 rov_status_t rov_can_unpack_solenoid_cmd(const uint8_t *buffer, size_t len, rov_solenoid_cmd_t *cmd) {
-    if (!buffer || !cmd)
+    if (!cmd)
         return ROV_ERR_INVALID_ARG;
-    if (len < sizeof(rov_solenoid_cmd_t))
-        return ROV_ERR_INVALID_ARG;
-    memcpy(cmd, buffer, sizeof(rov_solenoid_cmd_t));
-    cmd->solenoid_mask &= ROV_SOLENOID_MASK;
-    if (rov_solenoid_has_conflict(cmd->solenoid_mask)) {
-        cmd->solenoid_mask = 0U;
-        return ROV_ERR_INVALID_ARG;
+    if (buffer && len == sizeof(*cmd)) {
+        memcpy(cmd, buffer, sizeof(*cmd));
+        cmd->solenoid_mask = (uint16_t)((uint32_t)cmd->solenoid_mask & ROV_SOLENOID_MASK);
+        if (!rov_solenoid_has_conflict(cmd->solenoid_mask))
+            return ROV_OK;
     }
-    return ROV_OK;
+    cmd->solenoid_mask = 0U;
+    return ROV_ERR_INVALID_ARG;
 }
 
 rov_status_t rov_can_pack_nav_telemetry(const rov_nav_telemetry_t *nav, uint8_t *buffer, size_t max_len,
@@ -176,8 +182,8 @@ rov_status_t rov_can_unpack_env_telemetry(const uint8_t *buffer, size_t len, rov
         return ROV_ERR_INVALID_ARG;
     memcpy(env, buffer, 12U);
     env->leak_flags = buffer[12];
-    env->rail_voltage_mv = (uint16_t)(buffer[13] | ((uint16_t)buffer[14] << 8U));
-    env->rail_current_ma = (uint16_t)(buffer[15] | ((uint16_t)buffer[16] << 8U));
+    env->rail_voltage_mv = (uint16_t)((uint32_t)buffer[13] | ((uint32_t)buffer[14] << 8U));
+    env->rail_current_ma = (uint16_t)((uint32_t)buffer[15] | ((uint32_t)buffer[16] << 8U));
     env->vacuum_state = buffer[17];
     memset(env->reserved, 0, sizeof(env->reserved));
     return ROV_OK;

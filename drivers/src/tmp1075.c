@@ -5,6 +5,7 @@
  */
 
 #include "tmp1075.h"
+#include "register_decode.h"
 
 #include <string.h>
 
@@ -28,8 +29,6 @@ rov_status_t tmp1075_init(tmp1075_dev_t *dev, const rov_i2c_bus_t *bus, uint8_t 
 
 rov_status_t tmp1075_read_temperature(tmp1075_dev_t *dev) {
     uint8_t raw[2] = {0u, 0u};
-    int16_t raw16;
-    int16_t t12;
 
     if (dev == NULL || dev->bus == NULL) {
         return ROV_ERR_INVALID_ARG;
@@ -41,14 +40,7 @@ rov_status_t tmp1075_read_temperature(tmp1075_dev_t *dev) {
         return status;
     }
 
-    /*
-     * The temperature register is the 12-bit two's complement reading in bits
-     * 15:4, with bits 3:0 reading zero. Sign-extend the 16-bit word first, then
-     * drop the four pad bits, so a negative reading stays negative.
-     */
-    raw16 = (int16_t)(((uint16_t)raw[0] << 8) | (uint16_t)raw[1]);
-    t12 = (int16_t)(raw16 >> 4);
-    dev->temperature_c = (float)t12 * TMP1075_TEMP_LSB_C;
+    dev->temperature_c = (float)read_s12_be_msb(raw) * TMP1075_TEMP_LSB_C;
 
     return ROV_OK;
 }

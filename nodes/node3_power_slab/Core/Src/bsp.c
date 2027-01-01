@@ -17,6 +17,7 @@
 
 #include "bsp.h"
 #include "main.h"
+#include <math.h>
 
 #include "../../../../boards/platform_systick.h"
 
@@ -83,6 +84,16 @@ void bsp_power_brick_disable_all(void) {
     HAL_GPIO_WritePin(BRICK3_EN_GPIO_Port, BRICK3_EN_Pin, inactive);
     HAL_GPIO_WritePin(BRICK4_EN_GPIO_Port, BRICK4_EN_Pin, inactive);
 #endif
+}
+
+/* No verified PMBus addresses or logic rail current sensor on this slab. */
+uint8_t bsp_power_brick_address(uint8_t brick_idx) {
+    (void)brick_idx;
+    return 0U;
+}
+
+float bsp_get_logic_current_a(void) {
+    return NAN;
 }
 
 uint32_t bsp_get_logic_voltage_mv(void) {

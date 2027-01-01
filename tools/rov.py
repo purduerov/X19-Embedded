@@ -12,53 +12,33 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-# Ensure tools directory is on sys.path so rov_cli can be imported
-TOOLS_DIR = Path(__file__).resolve().parent
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
+# The editable entry point exposes only tools. Like the direct launchers it
+# needs this checkout's tests and bootloader modules, even from another cwd.
+_checkout = str(Path(__file__).resolve().parents[1])
+if sys.path[:1] != [_checkout]:
+    sys.path.insert(0, _checkout)
 
-try:
-    from tools.rov_cli import (
-        CONFIG_PATH,
-        REPO_ROOT,
-        build_target,
-        clean_stray_parent_cache,
-        detect_connected_board,
-        find_cubemx,
-        find_stm32programmer_cli,
-        flash_binary,
-        generate_cubemx,
-        get_stlink_probes,
-        load_config,
-        main,
-        match_serial_port,
-        open_monitor,
-        run_cmd,
-    )
-except ImportError:
-    from rov_cli import (  # type: ignore
-        CONFIG_PATH,
-        REPO_ROOT,
-        build_target,
-        clean_stray_parent_cache,
-        detect_connected_board,
-        find_cubemx,
-        find_stm32programmer_cli,
-        flash_binary,
-        generate_cubemx,
-        get_stlink_probes,
-        load_config,
-        main,
-        match_serial_port,
-        open_monitor,
-        run_cmd,
-    )
+from tools.rov_cli import (
+    CONFIG_PATH,
+    REPO_ROOT,
+    build_target,
+    detect_connected_board,
+    find_cubemx,
+    find_stm32programmer_cli,
+    flash_binary,
+    generate_cubemx,
+    get_stlink_probes,
+    load_config,
+    main,
+    match_serial_port,
+    open_monitor,
+    run_cmd,
+)
 
 __all__ = [
     "CONFIG_PATH",
     "REPO_ROOT",
     "build_target",
-    "clean_stray_parent_cache",
     "detect_connected_board",
     "find_cubemx",
     "find_stm32programmer_cli",

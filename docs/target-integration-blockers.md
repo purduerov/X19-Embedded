@@ -12,30 +12,70 @@ are strapped active. The board has no independent MCU cutoff and no logic
 rail monitor. Its INA237 measures the 48 V tether. See the
 [Power Slab wiring and datasheet review](board_findings.md#x19-power-slab-board-node-3).
 
+The [Node 3 sequencer](../nodes/node3_power_slab/Core/Src/power_sequence.c)
+checks shutdown conditions on every loop. After the 500 ms logic-rail
+qualification it checks the supply again during diagnostics. Only a successful
+20 Hz protection sample followed by a CAN stop check can advance the stagger
+sequence. A bus-off indication defers new enable requests until a fresh sample
+after recovery. Each request starts a new delay of at least 50 ms.
+
+Run `python rov.py test -R "^test_node3_power_slab$" --compact` to exercise
+the simulated sequence. The mock counts every enable request because the
+final disabled state can hide a request canceled within the same step. These
+checks cannot establish electrical cutoff or worst-case response time.
+
 ## Missing generated startup and board configuration
 
-`nodes/node1_pi_shield/Core/Src/main.c` and
-`nodes/node3_power_slab/Core/Src/main.c` call `HAL_Init()`,
-`SystemClock_Config()`, `MX_GPIO_Init()`, `MX_FDCAN1_Init()`, and `MX_I2C1_Init()`,
-but none of those definitions are present in this checkout, and the corresponding
-startup assembly and linker scripts are also absent. The root cross build
-therefore does not build the STM32C542 images by default; set
-`X19_BUILD_NODE1_ROOT` or `X19_BUILD_NODE3_ROOT` to `ON` once the generated files
-land. Those files must be regenerated or supplied by the board owners before a
-target image can be built or accepted.
+The root `arm-c542-*` presets build libraries by default. Leave
+`X19_BUILD_NODE1_ROOT` and `X19_BUILD_NODE3_ROOT` off until the Pi Shield
+and Power Slab have their own board integration. Both targets lack the
+generated startup, linker script, HAL, clock, GPIO, FDCAN1 and I2C1 setup.
+The handwritten headers lack the required pins and even the declarations
+for `HAL_GetTick` and `HAL_Delay`. The separate CubeMX2 control board
+project belongs to Node 2.
 
-The Node 1 and Node 3 BSPs also depend on generated pin macros that are absent
-from their checked-in `main.h` files. This change does not guess those pin
-assignments. The target readiness tests are expected to remain red until the
-real CubeMX configuration is restored.
+Restoring generated code alone will leave unresolved application dependencies.
+An offline M33 diagnostic link supplied only the two missing time function
+declarations and kept the production pin definitions unchanged. It exposed
+the following additional work.
+
+- Both targets need watchdog service and CAN transport, including bus-off
+  recovery and emergency transmission. Node 3 also calls `can_poll`.
+- The [shared I²C adapter](../shared/src/rov_bsp_i2c.c) needs four board
+  operations. [Node 1](../nodes/node1_pi_shield/Core/Src/bsp.c) has conditional
+  read, write and probe functions and needs `bsp_i2c_mem_read`.
+  [Node 3](../nodes/node3_power_slab/Core/Src/bsp.c) needs all four.
+- [Emergency shutdown](../services/src/safety_service.c) calls
+  `actuators_stop_all` and pulls in DShot, PWM and valve writes on both
+  targets. Node 3 also lacks the local brake implementation. Define a
+  verifiable cutoff contract per board before linking a vehicle image.
+  A bench stub or simulated pin assignment cannot provide that evidence.
 
 ## CAN and FDCAN ownership
 
-The G474 root and standalone builds share one FDCAN transport. Both are
-configured for 1 Mbit/s arbitration and 5 Mbit/s data. The separate C542
-CubeMX2 control-board project uses 4 Mbit/s data. Verify a common data rate,
-transceiver settings and bus termination before connecting different boards.
-The F446 has classic CAN only. It cannot carry the vehicle CAN FD payloads.
+Keep the G474 development board on its own bus. Run `python rov.py can timing`
+to check the CubeMX and CubeMX2 projects, generated firmware and configured
+transmitter delay compensation (TDC) offline. Add `--shared-bus` to require
+matching C542 and G474 rates. This currently exits 1. Neither mode opens an
+interface or measures the physical clock.
+
+| Board | CAN clock | Nominal ticks per bit | Data ticks per bit | TDC offset | Pi interface settings |
+| --- | --- | --- | --- | --- | --- |
+| C542 Node 2 | 144 MHz | 144 | 36 | 27 | `bitrate 1000000 dbitrate 4000000 fd on` |
+| G474 root and standalone | 170 MHz | 170 | 34 | 26 | `bitrate 1000000 dbitrate 5000000 fd on` |
+| F446 root and R&D | 45 MHz | 45 | Classic CAN only | None | `bitrate 1000000` with FD disabled |
+
+Ticks per bit equal the prescaler times `1 + segment 1 + segment 2`. The FD
+profiles set the TDC offset to the data prescaler times `1 + segment 1`.
+Both FD transports request bit rate switching. The F446 cannot carry the
+vehicle FD payloads. Its scanner uses the CAN pins for software I²C instead.
+
+On the Pi, compare `ip -details -statistics link show can0` with the selected
+profile. Record the adapter model, oscillator, transceiver settings,
+termination, measured timing and both endpoints' error counters before and
+after two-way FD traffic with bit rate switching. Verify compensation on the
+actual hardware. A mixed bus needs a common profile and a separate unloaded
+bench test before any output evaluation.
 
 Node 2 selects `CAN_RX_CONTROL_BOARD` at startup. Both FDCAN builds
 reserve four dual-ID filters for stop and fault (`0x001`, `0x005`),
@@ -49,6 +89,12 @@ still use `CAN_RX_ALL_STANDARD`. On a bench, verify rejection of extended and
 unrelated standard frames under load and check 100 Hz navigation output
 with synchronized timestamps. SIL tests the identifier table and queues.
 
+**Node 2 recovery is unresolved.** The C542 factory bootloader uses FDCAN2
+on PB5/PB6. The recorded board routes these pins to sensor chip selects and
+connects the vehicle transceiver to FDCAN1 on PB7/PB8. See the
+[pin comparison and recovery decisions](c542-recovery.md) before planning an
+update. No C542 update partition has been assigned.
+
 On observed bus-off, Node 2 immediately clears motion and requires a
 fresh valid thrust command. The controller gets one second for automatic
 recovery before firmware requests resynchronization, at most once per
@@ -57,7 +103,13 @@ protection continue while offline, and the applications retry pending
 alerts on reconnect. A queued emergency remains latched. Verify bus-off,
 actual frame delivery and recovery timing on hardware.
 
-The G474 and F4 bench targets lack a DShot transmitter. The normal Node 2
+The default G474 sandbox releases PA8 and returns without sending frames.
+The G474 board setup leaves both PWM timer outputs disabled, including for
+CAN and I²C diagnostics. Only the legacy PWM fake-HAL test selects
+`X19_G474_BENCH_PWM`. The separate spin examples require a verified operator
+input. None is provided. Keep them off powered motor hardware.
+
+The G474 and F4 bench node targets lack a DShot transmitter. The normal Node 2
 application stays disarmed if DShot initialization fails. The C542 CubeMX2
 build links DShot and HAL2 I2C1. The depth sensor uses PB10 for SCL and PA12
 for SDA at 100 kHz, as specified in the [control board pinout](node2_control_board_pinout.md).
@@ -78,7 +130,9 @@ check remains red pending an independent cutoff for both banks.
 
 Node 2 treats CAN 0x110 as a level command. With the ESC gate open, the
 selected coils stay on until the mask changes, the thrust heartbeat expires
-(after 250 ms) or a safety stop clears them. A fresh heartbeat alone does
+(after 250 ms), a receive fault or backlog invalidates motion, or a safety
+stop clears them. See the [receive queue and interlocks](sil_simulation_guide.md#node-2-receive-queue-and-valve-interlocks)
+for the 32-poll limit. A fresh heartbeat alone does
 not restore a cleared mask. Sending both coils of a pair clears the bank.
 The C542 releases outgoing GPIOs before asserting new ones. This ordering
 does not establish dead time at the coil or prove the valve has shifted.
@@ -92,13 +146,12 @@ and [valve diagrams](https://content2.smcetech.com/pdf/SY_3000.pdf#page=95).
 
 ## Sensor integration
 
-The BME280, INA226, INA237, and TMP1075 drivers read the injected I2C bus
-(`rov_i2c_bus_t`) and convert raw registers to engineering units per datasheet;
-their host tests drive the real driver against a device model in the mock
-register file, and no driver carries a value hook. INA226 validates its
-manufacturer and die ID; TMP1075N and INA237 have no usable ID register and
-validate arguments only. On target, each driver still needs a board
-`bsp_i2c_bus()` implementation and, for INA237, a configured I2C peripheral.
+The BME280, INA226, INA237 and TMP1075 drivers read the injected I²C bus
+(`rov_i2c_bus_t`) and convert raw registers to engineering units. Host tests
+exercise the drivers against device models. INA226 checks the manufacturer
+and die ID. TMP1075 and INA237 initialization do not verify the device ID.
+INA237 also writes the ADC configuration and shunt calibration. Each board
+needs a configured peripheral and the adapter operations listed above.
 The slab power service reads U4 at 0x48 every 50 ms for both telemetry
 and the sequencer. A failed transfer invalidates that sample and trips the
 sequencer. Physical bus setup, sampling latency and thermal response still
@@ -137,6 +190,10 @@ local CAN backend cannot prove delivery, motion or cutoff.
 
 The [startup checks](sil_simulation_guide.md#78-startup-and-hardware-readiness)
 run in the required host suite. Each `target_bsp_*` test still reports a
-board integration gap. A fake HAL cannot prove electrical behavior.
+board integration gap. CI keeps the failing CTest output visible. A separate
+[required check](../tests/hardware/check_readiness.py) reads the JUnit report
+and rejects missing tests, crashes, skipped tests and unrecognized failures,
+including new assertions in an already failing test. The check accepts
+individual fixes and fully passing tests. A fake HAL cannot prove electrical behavior.
 The C542 cross build also requires the vendor packs described in the
 [CubeMX2 workflow](cubemx2_workflow.md).

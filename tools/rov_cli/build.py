@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from .config import REPO_ROOT, clean_stray_parent_cache, load_config, parse_ioc_info, run_cmd
+from .config import REPO_ROOT, load_config, parse_ioc_info, run_cmd
 from .discovery import find_cubemx, find_cubemx2_cli
 
 
@@ -35,7 +34,7 @@ def discover_ioc_targets() -> tuple[dict[str, Path], list[Path]]:
             continue
         for pattern in ("**/*.ioc", "**/*.ioc2"):
             for ioc in sorted(root.glob(pattern)):
-                if ioc.name.endswith(".bak") or ioc.name.startswith(".") or "build" in ioc.parts:
+                if ioc.name.startswith(".") or "build" in ioc.relative_to(REPO_ROOT).parts or ioc.is_symlink():
                     continue
                 resolved = ioc.resolve()
                 if resolved in seen_paths:
@@ -48,6 +47,10 @@ def discover_ioc_targets() -> tuple[dict[str, Path], list[Path]]:
                 parent_dir = ioc.parent.name.lower()
 
                 lookup[rel_str.lower()] = resolved
+                if rel_str == "boards/f411_nucleo/f411_nucleo.ioc":
+                    # The historical folder contains an F446 CubeMX configuration.
+                    lookup["f446"] = resolved
+                    continue
                 lookup[stem] = resolved
                 lookup[parent_dir] = resolved
 
@@ -88,10 +91,7 @@ def scaffold_board_cmakelists(board_dir: Path | str, ioc_path: Path | str | None
     info = parse_ioc_info(ioc_path)
     board_name = b_dir.name
     short_name = board_name.split("_")[0] if "_" in board_name else board_name
-    family = info["family"]
     cpu_flags = info["cpu_flags"]
-    fallback_board = info["fallback_board"]
-    fallback_lib = info["fallback_lib"]
 
     content = f"""# ==============================================================================
 # Purdue ROV (X19-ROV) - Hardware Target: {board_name}
@@ -105,30 +105,40 @@ if(EXISTS "${{CMAKE_CURRENT_SOURCE_DIR}}/cmake/stm32cubemx/CMakeLists.txt")
     add_subdirectory(cmake/stm32cubemx)
 endif()
 
-# Locate Startup and Linker Script
-file(GLOB STARTUP_FILES RELATIVE ${{CMAKE_CURRENT_SOURCE_DIR}} startup_*.s Core/Src/startup_*.s)
-file(GLOB LINKER_FILES RELATIVE ${{CMAKE_CURRENT_SOURCE_DIR}} *_FLASH.ld *.ld)
-
-set(STARTUP_FILE_PATH "")
-if(STARTUP_FILES)
-    list(GET STARTUP_FILES 0 STARTUP_FILE)
-    set(STARTUP_FILE_PATH "${{CMAKE_CURRENT_SOURCE_DIR}}/${{STARTUP_FILE}}")
-else()
-    file(GLOB FALLBACK_STARTUP "${{CMAKE_CURRENT_SOURCE_DIR}}/../{fallback_board}/startup_*.s")
-    if(FALLBACK_STARTUP)
-        list(GET FALLBACK_STARTUP 0 STARTUP_FILE_PATH)
-    endif()
+# A generated local project owns all three files. An .ioc-only bench
+# project may use an exact device match from the baseline registrations.
+include(../bench/device.cmake)
+file(GLOB BOARD_PROJECTS CONFIGURE_DEPENDS "${{CMAKE_CURRENT_SOURCE_DIR}}/*.ioc")
+list(LENGTH BOARD_PROJECTS project_count)
+set(BENCH_PLATFORM "")
+if(project_count EQUAL 1)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${{BOARD_PROJECTS}}")
+    x19_bench_for_ioc(BENCH_PLATFORM "${{BOARD_PROJECTS}}")
 endif()
-
-set(LINKER_SCRIPT_PATH "")
-if(LINKER_FILES)
-    list(GET LINKER_FILES 0 LINKER_SCRIPT)
-    set(LINKER_SCRIPT_PATH "${{CMAKE_CURRENT_SOURCE_DIR}}/${{LINKER_SCRIPT}}")
-else()
-    file(GLOB FALLBACK_LINKER "${{CMAKE_CURRENT_SOURCE_DIR}}/../{fallback_board}/*_FLASH.ld")
-    if(FALLBACK_LINKER)
-        list(GET FALLBACK_LINKER 0 LINKER_SCRIPT_PATH)
+set(BOARD_SOURCE_DIR "${{CMAKE_CURRENT_SOURCE_DIR}}")
+file(GLOB STARTUP_FILES CONFIGURE_DEPENDS startup_*.s Core/Src/startup_*.s)
+file(GLOB LINKER_FILES CONFIGURE_DEPENDS *.ld)
+file(GLOB LOCAL_CORE_SRCS CONFIGURE_DEPENDS
+    Core/Src/main.c Core/Src/syscalls.c Core/Src/sysmem.c
+    Core/Src/*_it.c Core/Src/*_hal_msp.c)
+if(STARTUP_FILES OR LINKER_FILES OR LOCAL_CORE_SRCS)
+    list(LENGTH STARTUP_FILES startup_count)
+    list(LENGTH LINKER_FILES linker_count)
+    if(NOT startup_count EQUAL 1 OR NOT linker_count EQUAL 1
+       OR NOT EXISTS "${{CMAKE_CURRENT_SOURCE_DIR}}/Core/Src/main.c")
+        message(STATUS "Skipping {board_name}: need one local startup, linker script and main.c")
+        return()
     endif()
+    set(BOARD_SRCS ${{STARTUP_FILES}} ${{LOCAL_CORE_SRCS}})
+    set(LINKER_SCRIPT_PATH "${{LINKER_FILES}}")
+elseif(BENCH_PLATFORM AND TARGET "${{BENCH_PLATFORM}}")
+    get_target_property(BOARD_SOURCE_DIR "${{BENCH_PLATFORM}}" SOURCE_DIR)
+    get_target_property(FALLBACK_CORE_SRCS "${{BENCH_PLATFORM}}" X19_CORE_SOURCES)
+    get_target_property(LINKER_SCRIPT_PATH "${{BENCH_PLATFORM}}" X19_LINKER_SCRIPT)
+    set(BOARD_SRCS ${{FALLBACK_CORE_SRCS}})
+else()
+    message(STATUS "Skipping {board_name}: no matching bench platform or complete local project")
+    return()
 endif()
 
 # Developer Sandbox / Single-File Direct Execution Target
@@ -136,35 +146,6 @@ if(NOT DEFINED SANDBOX_FILE OR SANDBOX_FILE STREQUAL "" OR NOT EXISTS "${{SANDBO
     set(SANDBOX_FILE "${{CMAKE_CURRENT_SOURCE_DIR}}/../../sandbox/sandbox.c")
 endif()
 get_filename_component(SANDBOX_FILE_ABS "${{SANDBOX_FILE}}" ABSOLUTE)
-get_filename_component(SANDBOX_DIR "${{SANDBOX_FILE_ABS}}" DIRECTORY)
-
-# Collect Board Core Sources
-set(BOARD_SRCS "")
-if(STARTUP_FILE_PATH AND EXISTS "${{STARTUP_FILE_PATH}}")
-    list(APPEND BOARD_SRCS "${{STARTUP_FILE_PATH}}")
-endif()
-
-file(GLOB LOCAL_CORE_SRCS RELATIVE ${{CMAKE_CURRENT_SOURCE_DIR}}
-    Core/Src/main.c
-    Core/Src/syscalls.c
-    Core/Src/sysmem.c
-    Core/Src/*_it.c
-    Core/Src/*_hal_msp.c
-)
-if(LOCAL_CORE_SRCS)
-    foreach(SRC ${{LOCAL_CORE_SRCS}})
-        list(APPEND BOARD_SRCS "${{CMAKE_CURRENT_SOURCE_DIR}}/${{SRC}}")
-    endforeach()
-else()
-    file(GLOB FALLBACK_CORE_SRCS
-        "${{CMAKE_CURRENT_SOURCE_DIR}}/../{fallback_board}/Core/Src/main.c"
-        "${{CMAKE_CURRENT_SOURCE_DIR}}/../{fallback_board}/Core/Src/syscalls.c"
-        "${{CMAKE_CURRENT_SOURCE_DIR}}/../{fallback_board}/Core/Src/sysmem.c"
-        "${{CMAKE_CURRENT_SOURCE_DIR}}/../{fallback_board}/Core/Src/*_it.c"
-        "${{CMAKE_CURRENT_SOURCE_DIR}}/../{fallback_board}/Core/Src/*_hal_msp.c"
-    )
-    list(APPEND BOARD_SRCS ${{FALLBACK_CORE_SRCS}})
-endif()
 
 # Helper function to configure board executables
 function(add_board_target_executable TARGET_NAME)
@@ -172,9 +153,9 @@ function(add_board_target_executable TARGET_NAME)
         ${{BOARD_SRCS}}
         ${{ARGN}}
     )
-    target_include_directories(${{TARGET_NAME}} PRIVATE
-        ${{CMAKE_CURRENT_SOURCE_DIR}}/Core/Inc
-        ${{CMAKE_CURRENT_SOURCE_DIR}}/../{fallback_board}/Core/Inc
+    # Resolve the board's main.h before the node's application include path.
+    target_include_directories(${{TARGET_NAME}} BEFORE PRIVATE
+        "${{BOARD_SOURCE_DIR}}/Core/Inc"
         ${{CMAKE_CURRENT_SOURCE_DIR}}/../../shared/include
         ${{CMAKE_CURRENT_SOURCE_DIR}}/../../drivers/include
         ${{CMAKE_CURRENT_SOURCE_DIR}}/../../services/include
@@ -189,8 +170,8 @@ function(add_board_target_executable TARGET_NAME)
         target_link_libraries(${{TARGET_NAME}} PRIVATE stm32cubemx_{board_name})
     elseif(TARGET stm32cubemx)
         target_link_libraries(${{TARGET_NAME}} PRIVATE stm32cubemx)
-    elseif(TARGET {fallback_lib})
-        target_link_libraries(${{TARGET_NAME}} PRIVATE {fallback_lib})
+    elseif(BENCH_PLATFORM AND TARGET "${{BENCH_PLATFORM}}")
+        target_link_libraries(${{TARGET_NAME}} PRIVATE "${{BENCH_PLATFORM}}")
     endif()
     target_link_libraries(${{TARGET_NAME}} PRIVATE
         rov_services
@@ -203,11 +184,9 @@ function(add_board_target_executable TARGET_NAME)
         {cpu_flags}
         -Wl,-Map=${{TARGET_NAME}}.map
         -Wl,--gc-sections
-        -u _printf_float
     )
-    if(LINKER_SCRIPT_PATH AND EXISTS "${{LINKER_SCRIPT_PATH}}")
-        list(APPEND LINK_FLAGS -T "${{LINKER_SCRIPT_PATH}}")
-    endif()
+    list(APPEND LINK_FLAGS -T "${{LINKER_SCRIPT_PATH}}")
+    set_property(TARGET ${{TARGET_NAME}} APPEND PROPERTY LINK_DEPENDS "${{LINKER_SCRIPT_PATH}}")
     target_link_options(${{TARGET_NAME}} PRIVATE
         ${{LINK_FLAGS}}
     )
@@ -217,9 +196,8 @@ endfunction()
 add_board_target_executable({board_name}_sandbox.elf
     "${{SANDBOX_FILE_ABS}}"
 )
-target_include_directories({board_name}_sandbox.elf PRIVATE
-    "${{SANDBOX_DIR}}"
-)
+include(../bench/sandbox.cmake)
+x19_configure_sandbox({board_name}_sandbox.elf "${{SANDBOX_FILE_ABS}}" X19_I2C_SCANNER)
 
 # 2. Node Executables (if node sources exist)
 foreach(NODE node1_pi_shield node2_control_board node3_power_slab)
@@ -310,6 +288,8 @@ def generate_cubemx(target: str = "all", config: dict | None = None) -> bool:
             matched = lookup.get(target.strip().lower())
             if matched:
                 targets_to_run = [matched]
+            elif target.strip().lower() in ("f411", "f411_nucleo"):
+                sys.exit("No F411 CubeMX project is present. The shared directory contains an F446 project.")
             else:
                 sub_matches = [
                     p for p in all_ioc_paths
@@ -464,6 +444,44 @@ def generate_cubemx(target: str = "all", config: dict | None = None) -> bool:
     return True
 
 
+def _check_build_cache(build_dir: Path, project: Path, preset: str, profile: str, *, arm: bool) -> None:
+    """Check only the selected preset. CMake and Ninja own their files and locks."""
+    cache = build_dir / "CMakeCache.txt"
+    if not cache.exists():
+        return
+    try:
+        lines = cache.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        sys.exit(f"Cannot read {cache}: {exc}")
+    values = {}
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and ":" in key and not line.startswith(("#", "//")):
+            values[key.split(":", 1)[0]] = value
+
+    def incompatible(reason: str) -> None:
+        sys.exit(f"Error: {cache} is incompatible with {preset} ({reason}). "
+                 f"After any active build finishes, move {build_dir} aside and retry.")
+
+    for key, expected in (("CMAKE_HOME_DIRECTORY", project), ("CMAKE_CACHEFILE_DIR", build_dir)):
+        if key in values and Path(values[key]).resolve() != expected.resolve():
+            incompatible(f"{key}={values[key]}")
+
+    # The Arm toolchain files set CMAKE_C_COMPILER outside the cache. CubeMX2
+    # exposes the selected archiver even when no compiler entry is present.
+    tool = values.get("CMAKE_C_COMPILER") or values.get("ARM_GCC_EXECUTABLE") or values.get("CMAKE_AR", "")
+    arm_toolchain = Path(tool).name.lower().startswith("arm-none-eabi-")
+    if not tool or arm_toolchain != arm:
+        incompatible(f"unexpected toolchain {tool or 'unknown'}")
+    cpu = values.get("X19_ARM_CPU")
+    expected_cpu = {"arm-m4": "cortex-m4", "arm-c542": "cortex-m33"}.get(preset.rsplit("-", 1)[0])
+    if expected_cpu and cpu and cpu != expected_cpu:
+        incompatible(f"X19_ARM_CPU={cpu}")
+    build_type = values.get("CMAKE_BUILD_TYPE")
+    if build_type and build_type.casefold() not in (profile, preset.casefold()):
+        incompatible(f"CMAKE_BUILD_TYPE={build_type}")
+
+
 def build_target(node: str, board: str, profile: str = "debug", custom_file: str | None = None) -> str:
     """Configure CMake and build target binary according to profile and board mappings."""
     config = load_config()
@@ -529,47 +547,30 @@ def build_target(node: str, board: str, profile: str = "debug", custom_file: str
         sys.exit(f"Error: Missing target or binary mapping for {node} on {board}.")
     if board_cfg.get("cube_project_dir") and profile == "release" and preset_name.startswith("debug_"):
         sys.exit(f"Error: No release preset configured for {board}.")
-    clean_stray_parent_cache(build_dir)
     if profile == "release" and "debug" in binary_rel:
         binary_rel = binary_rel.replace("debug", "release")
 
     display_source = f" (source: {file_path})" if file_path else ""
     print(f"\033[1;32m=== Configuring & Building Node: {node} for Board: {board} ({profile}){display_source} ===\033[0m")
 
-    # Validate cache: if building for embedded board, ensure cache was generated with ARM cross-compiler
-    cache_file = build_dir / "CMakeCache.txt"
-    if board != "host" and cache_file.exists():
-        try:
-            cache_text = cache_file.read_text(encoding="utf-8", errors="ignore")
-            if "arm-none-eabi" not in cache_text:
-                print(f"\033[1;33mStale or non-ARM CMake cache detected in {build_dir_rel}. Cleaning cache...\033[0m")
-                shutil.rmtree(build_dir, ignore_errors=True)
-        except Exception:
-            pass
-
-    # Clean any stale ninja locks or dirty restat logs from interrupted builds
-    for lock_name in (".ninja_lock", ".ninja_log.restat"):
-        lock_p = build_dir / lock_name
-        if lock_p.exists():
-            for _ in range(10):
-                try:
-                    lock_p.unlink()
-                    break
-                except OSError:
-                    time.sleep(0.05)
-
-    # CubeMX2-managed boards (e.g. stm32c5_mx2) build inside their own project directory via `cube cmake`
+    # CubeMX2 generates a standalone CMake project. Once its packs are restored,
+    # the checked-in sources also build with plain CMake and the Arm toolchain.
     cube_project_rel = board_cfg.get("cube_project_dir")
+    project = REPO_ROOT / cube_project_rel if cube_project_rel else REPO_ROOT
+    _check_build_cache(build_dir, project, preset_name, profile, arm=board != "host")
     if cube_project_rel:
-        cube_dir = REPO_ROOT / cube_project_rel
         cubemx2 = find_cubemx2_cli()
+        cmake = [cubemx2, "--cwd", str(project), "cmake"] if cubemx2 else ["cmake"]
+        cwd = REPO_ROOT if cubemx2 else project
         if not (build_dir / "CMakeCache.txt").exists():
-            run_cmd([cubemx2, "--cwd", str(cube_dir), "cmake", "--preset", preset_name], cwd=REPO_ROOT)
-        run_cmd([cubemx2, "--cwd", str(cube_dir), "cmake", "--build", "--preset", preset_name], cwd=REPO_ROOT)
+            run_cmd([*cmake, "--preset", preset_name], cwd=cwd)
+        run_cmd([*cmake, "--build", "--preset", preset_name], cwd=cwd)
     elif node == "sandbox" and file_path:
         cmake_cfg = ["cmake", "--preset", preset_name, f"-DSANDBOX_FILE={file_path}"]
         run_cmd(cmake_cfg, cwd=REPO_ROOT)
-    elif not (build_dir / "CMakeCache.txt").exists():
+    elif preset_name.startswith("arm-") or not (build_dir / "CMakeCache.txt").exists():
+        # Recheck the actual compiler and linker flags even on a warm Arm
+        # build. A cache can name the right CPU while retaining another's flags.
         run_cmd(["cmake", "--preset", preset_name], cwd=REPO_ROOT)
 
     # Build target (non-CubeMX2 boards)

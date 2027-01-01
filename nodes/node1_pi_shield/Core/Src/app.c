@@ -25,14 +25,11 @@ static uint32_t g_last_telemetry_time = 0;
 static bool g_can_ready = false;
 static can_recovery_t g_can_recovery;
 
-/*
- * Once an emergency has been transmitted, latch the state so that the
- * 10 Hz backup polling path does not continuously flood CAN ID 0x001.
- */
-static bool g_emergency_latched = false;
-/* Sticky EXTI snapshot. Only the main loop owns CAN and retry state. */
+/* Only the ISR writes new EXTI events. The main loop accumulates all
+ * observed causes for telemetry, even after the single 0x001 submission. */
 static atomic_uchar g_irq_leak_bits;
-static uint8_t g_pending_leak_bits;
+static uint8_t g_latched_leak_bits;
+static bool g_alert_submitted;
 
 /*
  * Convert a non-negative engineering value to an unsigned 16-bit field,
@@ -89,15 +86,16 @@ static uint8_t node1_get_floor_leak_bits(void) {
  *
  * @param leak_bits Leak source bitmask.
  */
-static void node1_trigger_emergency(uint8_t leak_bits) {
-    if (!g_pending_leak_bits) {
+static void node1_record_leak(uint8_t leak_bits) {
+    if (!g_latched_leak_bits) {
         safety_emergency_trip();
     }
-    g_pending_leak_bits |= leak_bits;
-    uint8_t alert_payload[8] = {0xAA, 0x55, g_pending_leak_bits};
-    /* Keep the cause after a transient TX failure, even if the probe dries. */
-    g_emergency_latched =
-        !g_can_recovery.offline && can_send_emergency(ROV_CAN_ID_EMERGENCY_BREAK, alert_payload, sizeof(alert_payload));
+    g_latched_leak_bits |= leak_bits;
+    if (g_alert_submitted || g_can_recovery.offline) {
+        return;
+    }
+    uint8_t alert_payload[8] = {0xAA, 0x55, g_latched_leak_bits};
+    g_alert_submitted = can_send_emergency(ROV_CAN_ID_EMERGENCY_BREAK, alert_payload, sizeof(alert_payload));
 }
 
 /**
@@ -115,17 +113,16 @@ void node1_leak_irq_handler(void) {
 }
 
 void node1_app_init(void) {
-    g_pending_leak_bits = 0U;
+    g_latched_leak_bits = 0U;
+    g_alert_submitted = false;
     bsp_init();
     safety_service_init();
 
-    g_emergency_latched = false;
     g_can_recovery = (can_recovery_t){0};
     g_can_ready = can_init(CAN_RX_ALL_STANDARD);
     if (!g_can_ready) {
         /* A node without a verified CAN transport must not report healthy. */
         safety_emergency_trip();
-        g_emergency_latched = true;
     }
 
     env_service_init();
@@ -146,8 +143,8 @@ void node1_app_step(void) {
     can_service_bus_off(&g_can_recovery, current_time);
 
     uint8_t irq_bits = atomic_exchange(&g_irq_leak_bits, 0U);
-    if (!g_emergency_latched && (irq_bits || g_pending_leak_bits)) {
-        node1_trigger_emergency(irq_bits);
+    if (irq_bits || (g_latched_leak_bits && !g_alert_submitted)) {
+        node1_record_leak(irq_bits);
     }
 
     /* Sample sensors and evaluate leak state at 10 Hz */
@@ -158,10 +155,10 @@ void node1_app_step(void) {
             env.pressure_hpa = 0.0f;
         /* Backup polling also covers a missed EXTI. Preserve a momentary
          * wet probe when deciding whether the pre-dive test can pass. */
-        env.leak_flags = node1_get_floor_leak_bits() | g_pending_leak_bits;
+        env.leak_flags = node1_get_floor_leak_bits() | g_latched_leak_bits;
         env_enclosure_update(current_time, &env);
-        if (env.leak_flags != 0U && !g_emergency_latched && !g_pending_leak_bits)
-            node1_trigger_emergency(env.leak_flags);
+        if (env.leak_flags != g_latched_leak_bits)
+            node1_record_leak(env.leak_flags);
 
         float rail_v, rail_i;
         if (power_read_rail(&rail_v, &rail_i) == ROV_OK && isfinite(rail_v) && isfinite(rail_i)) {
@@ -185,8 +182,8 @@ void node1_app_step(void) {
     }
 }
 
-#ifndef ROV_UNIT_TEST
-__attribute__((weak)) void app_main(void) {
+#if !defined(ROV_UNIT_TEST) && !defined(X19_RND_SELECTOR)
+void app_main(void) {
     node1_app_init();
 
     while (1) {

@@ -501,6 +501,116 @@ void test_node2_dshot_init_fails_closed(void) {
     printf("[PASS] test_node2_dshot_init_fails_closed\n");
 }
 
+static void test_oversize_commands_cannot_feed_watchdog_or_select_a_valve(void) {
+    setup();
+    node2_app_init();
+    complete_esc_arming();
+    /* Both 20 and 8 are valid CAN FD lengths. The two commands use 16 and 2. */
+    uint8_t thrust[20] = {0x58, 0x02}; /* +600 on channel 0 */
+    uint8_t valve[8] = {1};
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(rov_thruster_cmd_t)));
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(rov_solenoid_cmd_t)));
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 1U);
+
+    for (unsigned ms = 1; ms <= ROV_HEARTBEAT_TIMEOUT_MS; ++ms) {
+        mock_bsp_advance_time_ms(1U);
+        assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+        node2_app_step();
+    }
+    assert(mock_bsp_get_pwm_us(0) > ROV_PWM_STOP_US);
+    assert(mock_bsp_get_solenoid_mask() == 1U);
+    mock_bsp_advance_time_ms(1U);
+    node2_app_step();
+    assert(mock_bsp_get_pwm_us(0) == ROV_PWM_STOP_US);
+    assert(mock_bsp_get_solenoid_mask() == 0U);
+
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(rov_thruster_cmd_t)));
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(rov_solenoid_cmd_t)));
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 1U);
+    valve[0] = 4;
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 0U);
+}
+
+static void test_heartbeat_recovery_cannot_hide_valve_release(void) {
+    const uint32_t gaps[] = {250U, 251U, 260U, 500U};
+    const uint8_t thrust[sizeof(rov_thruster_cmd_t)] = {0x58U, 0x02U}; /* +600 */
+    const uint8_t initial[sizeof(rov_solenoid_cmd_t)] = {2U};
+    const uint8_t change[sizeof(rov_solenoid_cmd_t)] = {1U};
+    for (unsigned wrap = 0; wrap < 2; ++wrap) {
+        for (unsigned i = 0; i < sizeof(gaps) / sizeof(gaps[0]); ++i) {
+            setup();
+            node2_app_init();
+            complete_esc_arming();
+            if (wrap)
+                mock_bsp_set_time_ms(UINT32_MAX - 120U);
+            mock_bsp_advance_time_ms(10U);
+            assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+            assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, initial, sizeof(initial)));
+            node2_app_step();
+            assert(mock_bsp_get_solenoid_mask() == 2U);
+
+            /* A delayed loop sees a new heartbeat and both coil requests in
+             * the same receive batch that must release the previous mask. */
+            mock_bsp_advance_time_ms(gaps[i]);
+            assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+            assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, initial, sizeof(initial)));
+            assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, change, sizeof(change)));
+            node2_app_step();
+            if (gaps[i] <= ROV_HEARTBEAT_TIMEOUT_MS) {
+                assert(mock_bsp_get_solenoid_mask() == 1U);
+                continue;
+            }
+            assert(mock_bsp_get_pwm_us(0U) == ROV_PWM_STOP_US);
+            assert(mock_bsp_get_solenoid_mask() == 0U);
+            assert(mock_bsp_get_solenoid_history() == 2U);
+            mock_bsp_advance_time_ms(10U);
+            node2_app_step();
+            assert(mock_bsp_get_pwm_us(0U) > ROV_PWM_STOP_US);
+            assert(mock_bsp_get_solenoid_mask() == 0U);
+            assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, change, sizeof(change)));
+            mock_bsp_advance_time_ms(10U);
+            node2_app_step();
+            assert(mock_bsp_get_solenoid_mask() == 1U);
+        }
+    }
+}
+
+static void test_expired_heartbeat_cannot_reopen_valves_after_tick_wrap(void) {
+    setup();
+    node2_app_init();
+    complete_esc_arming();
+    uint8_t neutral[sizeof(rov_thruster_cmd_t)] = {0};
+    uint8_t valve[sizeof(rov_solenoid_cmd_t)] = {1};
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, neutral, sizeof(neutral)));
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 1U);
+
+    mock_bsp_advance_time_ms(ROV_HEARTBEAT_TIMEOUT_MS + 1U);
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 0U);
+
+    /* The mock clock keeps advancing, but the 32-bit HAL tick repeats after 2^32 ms. */
+    mock_bsp_advance_time_ms(UINT32_MAX - ROV_HEARTBEAT_TIMEOUT_MS - 1U);
+    node2_app_step();
+    for (unsigned i = 0; i <= ROV_HEARTBEAT_TIMEOUT_MS; ++i) {
+        mock_bsp_advance_time_ms(1U);
+        assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, neutral, sizeof(neutral) - 1U));
+        assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+        node2_app_step();
+        assert(mock_bsp_get_solenoid_mask() == 0U);
+    }
+
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, neutral, sizeof(neutral)));
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 1U);
+}
+
 static void test_node2_dshot_runtime_failure_latches(void) {
     setup();
     node2_app_init();
@@ -546,6 +656,186 @@ static void test_control_board_acceptance_filters(void) {
     }
 }
 
+static void check_queued_motion(bool bus_off, uint32_t start, unsigned ordinary, unsigned priority, uint32_t stop_id) {
+    setup();
+    mock_bsp_set_time_ms(start);
+    node2_app_init();
+    mock_bsp_advance_time_ms(bus_off ? 3000U : 2999U);
+    if (bus_off)
+        node2_app_step();
+
+    /* Unrecognized signatures in the priority FIFO consume receive slots.
+     * A full batch can strand the last thrust and valve requests. */
+    const uint8_t other[] = {0U, 0U};
+    const uint8_t thrust[sizeof(rov_thruster_cmd_t)] = {0x58U, 0x02U}; /* +600 */
+    const uint8_t valve[sizeof(rov_solenoid_cmd_t)] = {1U};
+    for (unsigned i = 0U; i < priority; ++i)
+        assert(mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, other, sizeof(other)));
+    for (unsigned i = 1U; i < ordinary; ++i)
+        assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+    mock_can_set_bus_off(bus_off);
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 0U);
+
+    mock_can_set_bus_off(false);
+    if (stop_id) {
+        const uint8_t emergency[] = {0xAA, 0x55};
+        const uint8_t fault[] = {0xEF, 0x01};
+        assert(mock_can_inject_rx(stop_id, stop_id == ROV_CAN_ID_EMERGENCY_BREAK ? emergency : fault, 2U));
+    }
+    mock_bsp_advance_time_ms(1U);
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 0U);
+    mock_bsp_advance_time_ms(10U);
+    node2_app_step();
+    assert(mock_bsp_get_pwm_us(0U) == ROV_PWM_STOP_US);
+    assert(mock_bsp_is_emergency_brake_tripped() == (stop_id != 0U));
+
+    /* Only fresh commands, after draining and without a stop, may act. */
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+    mock_bsp_advance_time_ms(10U);
+    node2_app_step();
+    if (stop_id) {
+        assert(mock_bsp_get_pwm_us(0U) == ROV_PWM_STOP_US && mock_bsp_get_solenoid_mask() == 0U);
+    } else {
+        assert(mock_bsp_get_pwm_us(0U) > ROV_PWM_STOP_US && mock_bsp_get_solenoid_mask() == 1U);
+    }
+}
+
+static void test_inhibited_commands_cannot_survive_a_full_receive_batch(void) {
+    const uint32_t stops[] = {0U, ROV_CAN_ID_EMERGENCY_BREAK, ROV_CAN_ID_EFUSE_FAULT_ALERT};
+    for (unsigned n = 1U; n <= MOCK_CAN_QUEUE_SIZE; ++n) {
+        for (unsigned high = 0U; high <= 3U; ++high) {
+            for (unsigned s = 0U; s < sizeof(stops) / sizeof(stops[0]); ++s) {
+                check_queued_motion(false, 0U, n, high, stops[s]);
+                check_queued_motion(true, 0U, n, high, stops[s]);
+                check_queued_motion(false, UINT32_MAX - 2999U, n, high, stops[s]);
+                check_queued_motion(true, UINT32_MAX - 2999U, n, high, stops[s]);
+            }
+        }
+    }
+}
+
+static void test_valve_writes_wait_for_the_receive_batch(void) {
+    /* The final mask cannot reveal a short pulse on a superseded coil. */
+    const uint8_t thrust[sizeof(rov_thruster_cmd_t)] = {0x58, 0x02};
+    const uint8_t valve[sizeof(rov_solenoid_cmd_t)] = {1U};
+    const struct {
+        uint8_t last_mask;
+        uint8_t length;
+        bool read_fault;
+        bool dshot_fault;
+        uint16_t expected;
+    } cases[] = {
+        {0U, 2U, false, false, 0U}, /* Release */
+        {1U, 2U, false, false, 1U}, /* Held */
+        {2U, 2U, false, false, 2U}, /* Opposite coil */
+        {3U, 2U, false, false, 0U}, /* Conflicting pair */
+        {2U, 1U, false, false, 0U}, /* Truncated */
+        {2U, 2U, true, false, 0U},  /* Third read fails */
+        {2U, 2U, false, true, 0U},  /* DShot service fails */
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        setup();
+        node2_app_init();
+        complete_esc_arming();
+        const uint8_t last[sizeof(rov_solenoid_cmd_t)] = {cases[i].last_mask};
+        assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+        assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+        assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, last, cases[i].length));
+        if (cases[i].read_fault)
+            mock_can_fail_rx_after(2U);
+        mock_bsp_set_dshot_init_ok(!cases[i].dshot_fault);
+        mock_bsp_advance_time_ms(10U);
+        node2_app_step();
+        assert(mock_bsp_get_solenoid_mask() == cases[i].expected);
+        assert(mock_bsp_get_solenoid_history() == cases[i].expected);
+        assert(mock_bsp_is_emergency_brake_tripped() == cases[i].dshot_fault);
+        if (cases[i].read_fault || cases[i].dshot_fault) {
+            assert(mock_bsp_get_pwm_us(0) == ROV_PWM_STOP_US);
+            mock_can_set_rx_fail(false);
+            mock_bsp_set_dshot_init_ok(true);
+            mock_bsp_advance_time_ms(10U);
+            node2_app_step();
+            assert(mock_bsp_get_solenoid_history() == 0U);
+        }
+    }
+}
+
+static void test_full_receive_budget_cannot_hide_a_release(void) {
+    const uint8_t thrust[sizeof(rov_thruster_cmd_t)] = {0x58, 0x02};
+    const uint8_t valve[sizeof(rov_solenoid_cmd_t)] = {1U};
+    const uint8_t zero[sizeof(thrust)] = {0};
+    for (unsigned priority = 0; priority <= 3U; ++priority) {
+        for (unsigned normal = 28U; normal <= MOCK_CAN_QUEUE_SIZE; ++normal) {
+            for (unsigned release = 0; release <= 1U; ++release) {
+                setup();
+                node2_app_init();
+                complete_esc_arming();
+                for (unsigned i = 0; i < priority; ++i)
+                    assert(mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, zero, 2U));
+                assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+                assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+                for (unsigned i = 4; i < normal; ++i)
+                    assert(mock_can_inject_rx(ROV_CAN_ID_BOOTLOADER_DATA, zero, 8U));
+                assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, release ? zero : thrust, sizeof(thrust)));
+                assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, release ? zero : valve, sizeof(valve)));
+
+                /* An empty read inside the 32-poll budget distinguishes
+                 * a complete batch from one with a possible pending stop. */
+                bool allowed = !release && normal + priority < 32U;
+                for (unsigned tick = 0; tick < 2; ++tick) {
+                    mock_bsp_advance_time_ms(10U);
+                    node2_app_step();
+                    assert(mock_bsp_get_pwm_us(0) == ROV_PWM_STOP_US + (allowed ? 3U * (tick + 1U) : 0U));
+                    assert(mock_bsp_get_solenoid_mask() == (allowed ? 1U : 0U));
+                    assert(mock_bsp_get_solenoid_history() == (allowed ? 1U : 0U));
+                }
+                assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+                assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+                mock_bsp_advance_time_ms(10U);
+                node2_app_step();
+                assert(mock_bsp_get_pwm_us(0) > ROV_PWM_STOP_US);
+                assert(mock_bsp_get_solenoid_mask() == 1U);
+            }
+        }
+    }
+}
+
+static void test_receive_failure_clears_motion_and_discards_backlog(void) {
+    setup();
+    node2_app_init();
+    complete_esc_arming();
+    const uint8_t thrust[sizeof(rov_thruster_cmd_t)] = {0x58, 0x02};
+    const uint8_t valve[sizeof(rov_solenoid_cmd_t)] = {1U};
+    for (unsigned attempt = 0; attempt < 2U; ++attempt) {
+        assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+        assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+        mock_bsp_advance_time_ms(10U);
+        node2_app_step();
+        assert(mock_bsp_get_pwm_us(0U) > ROV_PWM_STOP_US && mock_bsp_get_solenoid_mask() == 1U);
+
+        assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+        assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+        if (attempt) {
+            const uint8_t stop[] = {0xAA, 0x55};
+            assert(mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, stop, sizeof(stop)));
+        }
+        mock_can_set_rx_fail(true);
+        mock_bsp_advance_time_ms(10U);
+        node2_app_step();
+        assert(mock_bsp_get_pwm_us(0U) == ROV_PWM_STOP_US && mock_bsp_get_solenoid_mask() == 0U);
+        assert(!mock_bsp_is_emergency_brake_tripped());
+        mock_can_set_rx_fail(false);
+        mock_bsp_advance_time_ms(10U);
+        node2_app_step();
+        assert(mock_bsp_get_pwm_us(0U) == ROV_PWM_STOP_US && mock_bsp_get_solenoid_mask() == 0U);
+        assert(mock_bsp_is_emergency_brake_tripped() == (attempt != 0U));
+    }
+}
+
 static void test_stop_has_space_even_when_the_command_fifo_is_full(void) {
     const uint32_t ids[] = {ROV_CAN_ID_EMERGENCY_BREAK, ROV_CAN_ID_EFUSE_FAULT_ALERT};
     const uint8_t stops[][2] = {{0xAA, 0x55}, {0xEF, 0x01}};
@@ -569,6 +859,10 @@ static void test_stop_has_space_even_when_the_command_fifo_is_full(void) {
 }
 
 int main(void) {
+    test_full_receive_budget_cannot_hide_a_release();
+    test_valve_writes_wait_for_the_receive_batch();
+    test_receive_failure_clears_motion_and_discards_backlog();
+    test_inhibited_commands_cannot_survive_a_full_receive_batch();
     test_stop_has_space_even_when_the_command_fifo_is_full();
     test_control_board_acceptance_filters();
     printf("Running Node 2 (Control Board) SIL Unit Tests...\n");
@@ -579,6 +873,9 @@ int main(void) {
     test_node2_thruster_ramping();
     test_node2_1ms_slew_accumulator_and_reverse();
     test_node2_heartbeat_timeout_failsafe();
+    test_oversize_commands_cannot_feed_watchdog_or_select_a_valve();
+    test_heartbeat_recovery_cannot_hide_valve_release();
+    test_expired_heartbeat_cannot_reopen_valves_after_tick_wrap();
     test_node2_emergency_break_cutoff();
     test_node2_solenoid_command();
     test_node2_nav_telemetry_stream();

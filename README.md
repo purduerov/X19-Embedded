@@ -1,7 +1,11 @@
 # ROV-Embedded Firmware Repository
 
-> **Purdue ROV — Modular Subsea Microcontroller Firmware Platform (Configured for X19 Subsea Vehicle)**  
-> *Standardized across 100% of nodes on STM32C542CCT6 (Cortex-M33 @ 144 MHz with single-precision FPU, 2x FDCAN) running CAN FD @ 1 Mbps / 5 Mbps*
+Firmware, simulation and development tools for Purdue ROV's X19 subsea vehicle.
+
+> [!WARNING]
+> **Treat all four 12 V outputs as potentially live at power-up.** The power slab lacks independent MCU control of the converter enables. A software stop cannot establish physical cutoff. Read the [board findings](docs/board_findings.md#x19-power-slab-board-node-3) and [three unresolved board checks](docs/target-integration-blockers.md) before connecting hardware.
+
+Node 2 has a [buildable C542 image](docs/cubemx2_workflow.md). Nodes 1 and 3 still need board-specific startup and pin definitions. The G474 is a development board on a separate CAN FD bus. Run `python rov.py can timing` to check the configured rates offline.
 
 For the recommended VS Code build, host SIL, ST-Link dev-bench bring-up, and vehicle target workflow, see [VS Code embedded development](docs/vscode-embedded-workflow.md).
 
@@ -11,34 +15,39 @@ For the recommended VS Code build, host SIL, ST-Link dev-bench bring-up, and veh
 
 | Node Name | Directory | Target MCU | Primary Responsibilities |
 | :--- | :--- | :--- | :--- |
-| **Node 1: Pi Shield** | `nodes/node1_pi_shield/` | STM32C542CCT6 (48-Pin) | BME280 leak & vacuum testing, INA237/226 5V monitor, GPIO leak traces, 10 Hz Leak stream (`0x210`), autonomous E-Stop (`0x001`). |
-| **Node 2: Control Board** | `nodes/node2_control_board/` | STM32C542CCT6 (48-Pin) | 8x Thruster PWM (`TIM1`/`TIM8`), 1 kHz ramping (`TIM6`), 10-ch SMC solenoids, BMI270/LSM6DSOXTR IMU (SPI), MS5837 Depth (I2C), 100 Hz Nav stream (`0x200`). |
+| **Node 1: Pi Shield** | `nodes/node1_pi_shield/` | STM32C542CCT6 | Leak and vacuum monitoring, 5 V rail telemetry, environment frames (`0x210`) and emergency stop requests (`0x001`). Leak inputs and cutoff wiring remain unverified. |
+| **Node 2: Control Board** | `nodes/node2_control_board/` | STM32C542CCT6 | Eight DShot outputs on TIM1 and TIM2, signed throttle ramping, ten solenoid outputs, MS5837 depth and navigation telemetry (`0x200`). IMU acquisition and independent hardware break remain unresolved. |
 | **Node 3: Power Slab** | `nodes/node3_power_slab/` | STM32C542CCT6 (48-Pin) | Four 12 V converter channels and an independent logic rail. Power telemetry (`0x300`) and faults (`0x005`). [Physical control and sensing gaps](docs/board_findings.md#x19-power-slab-board-node-3) remain. |
 | **PCIe USB Camera Hub** | N/A (Hardware Only) | Renesas UPD720201 + 4x USB2512 | Pure hardware PCIe-to-USB 3.0/2.0 hub powering 8x ExploreHD cameras. No standalone microcontroller or CAN interface. |
-| **CAN Bootloader** | `bootloader/` | STM32C542CCT6 (Sector 0) | High-speed underwater firmware updating over CAN FD (5 Mbps data phase). |
-| **Testing & R&D Sandbox** | `nodes/testing_and_rnd/` | STM32C542 (Dev/Nucleo) | Standalone STM32 + Raspberry Pi bench testing, bidirectional CAN FD ping-pong, and latency verification. |
+| **CAN update tools** | [`bootloader/`](bootloader/README.md) | Host and G474 development images | The host implements a proposed transfer protocol. The device bootloader is missing. |
+| **Testing & R&D Sandbox** | [`nodes/testing_and_rnd/`](nodes/testing_and_rnd/README.md) | STM32F446RE | The default I²C scanner disables classic CAN on the shared pins. The separate G474 bench supports CAN FD. |
 
 ---
 
 ## 2. Prerequisites & Toolchain Setup
 
-Before running the `rov` CLI or compiling firmware, install the prerequisites for your host platform:
+For host SIL tests, use Python 3.10 or newer, CMake, Ninja and Clang including
+`clang++`. Python 3.10 needs `tomli` from `requirements.txt`. Check the
+active environment with `./rov check --host-only --compact`. On macOS
+the Xcode Command Line Tools provide Clang. Firmware builds also use the
+[Arm GNU Toolchain](https://formulae.brew.sh/cask/gcc-arm-embedded)
+with Newlib. Install STM32CubeProgrammer only for hardware workflows.
 
 ### macOS (Apple Silicon M1/M2/M3/M4 & Intel)
 
 ```bash
 # 1. Install CMake, Ninja, and ARM GCC cross-compiler via Homebrew:
-brew install cmake ninja arm-none-eabi-gcc
+brew install cmake ninja
+brew install --cask gcc-arm-embedded
 
-# 2. Install Python serial monitor dependency:
-pip3 install -r requirements.txt
-# (Optional: install CLI globally into environment: pip3 install -e .)
+# 2. Use Python 3.10 or newer for this checkout
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 
 # 3. Flashing Tool (STM32CubeProgrammer):
 # Download the macOS installer from ST:
 #   https://www.st.com/en/development-tools/stm32cubeprog.html
-# If macOS Gatekeeper blocks running SetupSTM32CubeProgrammer.app, strip the quarantine flag:
-#   sudo xattr -cr ~/Downloads/SetupSTM32CubeProgrammer.app
 # The 'rov' CLI auto-detects STM32_Programmer_CLI inside the application bundle.
 ```
 
@@ -46,26 +55,31 @@ pip3 install -r requirements.txt
 
 ```powershell
 # 1. Install CMake, Ninja, and ARM GCC (via Chocolatey or winget):
-choco install cmake ninja gcc-arm-embedded
+choco install cmake ninja llvm gcc-arm-embedded
 # Or install STM32CubeCLT (Command Line Toolchain):
 #   https://www.st.com/en/development-tools/stm32cubeclt.html
 
 # 2. Install STM32CubeProgrammer:
 #   https://www.st.com/en/development-tools/stm32cubeprog.html
 
-# 3. Install Python dependencies:
-pip install -r requirements.txt
-# (Optional: install CLI globally into environment: pip install -e .)
+# 3. In PowerShell, use Python 3.10 or newer for this checkout
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
 ```
 
 ### Linux (Ubuntu / Debian / Raspberry Pi OS)
 
 ```bash
 # 1. Install build tools, native compiler, and ARM cross-compiler:
-sudo apt update && sudo apt install -y cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi build-essential python3 python3-pip
+sudo apt update
+sudo apt install -y cmake ninja-build clang clang-format build-essential python3 python3-venv
+sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
 
-# 2. Install Python dependencies:
-pip3 install -r requirements.txt
+# 2. Use Python 3.10 or newer for this checkout
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 
 # 3. Flashing Tool:
 # Download STM32CubeProgrammer Linux package from ST (.tar.xz), extract, and execute SetupSTM32CubeProgrammer-*.linux
@@ -109,10 +123,16 @@ python rov.py <command> [options]
 # Linux / macOS Bash (convenience wrapper):
 ./rov <command> [options]
 
-# Optional: Install as an editable global/venv CLI tool (enables typing 'rov' anywhere):
-pip install -e .
+# Optional, from the repo root in the active virtual environment
+python -m pip install -e .
 rov <command> [options]
 ```
+
+The installed `rov` command uses the checkout where you installed it, even
+when launched from another directory. Use a separate environment for each
+worktree. To include `python-can` for the tooling suite, run
+`python -m pip install -e ".[can]"`. Keep the install editable so the command
+can read the checkout's `rov.toml`, headers, tests and build presets.
 
 ---
 
@@ -124,28 +144,15 @@ Builds the specified target, programs it to the connected MCU via ST-Link SWD, a
 `rov run` supports positional target dispatch for single-file prototypes, standard nodes, and zero-argument runs:
 
 ```bash
-# Rapid single-file testing (pass any .c file containing app_main() directly):
-python rov.py run multinode_can.c
-python rov.py run sandbox/multinode_can.c -b f411
-python rov.py run sandbox/i2c_scanner.c -b g474
+# Use the host sandbox without an ST-Link probe.
+python rov.py run sandbox/sandbox.c -b host
 
-# Run standard vehicle node firmware:
-python rov.py run control_board -b g474
-python rov.py run pi_shield -b f411
-python rov.py run power_slab -b f411
-
-# Zero-argument invocation: auto-detects connected ST-Link dev board and runs its default node:
-python rov.py run
-
-# Execute scratch test code natively on the host PC (Host SIL simulation, no hardware needed):
-python rov.py run multinode_can.c -b host
-
-# Pass custom serial baud rate, explicit COM port, or auto-exit timeout:
-python rov.py run multinode_can.c --baud 115200 --port COM4 -t 10.0
+# Review the board, probe and serial options before a hardware run.
+python rov.py run --help
 ```
 
 > [!NOTE]
-> **Intelligent Board Auto-Detection**: When `-b / --board` is omitted, `rov` queries connected ST-Link debug probes to automatically identify the attached board (such as NUCLEO-F411RE or NUCLEO-G474RE) and matches its CDC Virtual COM Port.
+> For `run` and `flash`, omitting `--board` uses the chosen ST-Link's board label. A conflicting model, package or capacity stops programming even with an explicit board. Some probes report only the debugger or no name. Confirm the actual target separately. Use `--serial-number` to select a probe and `--port` if the USB serial port does not report a unique matching serial number. The [VS Code SWD tasks](docs/vscode-embedded-workflow.md) use the same probe selector.
 
 #### 2. `rov build` - Standalone Firmware Compilation
 Compiles the target ELF binary using CMake and Ninja without connecting to or programming hardware. Supports both positional `.c` files and named nodes:
@@ -155,8 +162,8 @@ Compiles the target ELF binary using CMake and Ninja without connecting to or pr
 python rov.py build
 
 # Compile scratch C files directly:
-python rov.py build multinode_can.c -b f411
-python rov.py build sandbox/i2c_scanner.c -b g474
+python rov.py build sandbox/multinode_can.c -b g474
+python rov.py build rnd -b f446
 
 # Cross-compile specific node for bench dev board:
 python rov.py build control_board -b g474
@@ -167,6 +174,15 @@ python rov.py build control_board -b stm32c5_mx2
 python rov.py build control_board -b g474 -p release
 ```
 
+Without `--board`, `build` uses the workspace defaults in `rov.toml` even if a
+probe is attached. A native build in `build/` can coexist with the per-preset
+directories. Keep separate directories for `arm-m4-*` and `arm-c542-*`.
+Reusing a directory with `cmake -B` can leave the old CPU and floating-point
+flags in the cache. The root Arm configure step checks C, assembly and
+linker flags, including on repeat `rov build` calls. If the cache conflicts,
+let other builds finish, move only the directory named in the error aside
+and retry. Rebuild any images from a mixed directory.
+
 > [!TIP]
 > **Compiler Caching (`ccache`)**: If `ccache` is installed on your PATH, `rov build` and CMake automatically route compilation through `ccache` to provide instantaneous incremental rebuilds across ARM cross-compiles and host SIL targets.
 
@@ -174,13 +190,7 @@ python rov.py build control_board -b g474 -p release
 Compiles (if outdated) and flashes the ELF image to the target MCU using `STM32_Programmer_CLI` over SWD without launching the serial monitor:
 
 ```bash
-# Flash scratch C file or node to connected hardware:
-python rov.py flash multinode_can.c -b f411
-python rov.py flash control_board -b g474
-python rov.py flash pi_shield -b f411
-
-# Program specific probe by hardware serial number:
-python rov.py flash control_board -s 0673FF525655857067103637
+python rov.py flash --help
 ```
 
 #### 4. `rov monitor` - Serial Terminal
@@ -211,11 +221,89 @@ Example output:
 ```
 
 #### 6. `rov test` - Native Host SIL Verification
-Compiles and executes the host Software-in-the-Loop test suite via CTest:
+For a quick start, run `./rov context` on macOS and Linux or `.\rov.bat context`
+on Windows. Add an optional topic such as
+`G474`, `CAN`, `C542`, `bootloader` or `bsp_dshot_init`. It reads local Git status, lists matching
+source and test locations, and suggests a host check. For example,
+`./rov context dshot` finds the matching driver test, while
+`./rov context decode_signed_field` finds the private register header and
+suggests the driver suite. Use a test name for a narrower check.
+`./rov context test_burnin_drive_and_stop` suggests the Unity case.
+`./rov context test_rov_build` selects that module in the tooling suite.
+Use `./rov context 341` for the [handoff](docs/github-issue-review.md)
+and `./rov context 174` for a reviewed issue. Issue numbers and repository
+links show the archived finding and any indexed follow-up notes.
+Use GitHub to check current status.
+Lookup works offline and leaves hardware and files alone.
+Run the full host suite before handing off a firmware change.
+
+To check a linked image, see [offline firmware checks](bootloader/README.md).
+Use `python rov.py size` to list section totals across root and standalone
+firmware builds. To focus on the vehicle build, run
+`python rov.py size --build-dir boards/stm32c5_mx2/build --top 5 --json`.
+The root `arm-c542-debug` preset builds libraries. Run
+`python rov.py build control_board -b stm32c5_mx2` for the vehicle ELF.
+
+The flash and RAM columns report GNU size section sums (`text + data` and
+`data + bss`) in bytes. Alignment gaps can change the binary length. GCC
+`.su` entries describe individual function frames in compiled objects,
+including code the linker may discard. A call path also needs its callers,
+any library functions and interrupt overhead. Use `--top 0` to skip stack
+files. Missing ELFs, unavailable binutils or malformed results return a
+nonzero exit code. With `--json` these failures have an `error` field.
+
+For a linked Debug build, `python rov.py stack path/to/image.elf` follows
+direct calls from `main` and compares the largest sum of known frames with
+the stack reservation in the linker script. Use `--entry node2_app_step`
+to start at a different function or `--json` for an automated report.
+The check reads the ELF, debug source locations and the matching GCC `.su`
+files from the same build tree. Rebuild after changing compilers or flags.
+It fails if the known sum exceeds the reservation or the entry frame cannot
+be identified. It lists gaps in the estimate, including indirect calls,
+recursive calls and missing library frames. Interrupt overhead and targets
+reached through function pointers need separate analysis. A passing check
+leaves the worst-case stack requirement open.
+
+`python rov.py test --suite bsp --compact` prints the CTest summary on success
+and a bounded diagnostic on failure. Set `ROV_COMPACT=1` for compact test and
+lint output throughout a session. Unset it and omit `--compact` for full logs.
+
+Use `python rov.py test --tools --compact` for the offline Python tooling
+suite used in CI. It needs the Python setup above, `python-can` and
+`clang-format`. It checks the CLI, hooks and offline workflows without
+building a simulator or connecting to a device. Run
+`python rov.py test --tools -k test_rov_lint --compact` to focus on lint.
+Use `--dry-run` to list the modules. Skips and empty selections fail.
+The DBC check runs separately with `python tests/test_dbc_fidelity.py`
+and needs `cantools`.
+
+Use `--list` to find Python test IDs before running a focused check.
+For example, `python rov.py test --python-sil gateway --list -k receive`
+and `python rov.py test --tools --list -k context` use the same literal
+filter as a run. Discovery imports the selected test modules without a
+CMake build, a simulator or test fixtures. Import errors and empty
+selections fail. Add `--compact` for one ID per line, or `--dry-run` to
+preview the selection without importing the tests.
+
+Use `-R` to select CTest executables by regular expression. Use `-k` for a
+literal, case-sensitive substring of a Unity case registered with `ROV_RUN_TEST`.
+Preview the matching CTest entries and cases with `python rov.py test --list`.
+This configures the chosen host tree without building or running its tests.
+Add `--dry-run` to print the commands without configuring anything.
+Node, suite, executable and case filters all apply together. A filtered run
+asks CTest which targets to build, so a first run of `-k heartbeat` needs
+only the safety executable and its dependencies. An empty selection fails.
+Use `python rov.py test` for a full native build and all required host tests.
+
+The following commands compile and run host tests through CTest.
 
 ```bash
 # Run the full host SIL suite:
 python rov.py test
+
+# Preview the two Unity heartbeat cases and find the standalone DShot test.
+python rov.py test --list -k heartbeat
+python rov.py test --list -R dshot
 
 # Filter tests by regex pattern:
 python rov.py test -R "safety"
@@ -224,6 +312,15 @@ python rov.py test -R "pwm|watchdog"
 # Filter by node or suite category:
 python rov.py test --node control_board
 python rov.py test --suite safety
+
+# Check the native suites for memory errors and undefined arithmetic with Clang.
+python rov.py test --preset sil-sanitize --compact
+
+# Check seven hours of simulated motion and stops at host speed, without TCP.
+python rov.py test --suite burnin --preset sil-release --compact
+
+# Exercise watchdog expiry and reconnects for ten minutes on a private simulator.
+python rov.py test --soak 600 --seed 341 --preset sil-sanitize
 
 # Filter by Unity test case name substring:
 python rov.py test -k "test_heartbeat"
@@ -239,50 +336,71 @@ python rov.py test --target --node control_board -R "^target_startup_node2$"
 python rov.py test --dry-run
 ```
 
-#### 7. `rov check` - Environment & Toolchain Doctor
-Verifies that all required host compilers, CMake, Ninja, STM32CubeProgrammer, clang-format, ccache, and Python dependencies are reachable and ready:
+For CLI integration and cross-builds, follow the [offline end-to-end
+guide](TEST_INFRA.md). The launcher runs all four tiers in a temporary copy
+and replaces hardware access with test doubles.
+The [SIL guide](docs/sil_simulation_guide.md#instrumented-simulation-and-endurance-tests)
+shows how to run longer command, watchdog and reconnect checks.
 
-```bash
-python rov.py check
-```
-Example output:
-```text
-X19 Embedded - build and flash prerequisites
-=============================================
-  [ ok ]   cmake                  cmake version 4.3.1
-  [ ok ]   ninja                  1.13.2
-  [ ok ]   arm-none-eabi-gcc      arm-none-eabi-gcc.EXE (GNU Tools for STM32 14.3...)
-  [ ok ]   STM32_Programmer_CLI   C:\ST\STM32CubeCLT_1.22.0\STM32CubeProgrammer\...
-  [ ok ]   python                 3.14.0
-  [ ok ]   pyserial               3.5
-  [ ok ]   streamlit              dashboard UI can be tested
-  [ ok ]   clang-format           clang-format version 22.1.3
-  [ ok ]   ccache                 compiler cache for fast rebuilds across targets
+#### 7. `rov check` - Development environment
 
-All required tools are present.
+| Command | Checks |
+| --- | --- |
+| `./rov check --host-only` | Python, CMake, CTest, Ninja and the Clang C and C++ drivers for native SIL |
+| `./rov check --build-only` | Host tools plus the Arm compilers, binary tools and the specs and Newlib files for each root Arm preset |
+| `./rov check` | All of the above plus STM32CubeProgrammer and pyserial installation |
+
+These commands leave devices alone. Run `./rov context check` for source
+locations and the two offline checks. The [C542 project](docs/cubemx2_workflow.md)
+also requires CMake 3.30 or newer and its vendor packs. Check its build separately.
+
+Use `--compact` or `ROV_COMPACT=1` for a summary with any required failures.
+Use `--json` for tool paths, versions and the required and optional failures.
+Both `rov` and `python tools/check_prereqs.py` accept these options. They
+return 1 when a required check fails. The report lists Streamlit,
+`python-can` and `cantools` as optional for native SIL. `rov test` uses
+the Python interpreter that launched it for CTest scripts, even after
+switching virtual environments in an existing build tree.
+
+```sh
+./rov check --host-only --compact
+./rov check --build-only --json
 ```
 
 #### 8. `rov can` - Unified CAN Bus Tooling (Real & SIL Bridge)
-Sniffs, monitors, and stimulates the vehicle CAN FD bus across physical hardware interfaces (`can0` via SocketCAN or python-can) and simulated virtual buses via the Host SIL bridge (`--sil`):
+The [offline checker](tools/rov_can/timing.py) compares CubeMX settings, generated code and transmit settings with the expected rates in [rov_parameters.h](shared/include/rov_parameters.h). It opens no bus. The Pi's SocketCAN interface must match the connected board. The CLI does not configure the interface.
+
+| Separate bus | Arbitration | Data with bit rate switching | Pi interface settings in bit/s |
+| --- | --- | --- | --- |
+| C542 Node 2 | 1 Mbit/s | 4 Mbit/s | `bitrate 1000000 dbitrate 4000000 fd on` |
+| G474 development only | 1 Mbit/s | 5 Mbit/s | `bitrate 1000000 dbitrate 5000000 fd on` |
+| F446 classic CAN | 1 Mbit/s | Unavailable | `bitrate 1000000` with FD disabled |
+
+Keep the buses separate. The F411 lacks a CAN controller. Clock arithmetic alone cannot verify the adapter, transceiver delays, wiring or error counters. See [the bench checks](docs/target-integration-blockers.md#can-and-fdcan-ownership).
 
 ```bash
-# Sniff and decode live vehicle CAN frames on physical interface:
-python rov.py can sniff -i can0
+# Check each profile. The shared-bus check currently exits 1 because the FD rates differ.
+python rov.py can timing
+python rov.py can timing --shared-bus
 
-# Sniff traffic on simulated Host SIL bridge server:
-python rov.py can sniff --sil localhost:8765
+# Inspect a previously configured Linux CAN FD interface.
+ip -details -statistics link show can0
+python rov.py can -i can0 sniff -t 2
 
-# Broadcast emergency stop frame (CAN ID 0x001):
-python rov.py can estop -i can0
-python rov.py can estop --sil localhost:8765
-
-# Command thruster PWM pulses (auto-reverts to 1500 us neutral on termination):
-python rov.py can pwm 1550 -i can0
-python rov.py can pwm 1500 1550 1600 1500 1500 1500 1500 1500 --sil localhost:8765
-
-# Send arbitrary raw CAN frame (CAN ID + hexadecimal payload):
-python rov.py can send 0x100 0102030405060708 -i can0
+# Use only your own running SIL bridge for these commands.
+python rov.py can --sil localhost:8765 sniff -t 2
+python rov.py can --sil localhost:8765 pwm 100 0 0 0 0 0 0 0 --hz 50 -t 1
+python rov.py can --sil localhost:8765 estop
 ```
+
+**Omitting `--sil` selects SocketCAN, normally `can0`.** Supply a simulator
+host or `:PORT` for loopback. An empty `--sil` value is an error. Choose
+either `--sil` or `--interface`. Physical raw writes require an
+[exact CAN FD length](docs/sil_simulation_guide.md#exact-can-fd-lengths).
+The sniffer displays error, remote and extended frames separately. Only
+standard data frames count toward the `rov can sniff` result.
+
+The `pwm` command sends signed throttle in the range −1000 to +1000. One value applies to all eight channels. Zero requests stop. The CLI attempts a final zero frame, which also refreshes the thrust heartbeat. This does not immediately clear a solenoid mask or prove that a motor has stopped.
 
 #### 9. `rov format` - Automated Code Formatting
 Formats project C and C++ source code with `clang-format` according to the repository's `.clang-format` style specification:
@@ -298,6 +416,27 @@ python rov.py format sandbox/multinode_can.c
 # Run in check-only mode for CI/pre-commit verification (exits 1 if unformatted):
 python rov.py format --check
 ```
+
+Use `lint` to check firmware rules and formatting together. Directory arguments
+expand to individual files. Missing paths and empty selections fail the check.
+
+```bash
+./rov lint --format-check --compact
+./rov lint --json --format-check --files drivers/src
+./rov lint --json --tidy --files drivers/src/ms5837.c
+./rov lint --tidy --build-dir build/arm-m4-debug --files shared/src/rov_can_protocol.c
+```
+
+`--json` writes one report with `passed`, `errorCount`, `warningCount` and
+`violations`. Each violation includes a file, line, rule, severity and message.
+`--strict` also fails on warnings. `--compact` only limits human-readable
+output. For `--tidy`, install clang-tidy and configure the matching CMake
+build first. For example, `./rov test --compact` prepares the native database
+for host-tested drivers. The CLI searches native builds first, then Arm and
+standalone board builds. Each source uses the first matching compile command
+database. The `tidyBuilds` field in JSON groups the files by build directory.
+Use `--build-dir` to check a shared file with one specific build's compiler
+flags. Missing commands, skipped sources and fallback flags fail the check.
 
 #### 10. `rov generate` - STM32CubeMX Code Generation & Board Discovery
 Regenerates peripheral HAL drivers from STM32CubeMX `.ioc` files and auto-scaffolds build configurations for custom development boards:
@@ -330,7 +469,8 @@ Debug builds from the root CLI use these paths. The board name selects the firmw
 | `sandbox -b g474` | `build/arm-m4-debug/boards/g474_nucleo/g474_sandbox.elf` |
 | `sandbox -b host` | `build/sil-debug/tests/sil_sandbox` (with `.exe` on Windows) |
 
-- The F446 CAN1 and software I2C buses share PB8 and PB9. Use `rnd` to scan with CAN disabled. The F411 lacks CAN.
+- [Rebuild old F4 images](docs/f4-bench.md). The two profiles now link separate device startup files. The shared directory contains an F446 CubeMX project. The F411 lacks CAN.
+- The F446 CAN1 and software I²C buses share PB8 and PB9. Use `rnd` to scan with CAN disabled. The [F446 sensor examples](nodes/testing_and_rnd/README.md#build-without-programming-a-board) also leave these pins to I²C.
 - Only the control board has a C542 CubeMX2 build. F401 and G431 probes are recognizable but have no matching firmware in this checkout.
 - Use `-p release` on M4 and host builds to select the release tree. Use `-f path/to/file.c` for a custom sandbox source. A missing output stops the command before programming.
 - The separate `nodes/testing_and_rnd/Projects` project and the root F4 targets use `boards/f411_nucleo/platform/`. Both G474 builds use `boards/g474_nucleo/platform/`. See [target limitations](docs/target-integration-blockers.md) before connecting hardware.
@@ -342,6 +482,11 @@ Debug builds from the root CLI use these paths. The board name selects the firmw
 Developers can compile and execute the shared application logic, protocol code, and host-testable drivers natively on Linux, Windows, or macOS. SIL substitutes mock CAN, BSP, and sensor interfaces for the target peripherals. It does not build or validate STM32 startup code, vendor HAL integration, peripheral timing, or electrical behavior; use the cross-compile and hardware bench checks for those layers.
 
 ### Running the Test Suite Locally
+
+Run `python rov.py test --compact` to configure, build, and test the host
+project. It uses Ninja for a new `build-native` directory and keeps the CMake
+generator of an existing build. If you run the steps below manually, omit
+`-G Ninja` when the directory already uses another generator.
 
 ```powershell
 # Configure host build tree
@@ -366,25 +511,48 @@ The host SIL now rejects solenoid commands that energize both coils of a double-
 - The CAN mock models bounded receive FIFOs, broadcast, bus-off, TX failure, and frame drops. It does not model bit timing, arbitration latency, ACK errors, retransmission, or hardware error confinement; add these before using SIL to make bus timing claims.
 - Mock physics and sensor injection check application responses to chosen values. They do not model hull leakage, real pressure transients, electrical brownouts, EMI, or analog sensor noise. Add calibrated plant scenarios as hardware data becomes available.
 - Fake-HAL target checks verify that firmware requests expected startup and I/O operations. They do not emulate STM32 registers, Cube HAL state, interrupts, or pin electrical behavior; bench tests remain necessary.
-- Add command sequence/property tests for heartbeat expiry while pneumatics are active, CAN RX FIFO saturation, sensor disconnect/stale samples, timer wraparound, and recovery after brownout. Record expected safety behavior for each scenario before treating it as a pass criterion.
+- [Node 2 tests](tests/test_node2_control_board.c) cover a full command queue, heartbeat expiry with active valves and timer wraparound. The [bus fault tests](tests/test_sil_fuzz.c) check that a failed read preserves a queued stop. A full three-entry safety queue can still drop another frame. Measure the real bus load and verify the independent cutoff before relying on physical stop behavior.
+- Extend sequence tests for sensor disconnects, stale readings and recovery from brownouts as the board owners define the expected responses.
 
-The Python Pi Core bridge test is separate from CTest. Run it after building the host bridge server and installing the Core Python dependencies:
+Test the Pi Core bridge with the local simulator. The second command also
+exercises the real X19-Core and X19-Surface messaging modules and needs
+both sibling checkouts plus `pyzmq` and `protobuf`.
 
 ```powershell
-python tests/sil_companion_bridge/test_full_system_sil.py
+python rov.py test --python-sil bridge --compact
+python rov.py test --python-sil companion --compact
 ```
 
-When the embedded repository is opened from a separate worktree, the bridge test locates the sibling repositories automatically. Set `X19_WORKSPACE_ROOT` to the multi-repository workspace root, or set `X19_CORE_DIR` and `X19_SURFACE_DIR` explicitly if the repositories use another layout.
+The companion test searches the worktree and its main checkout for siblings.
+Use `X19_WORKSPACE_ROOT` to select a workspace or set `X19_CORE_DIR` and
+`X19_SURFACE_DIR` for individual repositories. An invalid explicit path
+fails the check so you can tell which sources were tested.
 
-### Python SIL Verification in CI
+### Python SIL checks
 
-The `build_and_lint.yml` workflow runs the Python SIL surface as a **blocking** step. After the native build it points `X19_SIL_SERVER` at the freshly built `sil_bridge_server` and runs the dashboard, stimulus-CLI, protocol round-trip, and per-node integration suites under `tests/sil_stimulus/`, preceded by a syntax gate over the dashboard, companion-bridge, and stimulus sources. `streamlit` is the only third-party package those suites need. The companion-bridge test needs `pyzmq`, `protobuf`, and the sibling `X19-Core`/`X19-Surface` checkouts, so it is executed from the multi-repository workspace instead.
+The same command builds the simulator and runs the Python checks locally
+and in Linux CI. Install the [test dependencies](docs/sil_simulation_guide.md#76-running-the-python-sil-suites)
+first. For an ordinary desktop build omit `--preset sil-sanitize`.
 
-Every server-backed test skips cleanly when the native engine is missing, and `python -m unittest` still exits 0 on a skip, so the CI step does not trust the exit code alone: it counts the results and fails when fewer than 250 tests reported `ok` or when anything skipped at all.
+```sh
+python rov.py test --python-sil --preset sil-sanitize --compact
+python rov.py test --python-sil dashboard -k reconnect --compact
+python rov.py test --python-sil protocol --compact
+python rov.py test --python-sil gateway --compact
+```
 
-[`docs/sil_simulation_guide.md`](docs/sil_simulation_guide.md) documents the working commands, the deadman and arming semantics, the exit-status contract, and how to tell a real pass from a silent skip.
+The runner selects the executable from that build, ignores stale shell
+filters and reports the Python test results directly. The full suite
+requires at least 250 tests and results from every required module.
+Every group fails on skipped tests, empty
+selections or errors. Use `-k` for a literal substring of the test ID.
+See the [simulation guide](docs/sil_simulation_guide.md) for the available
+groups and separate X19-Core and X19-Surface bridge checks.
 
-Target-only startup, pin, FDCAN, and hardware sensor integration blockers are tracked in [`docs/target-integration-blockers.md`](docs/target-integration-blockers.md).
+Run `python rov.py test --python-sil loopback --preset sil-debug --compact`
+to repeat the Windows socket checks with just the Python standard library
+and the native build tools. The Windows job also runs the mixer self-test. These
+software checks leave the [hardware blockers](docs/target-integration-blockers.md) open.
 
 ### Simulation Architecture (`tests/mocks/`)
 
@@ -394,19 +562,19 @@ Target-only startup, pin, FDCAN, and hardware sensor integration blockers are tr
    - Fault injection: supports simulating Bus-Off states, mailbox exhaustion, dropped frames, and packet corruption.
 2. **Virtual Board Support Package (`mock_bsp.h` / `mock_bsp.c`)**:
    - Discrete virtual time clock (`mock_bsp_advance_time_ms`) for deterministic stepping without sleep delays.
-   - 8-channel ESC PWM monitoring (`mock_bsp_get_pwm_us`) to verify 1 kHz slew-rate ramping and failsafe neutrality.
+   - Eight DShot frames and a legacy pulse-width view of the signed throttle ramp.
    - 10-channel pneumatic solenoid bitmask monitoring (`mock_bsp_get_solenoid_mask`).
    - Floor leak probe contact injection (`mock_bsp_set_leak_probe`).
    - Hardware Emergency Brake trip tracking (`mock_bsp_is_emergency_brake_tripped`).
 3. **Synthetic Sensor & Driver Injection (`mock_sensors.h` / `mock_sensors.c`)**:
-   - Inject synthetic physics into Bosch BME280, TE MS5837-30BA, TI INA226/237, ST/Bosch 6-axis IMUs, and TI TPS25990 PMBus bricks.
+   - Simulated depth, IMU and converter readings exercise the host firmware. The PMBus converter model is separate from the TPS25990 driver tests.
    - Verifies driver conversions (hydrostatic depth formula, power calculations, quaternion normalization) against exact mathematical baselines.
 
 ### Test coverage
 
 The [SIL guide](docs/sil_simulation_guide.md#6-ctest-suite) lists the registered
 host suites. A CTest manifest check keeps that table in sync. Run
-`python tests/sil_companion_bridge/test_full_system_sil.py` from the
+`python rov.py test --python-sil companion --compact` from the
 multi-repository workspace to exercise the X19-Core and X19-Surface
 ZeroMQ/Protobuf path.
 
@@ -419,7 +587,7 @@ ZeroMQ/Protobuf path.
 - **Safety State Machine**: Watchdog tracking and emergency break routines are in [`shared/include/rov_safety.h`](shared/include/rov_safety.h).
 - **Unified Hardware Abstraction Layer (HAL Wrapper / BSP)**:
   - Application code (`app.c`, control loops, state machines) **must NOT** invoke low-level vendor HAL functions (`HAL_CAN_...`, `HAL_FDCAN_...`, `HAL_GPIO_...`) directly.
-  - All communication must use the shared transport interface defined in [`shared/include/can_interface.h`](shared/include/can_interface.h) (`can_send()`, `can_receive()`, `can_init()`).
+  - Use the [shared CAN interface](shared/include/can_interface.h). Board ports implement `can_poll()`. Control loops distinguish a delivered frame, a rejected entry, a failed read and an empty queue. Only `CAN_POLL_EMPTY` confirms the queue drained. The inline `can_receive()` helper remains available to observers that only need to know whether they received a frame.
   - All board-level utilities must use [`shared/include/bsp.h`](shared/include/bsp.h) (`time_get_ms()`, `delay_ms()`, `bsp_pwm_set_us()`, `bsp_solenoid_set()`, `bsp_leak_probe_read()`, `bsp_emergency_brake_trip()`).
 - **Layer Boundaries are Enforced in CI**: `python tools/check_layers.py` fails when a lower layer includes a higher one, when vendor HAL headers or `HAL_*`/`LL_*` calls appear outside `boards/*/platform` and the node BSP/CAN transport files, or when application code includes board/CubeMX headers. Run it before opening a PR; `--self-test` verifies the checker itself.
   - STM32CubeMX generated `main.c` must ONLY contain a call to `app_main()` placed strictly inside `/* USER CODE BEGIN 2 */` / `/* USER CODE END 2 */`.

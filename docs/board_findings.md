@@ -121,7 +121,7 @@ verify a physical address.
 
 The applications own CAN initialization. Startup checks cover call ordering.
 Separate G474 and C542 tests compile the platform output code against fake
-HALs. The G474 drives PWM on TIM1/TIM8. The C542 uses DShot on TIM1/TIM2
+HALs. The G474 development builds keep PWM startup disabled. The C542 uses DShot on TIM1/TIM2
 and drives ten solenoid outputs. Its independent hardware cutoff is unverified.
 
 The Node 1 and 3 test pins are hypothetical. Their hardware contracts stay

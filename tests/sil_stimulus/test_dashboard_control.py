@@ -16,10 +16,11 @@ Run from the repository root::
     python -m unittest tests.sil_stimulus.test_dashboard_control -v
 """
 
+import io
 import signal
 import socket
+import struct
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -27,32 +28,26 @@ import unittest
 from unittest.mock import Mock, patch
 from pathlib import Path
 
-try:
-    from .sil_test_support import (
-        CAN_ID_SIL_OUTPUT_STATUS,
-        REPO_ROOT,
-        SIL_PACKET_SIZE,
-        ServerBackedTestCase,
-        SilServerProcess,
-        describe_exit,
-        free_tcp_port,
-        recv_frames,
-        require_server_executable,
-        unpack_sil_output_status,
-    )
-except ImportError:  # pragma: no cover - direct execution fallback
-    from sil_test_support import (  # type: ignore[no-redef]
-        CAN_ID_SIL_OUTPUT_STATUS,
-        REPO_ROOT,
-        SIL_PACKET_SIZE,
-        ServerBackedTestCase,
-        SilServerProcess,
-        describe_exit,
-        free_tcp_port,
-        recv_frames,
-        require_server_executable,
-        unpack_sil_output_status,
-    )
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tests.sil_stimulus.sil_test_support import (
+    ServerBackedTestCase,
+    SilServerProcess,
+    ThrusterSendSpy,
+    describe_exit,
+    free_tcp_port,
+    require_server_executable,
+)
+from tools.rov_can.protocol import (
+    CAN_ID_SIL_OUTPUT_STATUS,
+    SIL_OUTPUT_STATUS_STRUCT,
+    SIL_PACKET_SIZE,
+    pack_sil_can_frame,
+    unpack_sil_output_status,
+)
+from tools.rov_can.sil import recv_frames
 
 # tests/sil_stimulus/test_dashboard_control.py -> tests/sil_stimulus -> tests
 DASHBOARD_DIR = REPO_ROOT / "tests" / "sil_dashboard"
@@ -64,6 +59,7 @@ from sil_dashboard_client import ControlState, SilDashboardClient  # noqa: E402
 
 from tools.rov_params import (  # noqa: E402
     HEARTBEAT_TIMEOUT_S,
+    ROV_ESC_ARMING_TIME_MS,
     ROV_NUM_THRUSTERS,
     ROV_PWM_MAX_US,
     ROV_PWM_MIN_US,
@@ -81,9 +77,6 @@ CONTROL_PERIOD_S = 0.050
 # when the newest thruster command is older than HEARTBEAT_TIMEOUT_S, so the
 # period has to fit inside that budget with margin.
 SEMANTIC_MEAN_GAP_MAX_S = HEARTBEAT_TIMEOUT_S * 0.75
-# Node 2 refuses thruster commands until ESC_ARMING_TIME_MS of virtual time has
-# elapsed (nodes/node2_control_board/Core/Src/app.c).
-ESC_ARMING_SIM_MS = 3000
 SIM_MS_PER_WALL_S = 0.8  # generous lower bound; the C engine sleeps 10 ms per 10 ms tick
 
 
@@ -103,88 +96,6 @@ def _lock_is_held(lock) -> bool:
         lock.release()
         return False
     return True
-
-
-class _ThrusterSendSpy:
-    """
-    Records every thruster frame the client transmits, with its wall-clock time.
-
-    Wrapping ``_send_thruster_frame`` measures the worker's true cadence
-    without adding test-only counters to the production class.  The timestamp
-    is taken when the send is *initiated*, not when it completes, so an injected
-    send cost correctly shows up as gap rather than hiding inside it.
-    """
-
-    def __init__(self, client: SilDashboardClient) -> None:
-        self._client = client
-        # Captured before the attribute is replaced, so restore() can put the
-        # real bound method back.
-        self._original = client._send_thruster_frame
-        self.delegate = self._original
-        self.times: list = []
-        self.payloads: list = []
-        self.lock = threading.Lock()
-
-        def spy(pwms):
-            with self.lock:
-                self.times.append(time.monotonic())
-                self.payloads.append(list(pwms))
-            return self.delegate(pwms)
-
-        client._send_thruster_frame = spy
-
-    def restore(self) -> None:
-        """Put the real ``_send_thruster_frame`` back on the client."""
-        self.delegate = self._original
-        self._client._send_thruster_frame = self._original
-
-    def snapshot(self):
-        with self.lock:
-            return list(self.times), list(self.payloads)
-
-    def count(self) -> int:
-        with self.lock:
-            return len(self.times)
-
-    def wait_for_count(self, minimum: int, timeout_s: float) -> bool:
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            if self.count() >= minimum:
-                return True
-            time.sleep(0.005)
-        return self.count() >= minimum
-
-    def quiet_for(self, duration_s: float) -> bool:
-        """True when no further frame is transmitted for ``duration_s``."""
-        before = self.count()
-        time.sleep(duration_s)
-        return self.count() == before
-
-    def inject_send_latency(self, *costs: float):
-        """
-        Alternate short and long writes while the worker sends to the live bridge.
-        Sleep releases the GIL as a blocked socket write would.
-        """
-        spy = self
-        previous = self.delegate
-
-        class _Latency:
-            def __enter__(self_inner):
-                counter = {"n": 0}
-
-                def variable(pwms):
-                    index = counter["n"]
-                    counter["n"] += 1
-                    time.sleep(costs[index % len(costs)])  # a blocked write
-                    return previous(pwms)
-
-                spy.delegate = variable
-                return self_inner
-
-            def __exit__(self_inner, exc_type, exc, tb):
-                spy.delegate = previous
-
-        return _Latency()
 
 
 class TestDashboardControlStateMachine(unittest.TestCase):
@@ -237,19 +148,258 @@ class TestDashboardControlStateMachine(unittest.TestCase):
 
     def test_initial_state_is_disconnected(self):
         self.assertIs(self.client.control_state, ControlState.DISCONNECTED)
+        self.assertFalse(self.client.pipeline_surface_cmd["raw_hex"])
 
-    def test_connect_discards_timestamps_and_sensor_data_from_old_socket(self):
+    def test_offline_commands_cannot_change_the_last_operator_target(self):
+        self.assertFalse(self.client.send_pwms([1600] * 8))
+        self.assertFalse(self.client.send_surface_pilot_command(1.0, 0.0, 0.0, 0.0))
+        self.assertFalse(self.client.send_solenoids(1))
+        self.assertEqual(self.client.pwms, NEUTRAL_PWMS)
+        self.assertEqual(self.client.pipeline_surface_cmd["surge"], 0.0)
+        self.assertEqual(self.client.solenoid_mask, 0)
+
+    def test_unavailable_protobuf_has_no_invented_hex_preview(self):
+        self.client.sock = Mock()
+        self.client.connected = True
+        with patch("sil_dashboard_client.HAVE_PROTOBUF", False):
+            self.assertTrue(self.client.send_surface_pilot_command(0.2, 0.0, 0.0, 0.0))
+        self.assertEqual(self.client.pipeline_surface_cmd["raw_bytes"], b"")
+        self.assertEqual(self.client.pipeline_surface_cmd["raw_hex"], "")
+
+    def test_sensor_preview_uses_vehicle_time_and_skips_unusable_inputs(self):
+        env = pack_sil_can_frame(0x210, struct.pack("<3fBHHB2x", 1000, 40, 0, 0, 5200, 500, 0))
+        for imu, broken_env in ((3, False), (0, False), (3, True)):
+            with self.subTest(imu=imu, broken_env=broken_env):
+                nav = struct.pack("<Q8fBB6x", 76000, 1, 0, 0, 0, 1, 2, 3, 4, imu, 1)
+                frames = env + (pack_sil_can_frame(0x210, b"short") if broken_env else b"")
+                client = SilDashboardClient()
+                client.sock = Mock()
+                client.connected = client.running = True
+                client.sock.recv.side_effect = [frames + pack_sil_can_frame(0x200, nav), b""]
+                messages = Mock()
+                messages.SensorData.return_value.SerializeToString.return_value = b"sample"
+                with (
+                    patch("sil_dashboard_client.select.select", return_value=([client.sock], [], [])),
+                    patch("sil_dashboard_client.HAVE_PROTOBUF", True),
+                    patch("sil_dashboard_client.telemetry_pb2", messages),
+                ):
+                    client._rx_loop()
+                preview = client.pipeline_core_to_surface
+                self.assertEqual(preview["timestamp_us"], 76000)
+                self.assertEqual(preview["depth"], 4)
+                self.assertEqual(preview["accel_z"], -9.81)
+                if not imu or broken_env:
+                    messages.SensorData.assert_not_called()
+                    self.assertFalse(preview["raw_bytes"])
+                    self.assertIsNone(preview["gyro_z"] if not imu else preview["temp"])
+                else:
+                    self.assertEqual(preview["raw_bytes"], b"sample")
+                    self.assertEqual(messages.SensorData.call_args.kwargs["temperature"], 0)
+                    self.assertEqual(messages.SensorData.call_args.kwargs["timestamp_us"], 76000)
+
+    def test_external_stop_blocks_held_thrust_and_valves_without_faking_readback(self):
+        from tools.rov_can.protocol import SIL_OUTPUT_STATUS_STRUCT, pack_sil_can_frame
+
+        brake = SIL_OUTPUT_STATUS_STRUCT.pack(*NEUTRAL_PWMS, True, 0, 4510)
+        for can_id, payload in ((0x001, bytes.fromhex("aa5501")), (0x005, bytes.fromhex("ef0101")),
+                                (CAN_ID_SIL_OUTPUT_STATUS, brake)):
+            with self.subTest(can_id=can_id):
+                client = SilDashboardClient()
+                client.sock = Mock()
+                client.connected = client.running = True
+                client.control_state = ControlState.RUNNING
+                client._last_command = [1700] * 8
+                client.solenoid_mask = 1
+                peer = client.sock
+                peer.recv.side_effect = [pack_sil_can_frame(can_id, payload), b""]
+                with patch("sil_dashboard_client.select.select", return_value=([client.sock], [], [])):
+                    client._rx_loop()
+                self.assertTrue(client.estop_latched)
+                self.assertTrue(client._control_stop.is_set())
+                self.assertIs(client.control_state, ControlState.ESTOP)
+                self.assertEqual(client._last_command, NEUTRAL_PWMS)
+                self.assertEqual(client.solenoid_mask, 0)
+                self.assertEqual(client.emergency_break_tripped, can_id == CAN_ID_SIL_OUTPUT_STATUS)
+                self.assertEqual(client.emergency_break_requested, can_id != CAN_ID_SIL_OUTPUT_STATUS)
+                client.connected = True
+                self.assertFalse(client.send_pwms([1700] * 8))
+                self.assertFalse(client.send_solenoids(1))
+                peer.sendall.assert_not_called()
+                peer.close.assert_called_once()
+
+    def test_local_stop_refuses_valves_and_queued_commands(self):
+        client = self.client
+        client.sock = Mock()
+        client.connected = True
+        self.assertTrue(client.send_solenoids(1))
+        self.assertTrue(client.request_emergency_break())
+        client.sock.sendall.reset_mock()
+        self.assertFalse(client.send_solenoids(2))
+        self.assertIn("stop", client.last_solenoid_refusal.lower())
+        self.assertEqual(client.solenoid_mask, 0)
+        # Simulate an earlier command waiting for the socket write lock.
+        client._send_thruster_frame([1700] * 8)
+        client.sock.sendall.assert_not_called()
+
+    def test_unsigned_alert_does_not_simulate_a_confirmed_brake(self):
+        from tools.rov_can.protocol import pack_sil_can_frame
+
+        client = self.client
+        client.sock = Mock()
+        client.connected = client.running = True
+        frames = pack_sil_can_frame(0x001, b"\xaa\x56") + pack_sil_can_frame(0x005, b"\xef")
+        client.sock.recv.side_effect = [frames, b""]
+        with patch("sil_dashboard_client.select.select", return_value=([client.sock], [], [])):
+            client._rx_loop()
+        self.assertEqual(client.frame_count, 2)
+        self.assertFalse(client.estop_latched)
+        self.assertFalse(client.emergency_break_requested)
+        self.assertFalse(client.emergency_break_tripped)
+        self.assertTrue(all("Invalid" in record.decoded_summary for record in client.packet_log))
+
+    def test_mask_outside_the_ten_bit_field_cannot_select_a_valve(self):
+        self.client.sock = Mock()
+        self.client.connected = True
+        for mask in (True, -1023, 0x401):
+            with self.subTest(mask=mask):
+                self.assertFalse(self.client.send_solenoids(mask))
+        self.client.sock.sendall.assert_not_called()
+
+    def test_connect_refuses_a_closed_peer_and_discards_old_sensor_data(self):
+        from tools.rov_can.protocol import pack_sil_can_frame
+
         self.client.last_rx_monotonic[0x210] = time.monotonic()
-        self.client.output_status_received_monotonic = time.monotonic()
+        self.client.last_rx_monotonic[CAN_ID_SIL_OUTPUT_STATUS] = time.monotonic()
         self.client.env_data = self.client.nav_data = self.client.power_data = object()
-        with patch("sil_dashboard_client.socket.socket"), patch.object(self.client, "_rx_loop"):
-            self.assertTrue(self.client.connect())
-            self.client.worker_thread.join(timeout=1)
+        self.client.history_depth.append(7.0)
+        self.client.history_time.append(0.5)
+        self.client.pipeline_core_to_surface["depth"] = 7.0
+        peer = Mock()
+        peer.recv.side_effect = [pack_sil_can_frame(CAN_ID_SIL_OUTPUT_STATUS, b"short"), b""]
+        with (
+            patch("sil_dashboard_client.socket.socket", return_value=peer),
+            patch("sil_dashboard_client.select.select", return_value=([peer], [], [])),
+        ):
+            self.assertFalse(self.client.connect())
             self.assertEqual(self.client.last_rx_monotonic, {})
             self.assertIsNone(self.client.output_status_received_monotonic)
             self.assertIsNone(self.client.env_data)
             self.assertIsNone(self.client.nav_data)
             self.assertIsNone(self.client.power_data)
+            self.assertEqual(self.client.history_depth, [])
+            self.assertEqual(self.client.history_time, [])
+            self.assertIsNone(self.client.pipeline_core_to_surface["depth"])
+            self.assertFalse(self.client.connected)
+            peer.sendall.assert_not_called()
+            peer.close.assert_called_once()
+
+    def test_connect_cannot_arm_before_the_first_output_status(self):
+        from tools.rov_can.protocol import SIL_OUTPUT_STATUS_STRUCT, pack_sil_can_frame
+
+        client = self.client
+        peer = Mock()
+        reading, release = threading.Event(), threading.Event()
+        status = SIL_OUTPUT_STATUS_STRUCT.pack(*NEUTRAL_PWMS, True, 0, 3500)
+
+        def wait_for_packet(*_):
+            reading.set()
+            if release.wait(0.01):
+                release.clear()
+                return [peer], [], []
+            return [], [], []
+
+        peer.recv.return_value = pack_sil_can_frame(CAN_ID_SIL_OUTPUT_STATUS, status)
+        results = []
+        with (
+            patch("sil_dashboard_client.socket.socket", return_value=peer),
+            patch("sil_dashboard_client.select.select", side_effect=wait_for_packet),
+        ):
+            connector = threading.Thread(target=lambda: results.append(client.connect()))
+            connector.start()
+            try:
+                self.assertTrue(reading.wait(1.0))
+                self.assertFalse(client.connected)
+                self.assertFalse(client.send_pwms([1600] * 8))
+                self.assertFalse(client.send_solenoids(1))
+                self.assertEqual(client.pwms, NEUTRAL_PWMS)
+                self.assertEqual(client.solenoid_mask, 0)
+                release.set()
+                connector.join(timeout=2)
+                self.assertEqual(results, [True])
+                self.assertTrue(client.emergency_break_tripped)
+                self.assertIs(client.control_state, ControlState.ESTOP)
+                self.assertFalse(client.send_pwms([1600] * 8))
+                self.assertFalse(client.send_solenoids(1))
+                peer.sendall.assert_not_called()
+            finally:
+                release.set()
+                connector.join(timeout=2)
+                client.disconnect()
+
+    def test_failed_engine_launch_preserves_the_stop(self):
+        self.client.request_emergency_break()
+        child = Mock(stdout=io.StringIO("SIL Bridge: Failed to bind\n"))
+        child.poll.return_value = 1
+        with (
+            patch("sil_dashboard_client.server_executable", return_value=Path("fake")),
+            patch("sil_dashboard_client.subprocess.Popen", return_value=child),
+        ):
+            self.assertFalse(self.client.start_server_process())
+        self.assertTrue(self.client.estop_latched)
+        self.assertIsNone(self.client.server_proc)
+
+    def test_connect_times_out_without_a_snapshot_and_retires_the_reader(self):
+        peer = Mock()
+
+        def idle(*_):
+            time.sleep(0.005)
+            return [], [], []
+
+        with (
+            patch("sil_dashboard_client.socket.socket", return_value=peer),
+            patch("sil_dashboard_client.SERVER_START_TIMEOUT_S", 0.05),
+            patch("sil_dashboard_client.select.select", side_effect=idle),
+        ):
+            self.assertFalse(self.client.connect())
+        self.assertFalse(self.client.connected)
+        self.assertIsNone(self.client.worker_thread)
+        self.assertIsNone(self.client.sock)
+        peer.close.assert_called_once()
+        peer.sendall.assert_not_called()
+
+    def test_a_new_stop_during_engine_start_has_priority(self):
+        client = self.client
+
+        class DelayedBanner(io.StringIO):
+            def __iter__(self):
+                client.request_emergency_break()
+                yield f"Listening for Dashboard / Pi Companion on 127.0.0.1:{client.port}\n"
+
+        child = Mock(stdout=DelayedBanner())
+        child.poll.return_value = None
+        self.addCleanup(client.stop_server_process)
+        with (
+            patch("sil_dashboard_client.server_executable", return_value=Path("fake")),
+            patch("sil_dashboard_client.subprocess.Popen", return_value=child),
+        ):
+            self.assertTrue(client.start_server_process())
+        self.assertTrue(client.estop_latched)
+
+    def test_a_stop_during_restart_delay_cancels_the_restart(self):
+        with (
+            patch("sil_dashboard_client.time.sleep", side_effect=lambda _: self.client.request_emergency_break()),
+            patch("sil_dashboard_client.subprocess.Popen") as popen,
+        ):
+            self.assertFalse(self.client.restart_engine(0.1))
+        self.assertTrue(self.client.estop_latched)
+        popen.assert_not_called()
+
+    def test_an_automatic_start_cannot_clear_a_stop_after_the_ui_check(self):
+        self.client.request_emergency_break()
+        with patch("sil_dashboard_client.subprocess.Popen") as popen:
+            self.assertFalse(self.client.start_server_process(automatic=True))
+        self.assertTrue(self.client.estop_latched)
+        popen.assert_not_called()
 
     def test_connect_failure_leaves_state_disconnected(self):
         # Port 1 is not served; connect() must fail closed.
@@ -316,6 +466,95 @@ class TestDashboardControlStateMachine(unittest.TestCase):
         self.assertIsNone(self.client._control_thread)
 
 
+class TestDashboardFeedback(unittest.TestCase):
+    """A live TCP socket cannot stand in for advancing simulated output."""
+
+    def setUp(self):
+        self.client = SilDashboardClient()
+        local, self.peer = socket.socketpair()
+        self.addCleanup(self.peer.close)
+        self.addCleanup(local.close)
+        self.addCleanup(self.client.disconnect)
+        self.transport = Mock(wraps=local)
+        self.transport.connect = Mock()
+
+    @staticmethod
+    def status(tick=3400, pwm=1500, brake=0, mask=0):
+        data = SIL_OUTPUT_STATUS_STRUCT.pack(*([pwm] * 8), brake, mask, tick)
+        return pack_sil_can_frame(CAN_ID_SIL_OUTPUT_STATUS, data)
+
+    def connect(self, initial):
+        self.peer.sendall(initial)
+        with (
+            patch("sil_dashboard_client.socket.socket", return_value=self.transport),
+            patch("sil_dashboard_client.SERVER_START_TIMEOUT_S", 0.75),
+        ):
+            return self.client.connect()
+
+    def test_impossible_initial_snapshot_cannot_arm_the_worker(self):
+        self.assertFalse(self.connect(self.status(pwm=0)))
+        self.assertFalse(self.client.send_pwms([1700] * 8))
+        self.transport.sendall.assert_not_called()
+        self.assertIn("output", self.client.feedback_error.lower())
+
+    def test_idle_socket_stops_the_worker_and_retires_the_connection(self):
+        self.assertTrue(self.connect(self.status()))
+        self.assertTrue(self.client.send_pwms([1700] * 8))
+        self.assertTrue(self.client.send_solenoids(1))
+        self.client.worker_thread.join(1.5)
+        self.assertFalse(self.client.connected)
+        self.assertFalse(self.client.worker_thread.is_alive())
+        self.client._control_thread.join(1.0)
+        self.assertFalse(self.client._control_thread.is_alive())
+        self.transport.close.assert_called_once()
+        self.assertEqual(self.client._last_command, NEUTRAL_PWMS)
+        self.assertEqual(self.client.solenoid_mask, 0)
+        self.assertFalse(self.client.estop_latched)
+        self.assertFalse(self.client.emergency_break_tripped)
+        self.assertFalse(self.client.send_solenoids(1))
+        self.assertIn("output", self.client.feedback_error.lower())
+
+    def test_duplicate_ticks_and_other_can_traffic_do_not_prolong_thrust(self):
+        status = self.status()
+        self.assertTrue(self.connect(status))
+        first = self.client.output_status_received_monotonic
+        self.assertTrue(self.client.send_pwms([1700] * 8))
+        start = time.monotonic()
+        while self.client.connected and time.monotonic() - start < 1.0:
+            try:
+                self.peer.sendall(status + pack_sil_can_frame(0x210, bytes(24)))
+            except OSError:
+                break
+            time.sleep(0.02)
+        self.client.worker_thread.join(0.15)
+        self.assertFalse(self.client.connected)
+        self.assertEqual(self.client.output_status_received_monotonic, first)
+        self.assertIs(self.client.control_state, ControlState.DISCONNECTED)
+        self.assertTrue(self.client.feedback_error)
+        self.assertFalse(self.client.send_pwms([1700] * 8))
+
+    def test_write_lock_rechecks_output_age_before_sending(self):
+        self.client.sock = self.transport
+        self.client.connected = True
+        self.client.last_rx_monotonic[CAN_ID_SIL_OUTPUT_STATUS] = time.monotonic() - 2 * HEARTBEAT_TIMEOUT_S
+        self.assertFalse(self.client.send_solenoids(1))
+        self.transport.sendall.assert_not_called()
+        self.assertFalse(self.client.connected)
+        self.assertEqual(self.client.solenoid_mask, 0)
+
+    def test_tick_wrap_is_progress_but_a_backward_jump_ends_the_session(self):
+        self.assertTrue(self.connect(self.status(0xFFFFFFFA)))
+        self.peer.sendall(self.status(4))
+        deadline = time.monotonic() + HEARTBEAT_TIMEOUT_S
+        while self.client.sim_time_ms != 4 and self.client.connected and time.monotonic() < deadline:
+            time.sleep(0.001)
+        self.assertEqual(self.client.sim_time_ms, 4)
+        self.peer.sendall(self.status(2))
+        self.client.worker_thread.join(0.75)
+        self.assertFalse(self.client.connected)
+        self.assertIn("clock", self.client.feedback_error.lower())
+
+
 class TestSolenoidInterlock(unittest.TestCase):
     """
     The UI and CLI must refuse conflicting pairs before sending a command
@@ -323,19 +562,18 @@ class TestSolenoidInterlock(unittest.TestCase):
     """
 
     def test_the_tool_and_the_client_share_one_interlock_rule(self):
-        from tools import can_stimulus  # noqa: PLC0415 - only needed by this test
+        from tools.rov_can import protocol  # noqa: PLC0415 - only needed by this test
 
         self.assertIs(
-            can_stimulus.conflicting_solenoid_valve,
+            protocol.conflicting_solenoid_valve,
             sil_dashboard_client.conflicting_solenoid_valve,
             "one firmware rule, one implementation: a second copy would drift and "
             "the drift would be invisible",
         )
 
     def test_a_conflicting_mask_is_named_rather_than_silently_masked(self):
-        # 0x007 is bits 0,1,2: valve 0's pair is fully energised, so valve 0 is the
-        # FIRST conflict even though valve 1 also has a coil lit. 0x002 is one coil
-        # of valve 0 and is therefore legal.
+        # The internal index starts at zero. 0x007 conflicts on the first valve
+        # even though the second valve also has a coil lit. 0x002 is legal.
         for mask, valve in ((0x007, 0), (0x003, 0), (0x00C, 1), (0x3FF, 0), (0x155, None), (0x002, None)):
             with self.subTest(mask=f"0x{mask:03X}"):
                 self.assertEqual(
@@ -367,7 +605,7 @@ class TestSolenoidInterlock(unittest.TestCase):
             "a refused mask must not become the recorded command target; the board "
             "never applied it",
         )
-        self.assertIn("both coils of valve 0", client.last_solenoid_refusal)
+        self.assertIn("both coils of valve 1", client.last_solenoid_refusal)
         self.assertIn("would clear all outputs", client.last_solenoid_refusal)
 
     def test_a_valid_mask_still_goes_out_unchanged(self):
@@ -401,8 +639,30 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
         self.client = SilDashboardClient(port=self.server.port)
         self.assertTrue(self.client.connect(), "Dashboard client must reach the SIL server")
         self.addCleanup(self.client.stop_server_process)
-        self.spy = _ThrusterSendSpy(self.client)
+        self.spy = ThrusterSendSpy(self.client)
         self.addCleanup(self.spy.restore)
+
+    def test_busy_port_keeps_the_existing_session_and_the_new_clients_stop(self):
+        other = SilDashboardClient(port=self.server.port)
+        self.addCleanup(other.stop_server_process)
+        other.request_emergency_break()
+        self.assertFalse(other.start_server_process())
+        self.assertTrue(other.estop_latched)
+        self.assertIsNone(other.server_proc)
+        tick = self.client.sim_time_ms
+        self._wait_for(lambda: self.client.sim_time_ms > tick, 1.0, "the original client's next snapshot")
+        self.assertTrue(self.client.connected)
+
+    def test_an_offline_stop_survives_a_clear_brake_readback_on_reconnect(self):
+        self.client.disconnect()
+        self.assertFalse(self.client.request_emergency_break())
+        self.assertTrue(self.client.connect())
+        self.assertFalse(self.client.emergency_break_tripped)
+        self.assertTrue(self.client.estop_latched)
+        self.assertIs(self.client.control_state, ControlState.ESTOP)
+        self.assertFalse(self.client.send_pwms([1600] * 8))
+        self.assertFalse(self.client.send_solenoids(1))
+        self.assertEqual(self.spy.count(), 0)
 
     def _wait_for(self, predicate, timeout_s: float, what: str) -> bool:
         deadline = time.monotonic() + timeout_s
@@ -417,8 +677,8 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
     def _wait_until_esc_armed(self) -> None:
         """Block until the board leaves its mandatory 3000 ms arming period."""
         self._wait_for(
-            lambda: self.client.sim_time_ms >= ESC_ARMING_SIM_MS,
-            timeout_s=ESC_ARMING_SIM_MS / 1000.0 / SIM_MS_PER_WALL_S + 6.0,
+            lambda: self.client.sim_time_ms >= ROV_ESC_ARMING_TIME_MS,
+            timeout_s=ROV_ESC_ARMING_TIME_MS / 1000.0 / SIM_MS_PER_WALL_S + 6.0,
             what="the control board to finish ESC arming",
         )
 
@@ -661,13 +921,19 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
         observed = [t for t in times if start < t <= start + window_s + CONTROL_PERIOD_S]
         gaps = [b - a for a, b in zip([start] + observed, observed)]
 
+        with self.spy.lock:
+            delays = self.spy.injected_delays.copy()
+        latency_detail = (
+            f"Injected 4/20 ms waits took up to {max(delays, default=0) * 1000:.1f} ms. "
+            f"{sum(d > CONTROL_PERIOD_S for d in delays)} of {len(delays)} exceeded a control period."
+        )
         self.assertGreaterEqual(
             len(observed), int(window_s * 20 * 0.8),
-            f"Worker must sustain ~20 Hz; only {len(observed)} frames in {window_s} s. gaps={[round(g, 4) for g in gaps]}",
+            f"Worker must sustain ~20 Hz; only {len(observed)} frames in {window_s} s. {latency_detail} gaps={[round(g, 4) for g in gaps]}",
         )
         self.assertLessEqual(
             len(observed), int(window_s * 20 * 1.2) + 2,
-            f"Worker must not over-send; {len(observed)} frames in {window_s} s. gaps={[round(g, 4) for g in gaps]}",
+            f"Worker must not over-send; {len(observed)} frames in {window_s} s. {latency_detail} gaps={[round(g, 4) for g in gaps]}",
         )
         self.assertLessEqual(
             max(gaps), HEARTBEAT_TIMEOUT_S,
@@ -692,8 +958,7 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
         self.assertAlmostEqual(
             mean_gap, CONTROL_PERIOD_S, delta=0.006,
             msg=(f"Mean gap drifted to {mean_gap * 1000:.2f} ms instead of "
-                 f"{CONTROL_PERIOD_S * 1000:.0f} ms, which means the period accumulates "
-                 f"the send duration every iteration. gaps={[round(g, 4) for g in gaps]}"),
+                 f"{CONTROL_PERIOD_S * 1000:.0f} ms. {latency_detail} gaps={[round(g, 4) for g in gaps]}"),
         )
 
     def test_all_neutral_command_arms_and_stops_the_worker(self):
@@ -1043,6 +1308,23 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
     # Emergency break
     # ------------------------------------------------------------------
 
+    def test_firmware_efuse_trip_stops_the_dashboard_worker(self):
+        self._wait_until_esc_armed()
+        self.assertTrue(self.client.send_pwms([1600] * 8))
+        self._wait_for(lambda: self.client.actual_pwms == [1600] * 8, 2.0, "simulated thrust")
+        self.assertTrue(self.client.send_solenoids(1))
+        self._wait_for(lambda: self.client.actual_solenoid_mask == 1, 2.0, "simulated coil")
+        # Inject the slab's alert on this private engine without invoking the UI stop.
+        self.client._send_frame("Core -> STM32", 0x005, bytes.fromhex("ef01010000000000"), "eFuse test")
+        self._wait_for(lambda: self.client.emergency_break_tripped and self.client.estop_latched,
+                       2.0, "brake readback and client inhibition")
+        self.assert_worker_stopped()
+        self._wait_for_neutral(2.0)
+        self.assertEqual(self.client.actual_solenoid_mask, 0)
+        self.assertFalse(self.client.send_solenoids(1))
+        self.assertFalse(self.client.send_pwms([1700] * 8))
+        self.assertTrue(self.spy.quiet_for(0.30))
+
     def test_emergency_break_latches_and_blocks_further_commands(self):
         """
         Invariant: the authorized 0xAA 0x55 signature trips the board, the state
@@ -1099,11 +1381,15 @@ class TestDashboardControlAgainstServer(ServerBackedTestCase):
         self.assertGreaterEqual(self.spy.count(), baseline)
         self.assertEqual(self.client.actual_pwms, NEUTRAL_PWMS)
 
-        # Only an explicit reconnect clears the latch.
+        # The server continues to run after the TCP session ends.
         self.client.disconnect()
         self.assertTrue(self.client.connect())
-        self.assertIs(self.client.control_state, ControlState.ARMED)
-        self.assertTrue(self.client.send_pwms([1600] * 8), "A reconnect must re-arm the control path")
+        self.assertTrue(self.client.emergency_break_tripped)
+        self.assertIs(self.client.control_state, ControlState.ESTOP)
+        self.assertFalse(self.client.send_pwms([1600] * 8))
+        self.assertFalse(self.client.send_solenoids(1))
+        self.assertTrue(self.spy.quiet_for(0.1))
+        self.assert_worker_stopped()
 
     def test_stop_after_emergency_break_cannot_downgrade_the_estop_latch(self):
         """
@@ -1344,14 +1630,9 @@ class TestDashboardEngineRestart(ServerBackedTestCase):
 
     def test_engine_restart_clears_the_estop_latch(self):
         """
-        Invariant: ``start_server_process()`` is a real, independent disarm
-        mechanism for the ESTOP latch, not just ``connect()`` in disguise.
-
-        The dashboard's "Restart Engine" button calls stop_server_process() then
-        start_server_process() then connect(), so both are live disarm paths and
-        the latch must clear at the restart step itself.  The latch is observed
-        (not assigned) between the restart and the reconnect, which is what
-        distinguishes the two mechanisms.
+        The child must confirm its own listener before an explicit start
+        releases the old latch. The subsequent connection separately waits
+        for an output snapshot.
         """
         self.assertTrue(self.client.trigger_emergency_break())
         self.assertIs(self.client.control_state, ControlState.ESTOP)
@@ -1408,6 +1689,18 @@ class TestDashboardEngineRestart(ServerBackedTestCase):
             "A bare disconnect must not clear the ESTOP latch; the operator has to "
             "restart the engine",
         )
+
+    def test_explicit_restart_connects_to_a_different_child_with_a_fresh_snapshot(self):
+        old = self.client.server_proc
+        self.assertTrue(self.client.request_emergency_break())
+        self.assertTrue(self.client.restart_engine(settle_s=0.0))
+        self.assertIsNot(self.client.server_proc, old)
+        self.assertIsNotNone(old.poll())
+        self.assertFalse(self.client.estop_latched)
+        self.assertFalse(self.client.emergency_break_tripped)
+        self.assertIsNotNone(self.client.output_status_received_monotonic)
+        self.assertIs(self.client.control_state, ControlState.ARMED)
+        self.assertTrue(self.client.send_pwms(NEUTRAL_PWMS))
 
 
 # --------------------------------------------------------------------------
@@ -1478,6 +1771,8 @@ class TestEngineFailureDiagnostics(unittest.TestCase):
         """
         self.server.start()
         self.assertIn("Bus Server Active", self.server.server_output())
+        capture = self.server._log_path
+        self.assertTrue(capture.is_file())
         self.server.stop()
         self.assertIn(
             "Bus Server Active",
@@ -1485,14 +1780,8 @@ class TestEngineFailureDiagnostics(unittest.TestCase):
             "stop() must retain the captured output; the failure message is built "
             "after teardown has run",
         )
-        self.assertFalse(
-            [
-                path.name
-                for path in Path(tempfile.gettempdir()).iterdir()
-                if path.is_file() and path.name.startswith("sil_bridge_server-")
-            ],
-            "the capture file must not be left behind on disk",
-        )
+        # Parallel runs own other logs in the same temporary directory.
+        self.assertFalse(capture.exists(), "stop() left this server's capture file on disk")
 
     def test_the_report_separates_a_dead_engine_from_a_refused_connect(self):
         """

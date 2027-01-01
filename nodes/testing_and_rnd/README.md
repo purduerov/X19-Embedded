@@ -1,79 +1,63 @@
-# Testing & R&D Embedded Project
+# F446 development bench
 
-> **Standalone Bench Testing & R&D Sandbox for STM32 + Raspberry Pi CAN Verification**  
-> Target: STM32F446RE (NUCLEO-F446RE) <---> Raspberry Pi (SocketCAN `can0`)
+This standalone project targets F446RE only. For F411RE, use the
+[separate root build and offline chip checks](../../docs/f4-bench.md).
 
----
+The [default project](Inc/bench_config.h) selects the I²C scanner. It uses
+PB8 and PB9 for software I²C, so [startup](Src/main.c) skips CAN1. The
+scanner does not exchange ping or telemetry frames with a Raspberry Pi.
+The other application targets exercise individual node logic.
 
-## 1. Project Purpose
+Select exactly one application in `Inc/bench_config.h` for `testing_and_rnd.elf`.
+The three `bench_node*.elf` targets each use a dedicated application entry point.
+The F446 bench simulates dry probes, 5.2 V and a healthy diode. It cannot read
+logic current, enable a converter or drive DShot. Treat these readings as test
+values only.
 
-This project provides an isolated, low-overhead environment to test and debug:
-1. Physical CAN bus connectivity, clock stability, and transceiver wiring between an STM32F446RE board and a Raspberry Pi.
-2. Bidirectional packet exchange:
-   - **Pi $\rightarrow$ STM32**: Command frame (`0x100`, 8 bytes).
-   - **STM32 $\rightarrow$ Pi**: Telemetry stream (`0x123`, 8 bytes).
-3. Roundtrip latency benchmarks and filter validation.
+The F446 supports classic CAN at 1 Mbit/s with at most eight data bytes.
+The F411 lacks CAN. Neither can exchange the 16-byte throttle commands or
+48-byte navigation frames used on the CAN FD bus.
 
----
+## Build without programming a board
 
-## 2. Hardware Wiring Checklist
+From the repository root, build the standalone project with Arm GNU and Ninja.
 
-| STM32 Board (NUCLEO-F446RE) | CAN Transceiver (e.g. TCAN1044 / SN65HVD230) | Raspberry Pi CAN Transceiver | Pi Header Pin |
-| :--- | :--- | :--- | :--- |
-| `PB9` (CAN1_TX) | `TXD` | - | - |
-| `PB8` (CAN1_RX) | `RXD` | - | - |
-| `3.3V` / `5.0V` | `VCC` / `VIO` | `VCC` / `VIO` | Pin 1 (3.3V) / Pin 2 (5V) |
-| `GND` | `GND` | `GND` (Shared Ground) | Pin 6 (GND) |
-| - | `CAN_H` | `CAN_H` | - |
-| - | `CAN_L` | `CAN_L` | - |
-
-> **Bus Termination**: Place a $120\,\Omega$ resistor across `CAN_H` and `CAN_L` at each end of the bus (or enable the on-board termination jumper if present).
-
----
-
-## 3. Building & Flashing
-
-### Via Declarative `rov` CLI (Recommended)
-```powershell
-# Build, flash, and open serial monitor for multi-node CAN bench firmware:
-python rov.py run sandbox/multinode_can.c -b f411
-python rov.py run sandbox/multinode_can.c -b g474
-
-# Run the R&D testing node (CAN echo & continuous I2C scanner):
-python rov.py run -n rnd -b f411
-
-# Sniff live CAN traffic from the companion computer or bench workstation:
-python rov.py can sniff -i can0
+```sh
+cmake -S nodes/testing_and_rnd/Projects --preset Debug
+cmake --build nodes/testing_and_rnd/Projects/build/Debug
 ```
 
-### Via VS Code
-1. Open [`X19-Embedded.code-workspace`](../../X19-Embedded.code-workspace).
-2. Select **Testing & R&D Project** from the folder list.
-3. In the STM32Cube extension tab, build `testing_and_rnd.elf` and flash via ST-Link (`F5`).
+The default image is `nodes/testing_and_rnd/Projects/build/Debug/testing_and_rnd.elf`.
+For the scanner in the root project, run `python rov.py build rnd -b f446`.
 
-### Via Raw CMake CLI
-```powershell
-cd X19-Embedded
-cmake -B build
-cmake --build build --target testing_and_rnd.elf
+The root and standalone sandboxes reserve PB8/PB9 for the three I²C examples
+`i2c_scanner.c`, `test_bme280.c` and `test_ms5837.c`. Both sensor examples
+link the newlib-nano floating-point formatter for their decimal readings.
+Use a separate build directory for an example to preserve the default build.
+
+```sh
+cmake -S nodes/testing_and_rnd/Projects --preset Debug -B build/f446-ms5837 \
+  -DSANDBOX_FILE="$PWD/sandbox/test_ms5837.c"
+cmake --build build/f446-ms5837 --target bench_sandbox.elf
 ```
 
----
+CI checks the selected sensor routine, formatter and absence of CAN1
+initialization in each sensor ELF. The board wiring and readings still
+need physical verification.
 
-## 4. Raspberry Pi Side Verification
+## Separate G474 CAN FD development bench
 
-### 1. Bring up CAN FD on the Pi
-```bash
-sudo ip link set can0 up type can bitrate 1000000 dbitrate 5000000 fd on
-ip -details -statistics link show can0
+The [CAN FD diagnostic](../../sandbox/multinode_can.c) requires the G474.
+It sends simulated telemetry for one role and reports received traffic and
+controller diagnostics. It defaults to the Node 2 role. Keep these synthetic
+frames off a vehicle bus.
+
+```sh
+python rov.py build sandbox/multinode_can.c -b g474
+python rov.py can timing
 ```
 
-### 2. Run the Ping-Pong & Latency Test
-```bash
-python3 nodes/testing_and_rnd/pi_can_test.py --interface can0 --mode ping
-```
-
-### 3. Live Sniffer
-```bash
-python3 nodes/testing_and_rnd/pi_can_test.py --interface can0 --mode sniff
-```
+The G474 uses 1 Mbit/s arbitration and 5 Mbit/s data. The C542 uses
+1 Mbit/s arbitration and 4 Mbit/s data. Keep them separate. For the
+matching Raspberry Pi settings and outstanding electrical checks see
+[CAN and FDCAN ownership](../../docs/target-integration-blockers.md#can-and-fdcan-ownership).

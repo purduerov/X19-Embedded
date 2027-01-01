@@ -77,9 +77,16 @@ uint32_t mock_can_count_tx_by_id(uint32_t target_id);
 
 /**
  * @brief Enable or disable Bus-Off state for the currently selected node.
- *        A bus-off node cannot transmit or receive until recovery.
+ *        Blocks new frames. Previously queued data remains readable so
+ *        a software test can verify how each node handles recovery.
  */
 void mock_can_set_bus_off(bool bus_off);
+
+/** Fail reads from a nonempty FIFO without consuming the queued frame. */
+void mock_can_set_rx_fail(bool fail);
+
+/** Fail after this many successful reads until mock_can_set_rx_fail(false). */
+void mock_can_fail_rx_after(unsigned frames);
 
 /**
  * @brief Enable or disable TX mailbox exhaustion failure.

@@ -2,40 +2,23 @@
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-from typing import Dict, Tuple
+from typing import Tuple
 
-TOOLS_DIR = Path(__file__).resolve().parent.parent
-REPO_ROOT = TOOLS_DIR.parent
-SIL_BRIDGE_DIR = REPO_ROOT / "tests" / "sil_companion_bridge"
-SIL_STIMULUS_DIR = REPO_ROOT / "tests" / "sil_stimulus"
-SIL_DASHBOARD_DIR = REPO_ROOT / "tests" / "sil_dashboard"
-for _path in (REPO_ROOT, SIL_STIMULUS_DIR, SIL_BRIDGE_DIR, SIL_DASHBOARD_DIR):
-    if str(_path) not in sys.path:
-        sys.path.insert(0, str(_path))
-
-from tools.rov_params import (  # noqa: E402
-    HEARTBEAT_TIMEOUT_S,
+from tools.rov_params import (
+    ROV_ESC_ARMING_TIME_MS,
     ROV_NUM_THRUSTERS,
     ROV_PWM_MAX_US,
     ROV_PWM_MIN_US,
     ROV_PWM_STOP_US,
+    ROV_THRUSTER_SLEW_UNITS_PER_SEC,
 )
 
 from tools.rov_can.protocol import (
-    CAN_ID_EFUSE_FAULT_ALERT,
-    CAN_ID_EMERGENCY_BREAK,
-    CAN_ID_ENV_TELEMETRY,
-    CAN_ID_NAV_TELEMETRY,
-    CAN_ID_POWER_TELEMETRY,
-    CAN_ID_SIL_OUTPUT_STATUS,
-    CAN_ID_SOLENOID_CMD,
-    CAN_ID_THRUSTER_CMD,
-    CAN_ID_TIME_SYNC_MASTER,
-    CAN_ID_TIME_SYNC_REQ,
-    CAN_ID_TIME_SYNC_RESP,
-    CAN_ID_USB_HUB_TELEMETRY,
+    SAFETY_SIGNATURES,
+    EFUSE_SIGNATURE,
+    EMERGENCY_FRAME,
+    EMERGENCY_SIGNATURE,
+    ThrusterCommand,
 )
 
 NUM_THRUSTERS = ROV_NUM_THRUSTERS
@@ -44,45 +27,38 @@ PWM_MIN_US = ROV_PWM_MIN_US
 PWM_MAX_US = ROV_PWM_MAX_US
 NEUTRAL_PWMS: Tuple[int, ...] = (NEUTRAL_US,) * NUM_THRUSTERS
 COMMAND_PERIOD_S = 0.050
-ESC_ARMING_SIM_MS = 3000
+ESC_ARMING_SIM_MS = ROV_ESC_ARMING_TIME_MS
 MIN_ARMING_SAMPLES = 3
 SIM_MS_PER_WALL_S = 0.8
 SIM_WALL_SLACK_S = 6.0
-SOLENOID_VALVES = 5
-SOLENOID_MASK_BITS = 10
-SOLENOID_MASK_MAX = (1 << SOLENOID_MASK_BITS) - 1
-EMERGENCY_SIGNATURE = b"\xAA\x55"
-EMERGENCY_FRAME = b"\xAA\x55\x01"
 UNAUTHORIZED_FRAME = b"\xAA\x56\x01"
-EFUSE_SIGNATURE = b"\xEF\x01"
 
-SAFETY_SIGNATURES: Dict[int, bytes] = {
-    CAN_ID_EMERGENCY_BREAK: EMERGENCY_SIGNATURE,
-    CAN_ID_EFUSE_FAULT_ALERT: EFUSE_SIGNATURE,
-}
 
-PWM_SLEW_RATE_US_PER_MS = 2
+def ramp_seconds(pulse_us: int) -> float:
+    """Time from neutral to the wire command, before rounding up to a simulator tick."""
+    command = ThrusterCommand(pwm_us=[pulse_us] * NUM_THRUSTERS)
+    return abs(command.throttle[0]) / ROV_THRUSTER_SLEW_UNITS_PER_SEC
+
+
 MAX_SIL_PAYLOAD = 64
 
 DEFAULT_SIL_HOST = "127.0.0.1"
 DEFAULT_SIL_PORT = 8765
 DEFAULT_RECV_TIMEOUT_S = 0.5
 SOCKET_TIMEOUT_S = 2.0
-SERVER_SHUTDOWN_TIMEOUT_S = 2.0
 
 FIRST_OUTPUT_TIMEOUT_S = 3.0
 READ_POLL_S = 0.02
-RAMP_TIMEOUT_S = (
-    (PWM_MAX_US - NEUTRAL_US) / PWM_SLEW_RATE_US_PER_MS / 1000.0 / SIM_MS_PER_WALL_S
-    + SIM_WALL_SLACK_S
-)
+RAMP_TIMEOUT_S = max(ramp_seconds(PWM_MIN_US), ramp_seconds(PWM_MAX_US)) / SIM_MS_PER_WALL_S + SIM_WALL_SLACK_S
 NEUTRAL_TIMEOUT_S = RAMP_TIMEOUT_S
 SOLENOID_OBSERVE_TIMEOUT_S = 1.5
 UNAUTHORIZED_FRAME_WINDOW_S = 0.40
 ESTOP_LATCH_WINDOW_S = 0.50
 EMERGENCY_TIMEOUT_S = 3.0
 MIN_TELEMETRY_HZ = 20.0
-POWER_TELEMETRY_SIM_PERIOD_MS = 1000
+# sil_bridge_server.c gates both enclosure (unless leaking) and power at 1 Hz.
+SLOW_TELEMETRY_SIM_PERIOD_MS = 1000
+POWER_TELEMETRY_SIM_PERIOD_MS = SLOW_TELEMETRY_SIM_PERIOD_MS
 
 SMOKE_SINGLE_PWM_US = 1700
 SMOKE_ALL_PWM_US = 1650

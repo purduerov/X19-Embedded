@@ -182,6 +182,8 @@ BA_ "VFrameFormat" BO_ 1793 14;
 
 CM_ SG_ 528 vacuum_state "0 idle or legacy, 1 pumping, 2 testing, 3 passed, 4 failed, 5 no measurement.";
 CM_ SG_ 512 depth_status "0 legacy, 1 measured, 2 pending, 3 unavailable. Ignore depth for any other code.";
+CM_ SG_ 768 pcb_temp_c "Highest valid PCB or converter temperature. Zero if no valid reading.";
+CM_ SG_ 768 status_flags "Bit 0 indicates a latched Node 3 fault. Measurements may be incomplete.";
 
 SIG_VALTYPE_ 512 q_w : 1;
 SIG_VALTYPE_ 512 q_x : 1;

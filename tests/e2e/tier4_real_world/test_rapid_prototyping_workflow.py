@@ -5,20 +5,17 @@ Models a developer prototyping a new algorithm:
 2. Compiling the scratch file for bench hardware (NUCLEO-F411)
 3. Verifying output binary generation
 4. Running the host SIL test suite to verify no regressions in vehicle safety logic
-Authoritative source: ORIGINAL_REQUEST.md § R1, PROJECT.md § Tier 4.
 """
 
 from __future__ import annotations
 
-import subprocess
 import unittest
-from pathlib import Path
 
 from tests.e2e.e2e_context import (
-    REPO_ROOT,
+    run_rov_cli,
+    build_scratch,
     temp_scratch_file,
 )
-from tools.rov_cli.build import build_target
 
 ALGORITHM_PROTOTYPE_C = """#include <stdint.h>
 #include <stdbool.h>
@@ -44,19 +41,11 @@ class TestRapidPrototypingWorkflow(unittest.TestCase):
         """Workflow: Prototype PWM clamp in scratch C -> build for F411 -> verify SIL safety tests."""
         # 1. Compile prototype algorithm in sandbox
         with temp_scratch_file(ALGORITHM_PROTOTYPE_C) as scratch:
-            elf = build_target("sandbox", "f411", "debug", custom_file=str(scratch))
-            self.assertTrue(Path(elf).is_file(), f"Target ELF must exist: {elf}")
+            elf = build_scratch(scratch, "f411", "debug")
+            self.assertTrue(elf.is_file(), f"Target ELF must exist: {elf}")
 
             # 2. Verify that host SIL test suites remain 100% passing
-            cmd = [
-                "ctest",
-                "--test-dir",
-                str(REPO_ROOT / "build-native"),
-                "-R",
-                "^test_safety$",
-                "--output-on-failure",
-            ]
-            res = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
+            res = run_rov_cli(["test", "-R", "^test_safety$"], timeout=180)
             self.assertEqual(res.returncode, 0, f"Safety test regression detected: {res.stdout}")
             self.assertIn("Passed", res.stdout)
 

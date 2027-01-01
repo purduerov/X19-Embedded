@@ -1,79 +1,31 @@
 /**
  * @file main.cpp
- * @brief X19 Raspberry Pi Core CAN Gateway Daemon (C++17).
- * @organization Purdue ROV
+ * @brief X19 telemetry monitor and single-sample command client.
  *
- * Bridges vehicle CAN FD traffic (0x100 Thrusters, 0x110 Solenoids, 0x200 Nav,
- * 0x210 Env, 0x300 Power, 0x001 E-Stop) with the topside/companion computer stack.
- *
- * Supports two runtime transports:
- *   1. Linux SocketCAN: Native CAN FD on physical Pi 5 interface (e.g. can0, vcan0).
- *   2. Host SIL Bridge: Cross-platform TCP stream to sil_bridge_server (localhost:8765).
- *
- * Includes:
- *   - 6-DOF Thruster Kinematic Mixer with vector saturation scaling (prevents heading distortion).
- *   - Fail-safe watchdog: disarms thrusters (neutral 1500 us) on timeout (>250 ms) or 0x001 E-Stop.
- *   - Optional ZeroMQ Pub/Sub support when cppzmq/zmq.hpp is available.
+ * Choose a private SIL endpoint or a Linux SocketCAN interface explicitly.
+ * A successful write only confirms local submission to the transport.
  */
 
 #include "rov_can_protocol.h"
 #include "rov_parameters.h"
 #include "rov_types.h"
+#include "transport.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
+#include <exception>
 #include <iostream>
-#include <memory>
 #include <string>
 #include <thread>
-#include <vector>
-
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <winsock2.h>
-#include <ws2tcpip.h>
-typedef SOCKET socket_handle_t;
-#define IS_INVALID_SOCKET(s) ((s) == INVALID_SOCKET)
-#define CLOSE_SOCKET(s)      closesocket(s)
-#else
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-typedef int socket_handle_t;
-#define INVALID_SOCKET       (-1)
-#define IS_INVALID_SOCKET(s) ((s) < 0)
-#define CLOSE_SOCKET(s)      ::close(s)
-#endif
-
-#ifdef __linux__
-#include <linux/can.h>
-#include <linux/can/raw.h>
-#include <net/if.h>
-#include <sys/ioctl.h>
-#endif
-
-#if __has_include(<zmq.hpp>)
-#define HAVE_ZMQ 1
-#include <zmq.hpp>
-#endif
 
 namespace rov {
-
-// ============================================================================
-// Data Structures
-// ============================================================================
 
 struct JoystickInput {
     float forward{0.0f};   // Surge [-1.0, 1.0]
@@ -82,18 +34,7 @@ struct JoystickInput {
     float roll{0.0f};      // [-1.0, 1.0]
     float pitch{0.0f};     // [-1.0, 1.0]
     float yaw{0.0f};       // Heading [-1.0, 1.0]
-    uint64_t timestamp_us{0};
 };
-
-struct CanFrame {
-    uint32_t id{0};
-    uint8_t len{0};
-    uint8_t data[64]{0};
-};
-
-// ============================================================================
-// Kinematics: 6-DOF Thruster Mixing Matrix
-// ============================================================================
 
 class ThrusterKinematics {
   public:
@@ -105,7 +46,7 @@ class ThrusterKinematics {
     }
 
     /**
-     * @brief Mix 6-DOF normalized joystick inputs into 8 thruster PWM values.
+     * @brief Mix 6-DOF normalized joystick inputs into 8 signed throttle values.
      *
      * Four horizontal thrusters (FR, FL, RR, RL): Surge, sway, and yaw.
      * Four vertical thrusters (FR, FL, RR, RL): Heave, roll, and pitch.
@@ -168,469 +109,197 @@ class ThrusterKinematics {
     }
 };
 
-// ============================================================================
-// Transport Abstraction
-// ============================================================================
+// A failed acquisition leaves an identity pose and zero rates on the wire.
+// Keep valid depth available independently, as in the Python monitors.
+static bool imu_available(const rov_nav_telemetry_t &nav) {
+    const float norm = std::hypot(std::hypot(nav.q_w, nav.q_x), std::hypot(nav.q_y, nav.q_z));
+    return nav.imu_status != 0 && std::isfinite(norm) && norm > 1e-5f && std::isfinite(nav.gyro_x_rad_s) &&
+           std::isfinite(nav.gyro_y_rad_s) && std::isfinite(nav.gyro_z_rad_s);
+}
 
-class ICanTransport {
-  public:
-    virtual ~ICanTransport() = default;
-    virtual bool open() = 0;
-    virtual void close() = 0;
-    virtual bool send(uint32_t can_id, const uint8_t *data, uint8_t len) = 0;
-    virtual bool receive(CanFrame &frame, uint32_t timeout_ms) = 0;
-};
-
-// ============================================================================
-// SIL TCP Transport (Connects to sil_bridge_server on 127.0.0.1:8765)
-// ============================================================================
-
-class SilTcpTransport : public ICanTransport {
-  private:
-    std::string host;
-    int port;
-    socket_handle_t sock{INVALID_SOCKET};
-
-#pragma pack(push, 1)
-    struct SilPacket {
-        uint32_t magic;
-        uint32_t id;
-        uint8_t len;
-        uint8_t data[64];
-    };
-#pragma pack(pop)
-
-    uint8_t rx_buf[sizeof(SilPacket) * 4]{};
-    size_t rx_len{0};
-
-  public:
-    SilTcpTransport(std::string h, int p) : host(std::move(h)), port(p) {}
-
-    ~SilTcpTransport() override { close(); }
-
-    bool open() override {
-#ifdef _WIN32
-        WSADATA wsa;
-        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-            std::cerr << "[SilTransport] WSAStartup failed\n";
-            return false;
-        }
-#endif
-        sock = socket(AF_INET, SOCK_STREAM, 0);
-        if (IS_INVALID_SOCKET(sock)) {
-            std::cerr << "[SilTransport] Failed to create socket\n";
-            return false;
-        }
-
-        const std::string resolved_host = (host == "localhost") ? "127.0.0.1" : host;
-        struct sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(static_cast<uint16_t>(port));
-        if (inet_pton(AF_INET, resolved_host.c_str(), &addr.sin_addr) != 1) {
-            std::cerr << "[SilTransport] Invalid IPv4 address: " << host << "\n";
-            CLOSE_SOCKET(sock);
-            sock = INVALID_SOCKET;
-            return false;
-        }
-        rx_len = 0;
-
-        if (connect(sock, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) != 0) {
-            CLOSE_SOCKET(sock);
-            sock = INVALID_SOCKET;
-            return false;
-        }
-
-#ifdef _WIN32
-        u_long mode = 1;
-        ioctlsocket(sock, FIONBIO, &mode);
-#else
-        int flags = fcntl(sock, F_GETFL, 0);
-        fcntl(sock, F_SETFL, flags | O_NONBLOCK);
-#endif
-        std::cout << "[SilTransport] Connected to SIL Bridge at " << host << ":" << port << "\n";
-        return true;
-    }
-
-    void close() override {
-        if (!IS_INVALID_SOCKET(sock)) {
-            CLOSE_SOCKET(sock);
-            sock = INVALID_SOCKET;
-#ifdef _WIN32
-            WSACleanup();
-#endif
-        }
-    }
-
-    bool send(uint32_t can_id, const uint8_t *data, uint8_t len) override {
-        if (IS_INVALID_SOCKET(sock) || len > 64) {
-            return false;
-        }
-        SilPacket pkt{};
-        pkt.magic = 0x524F5643;  // "ROVC"
-        pkt.id = can_id;
-        pkt.len = len;
-        if (data && len > 0) {
-            std::memcpy(pkt.data, data, len);
-        }
-        const int sent = ::send(sock, reinterpret_cast<const char *>(&pkt), sizeof(pkt), 0);
-        return sent == static_cast<int>(sizeof(pkt));
-    }
-
-    bool extract_buffered_frame(CanFrame &frame) {
-        while (rx_len >= sizeof(SilPacket)) {
-            SilPacket pkt{};
-            std::memcpy(&pkt, rx_buf, sizeof(SilPacket));
-            if (pkt.magic == 0x524F5643 || pkt.magic == 0x58313943) {
-                std::memmove(rx_buf, rx_buf + sizeof(SilPacket), rx_len - sizeof(SilPacket));
-                rx_len -= sizeof(SilPacket);
-                frame.id = pkt.id;
-                frame.len = std::min(pkt.len, static_cast<uint8_t>(64));
-                std::memcpy(frame.data, pkt.data, frame.len);
-                return true;
-            }
-            std::memmove(rx_buf, rx_buf + 1, rx_len - 1);
-            rx_len--;
-        }
-        return false;
-    }
-
-    bool receive(CanFrame &frame, uint32_t timeout_ms) override {
-        if (IS_INVALID_SOCKET(sock)) {
-            return false;
-        }
-        if (extract_buffered_frame(frame)) {
-            return true;
-        }
-
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-        while (true) {
-            const auto now = std::chrono::steady_clock::now();
-            const auto rem_ms =
-                (now < deadline) ? std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count() : 0;
-
-            fd_set fds;
-            FD_ZERO(&fds);
-            FD_SET(sock, &fds);
-            struct timeval tv{};
-            tv.tv_sec = static_cast<long>(rem_ms / 1000);
-            tv.tv_usec = static_cast<long>((rem_ms % 1000) * 1000);
-
-            const int ret = select(static_cast<int>(sock + 1), &fds, nullptr, nullptr, &tv);
-            if (ret <= 0) {
-                return false;
-            }
-
-            const int space = static_cast<int>(sizeof(rx_buf) - rx_len);
-            if (space > 0) {
-                const int n = ::recv(sock, reinterpret_cast<char *>(rx_buf + rx_len), space, 0);
-                if (n > 0) {
-                    rx_len += static_cast<size_t>(n);
-                } else if (n == 0) {
-                    close();
-                    return false;
-                } else {
-#ifdef _WIN32
-                    const int err = WSAGetLastError();
-                    if (err != WSAEWOULDBLOCK && err != WSAEINTR) {
-                        close();
-                        return false;
-                    }
-#else
-                    if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-                        close();
-                        return false;
-                    }
-#endif
-                }
-            }
-
-            if (extract_buffered_frame(frame)) {
-                return true;
-            }
-            if (std::chrono::steady_clock::now() >= deadline) {
-                return false;
-            }
-        }
-    }
-};
-
-// ============================================================================
-// SocketCAN Transport (Linux native can0/vcan0)
-// ============================================================================
-
-#ifdef __linux__
-class SocketCanTransport : public ICanTransport {
-  private:
-    std::string interface_name;
-    int sock{-1};
-
-  public:
-    explicit SocketCanTransport(std::string iface) : interface_name(std::move(iface)) {}
-
-    ~SocketCanTransport() override { close(); }
-
-    bool open() override {
-        sock = socket(PF_CAN, SOCK_RAW, CAN_RAW);
-        if (sock < 0) {
-            perror("[SocketCAN] socket creation failed");
-            return false;
-        }
-
-        // Enable CAN FD support
-        int canfd_on = 1;
-        if (setsockopt(sock, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, &canfd_on, sizeof(canfd_on)) != 0) {
-            perror("[SocketCAN] setsockopt CAN_RAW_FD_FRAMES failed");
-            close();
-            return false;
-        }
-
-        struct ifreq ifr{};
-        std::strncpy(ifr.ifr_name, interface_name.c_str(), IFNAMSIZ - 1);
-        if (ioctl(sock, SIOCGIFINDEX, &ifr) < 0) {
-            perror("[SocketCAN] ioctl SIOCGIFINDEX failed");
-            close();
-            return false;
-        }
-
-        struct sockaddr_can addr{};
-        addr.can_family = AF_CAN;
-        addr.can_ifindex = ifr.ifr_ifindex;
-
-        if (bind(sock, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) < 0) {
-            perror("[SocketCAN] bind failed");
-            close();
-            return false;
-        }
-
-        std::cout << "[SocketCAN] Bound successfully to interface " << interface_name << " (CAN FD enabled)\n";
-        return true;
-    }
-
-    void close() override {
-        if (sock >= 0) {
-            ::close(sock);
-            sock = -1;
-        }
-    }
-
-    bool send(uint32_t can_id, const uint8_t *data, uint8_t len) override {
-        if (sock < 0 || len > 64) {
-            return false;
-        }
-        struct canfd_frame frame{};
-        frame.can_id = can_id;
-        frame.len = len;
-        frame.flags = CANFD_BRS;  // Bit Rate Switch (5 Mbps data phase)
-        if (data && len > 0) {
-            std::memcpy(frame.data, data, len);
-        }
-        const ssize_t bytes_sent = write(sock, &frame, sizeof(frame));
-        return bytes_sent == sizeof(frame);
-    }
-
-    bool receive(CanFrame &frame, uint32_t timeout_ms) override {
-        if (sock < 0) {
-            return false;
-        }
-        fd_set fds;
-        FD_ZERO(&fds);
-        FD_SET(sock, &fds);
-        struct timeval tv{};
-        tv.tv_sec = timeout_ms / 1000;
-        tv.tv_usec = (timeout_ms % 1000) * 1000;
-
-        const int ret = select(sock + 1, &fds, nullptr, nullptr, &tv);
-        if (ret <= 0) {
-            return false;
-        }
-
-        struct canfd_frame raw_frame{};
-        const ssize_t nbytes = read(sock, &raw_frame, sizeof(raw_frame));
-        if (nbytes <= 0) {
-            return false;
-        }
-
-        frame.id = raw_frame.can_id & CAN_EFF_MASK;
-        frame.len = raw_frame.len;
-        std::memcpy(frame.data, raw_frame.data, std::min(frame.len, static_cast<uint8_t>(64)));
-        return true;
-    }
-};
-#endif
-
-// ============================================================================
-// Pi Gateway Coordinator
-// ============================================================================
+static volatile std::sig_atomic_t interrupted = 0;
+static void interrupt_handler(int) {
+    interrupted = 1;
+}
 
 class PiGateway {
-  private:
-    std::unique_ptr<ICanTransport> transport;
-    std::atomic<bool> running{false};
-    std::atomic<bool> emergency_stop{false};
-    JoystickInput latest_joystick{};
-    std::chrono::steady_clock::time_point last_joystick_time{};
-    bool verbose{false};
+    ICanTransport &transport;
+    bool verbose;
+    bool inhibited{false};
 
-    // Telemetry cache
-    rov_nav_telemetry_t latest_nav{};
-    rov_env_telemetry_t latest_env{};
-    rov_power_telemetry_t latest_power{};
-
-  public:
-    PiGateway(std::unique_ptr<ICanTransport> t, bool v = false) : transport(std::move(t)), verbose(v) {}
-
-    void set_joystick(const JoystickInput &js) {
-        latest_joystick = js;
-        last_joystick_time = std::chrono::steady_clock::now();
-    }
-
-    void trigger_estop() {
-        emergency_stop = true;
-        uint8_t alert[8] = {0xAA, 0x55, 0x01, 0, 0, 0, 0, 0};
-        transport->send(ROV_CAN_ID_EMERGENCY_BREAK, alert, sizeof(alert));
-        std::cerr << "\n[PiGateway] *** EMERGENCY STOP TRIGGERED ***\n";
+    bool send_throttle(const rov_thruster_cmd_t &command) {
+        uint8_t bytes[sizeof(command)]{};
+        size_t len = 0;
+        if (rov_can_pack_thruster_cmd(&command, bytes, sizeof(bytes), &len) != ROV_OK ||
+            !transport.send(ROV_CAN_ID_THRUSTER_CMD, bytes, static_cast<uint8_t>(len))) {
+            std::cerr << "[PiGateway] Failed to write throttle request. Output state unknown.\n";
+            return false;
+        }
+        return true;
     }
 
     void process_incoming_frame(const CanFrame &frame) {
-        if (frame.id == ROV_CAN_ID_EMERGENCY_BREAK) {
-            if (frame.len >= 2 && frame.data[0] == 0xAA && frame.data[1] == 0x55) {
-                emergency_stop = true;
-                std::cerr << "\n[PiGateway] Alert: Received Emergency Break (0x001). Actuators DISARMED.\n";
-            }
-        } else if (frame.id == ROV_CAN_ID_EFUSE_FAULT_ALERT) {
-            emergency_stop = true;
-            std::cerr << "\n[PiGateway] Alert: Power Slab eFuse Fault (0x005). Actuators DISARMED.\n";
+        const bool emergency =
+            frame.id == ROV_CAN_ID_EMERGENCY_BREAK && frame.len >= 2 && frame.data[0] == 0xAA && frame.data[1] == 0x55;
+        const bool fault = frame.id == ROV_CAN_ID_EFUSE_FAULT_ALERT && frame.len >= 2 && frame.data[0] == 0xEF &&
+                           frame.data[1] == 0x01;
+        if (emergency || fault) {
+            inhibited = true;
+            std::cerr << "[PiGateway] Received " << (emergency ? "emergency stop request" : "eFuse fault")
+                      << ". Gateway thrust inhibited.\n";
+        } else if (!verbose) {
+            return;
         } else if (frame.id == ROV_CAN_ID_NAV_TELEMETRY) {
+            rov_nav_telemetry_t latest_nav{};
             if (rov_can_unpack_nav_telemetry(frame.data, frame.len, &latest_nav) == ROV_OK) {
-                if (verbose) {
-                    if ((latest_nav.depth_status == ROV_DEPTH_VALID || latest_nav.depth_status == ROV_DEPTH_LEGACY) &&
-                        std::isfinite(latest_nav.depth_meters) && latest_nav.depth_meters >= 0.0f) {
-                        std::printf("[NAV 0x200] Depth: %5.2fm", static_cast<double>(latest_nav.depth_meters));
-                    } else {
-                        std::printf("[NAV 0x200] Depth: %s",
-                                    latest_nav.depth_status == ROV_DEPTH_PENDING ? "pending" : "unavailable");
-                    }
-                    std::printf(" | Gyro: (%+5.2f, %+5.2f, %+5.2f) | Quat: (%4.2f, %4.2f, %4.2f, "
-                                "%4.2f)\n",
-                                static_cast<double>(latest_nav.gyro_x_rad_s),
-                                static_cast<double>(latest_nav.gyro_y_rad_s),
-                                static_cast<double>(latest_nav.gyro_z_rad_s), static_cast<double>(latest_nav.q_w),
-                                static_cast<double>(latest_nav.q_x), static_cast<double>(latest_nav.q_y),
-                                static_cast<double>(latest_nav.q_z));
+                if ((latest_nav.depth_status == ROV_DEPTH_VALID || latest_nav.depth_status == ROV_DEPTH_LEGACY) &&
+                    std::isfinite(latest_nav.depth_meters) && latest_nav.depth_meters >= 0.0f) {
+                    std::printf("[NAV 0x200] Depth: %5.2fm", static_cast<double>(latest_nav.depth_meters));
+                } else {
+                    std::printf("[NAV 0x200] Depth: %s",
+                                latest_nav.depth_status == ROV_DEPTH_PENDING ? "pending" : "unavailable");
                 }
+                if (!imu_available(latest_nav)) {
+                    std::printf(" | IMU unavailable (status %u)\n", static_cast<unsigned>(latest_nav.imu_status));
+                    return;
+                }
+                std::printf(" | Gyro: (%+5.2f, %+5.2f, %+5.2f) | Quat: (%4.2f, %4.2f, %4.2f, "
+                            "%4.2f)\n",
+                            static_cast<double>(latest_nav.gyro_x_rad_s), static_cast<double>(latest_nav.gyro_y_rad_s),
+                            static_cast<double>(latest_nav.gyro_z_rad_s), static_cast<double>(latest_nav.q_w),
+                            static_cast<double>(latest_nav.q_x), static_cast<double>(latest_nav.q_y),
+                            static_cast<double>(latest_nav.q_z));
             }
         } else if (frame.id == ROV_CAN_ID_ENV_TELEMETRY) {
+            rov_env_telemetry_t latest_env{};
             if (rov_can_unpack_env_telemetry(frame.data, frame.len, &latest_env) == ROV_OK) {
-                if (verbose) {
-                    std::printf(
-                        "[ENV 0x210] Press: %6.1fhPa | Hum: %4.1f%% | Temp: %4.1fC | Leak: 0x%02X | 5V Rail: %4.2fV\n",
-                        static_cast<double>(latest_env.pressure_hpa), static_cast<double>(latest_env.humidity_pct),
-                        static_cast<double>(latest_env.temperature_c), latest_env.leak_flags,
-                        static_cast<double>(latest_env.rail_voltage_mv) / 1000.0);
+                if (latest_env.vacuum_state != ROV_VAC_UNAVAILABLE && std::isfinite(latest_env.pressure_hpa) &&
+                    latest_env.pressure_hpa > 0.0f && latest_env.humidity_pct >= 0.0f &&
+                    latest_env.humidity_pct <= 100.0f && std::isfinite(latest_env.temperature_c)) {
+                    std::printf("[ENV 0x210] Press: %6.1fhPa | Hum: %4.1f%% | Temp: %4.1fC",
+                                static_cast<double>(latest_env.pressure_hpa),
+                                static_cast<double>(latest_env.humidity_pct),
+                                static_cast<double>(latest_env.temperature_c));
+                } else {
+                    std::printf("[ENV 0x210] BME280 unavailable");
                 }
+                std::printf(" | Leak: 0x%02X | 5V Rail: %4.2fV\n", static_cast<unsigned>(latest_env.leak_flags),
+                            static_cast<double>(latest_env.rail_voltage_mv) / 1000.0);
             }
         } else if (frame.id == ROV_CAN_ID_POWER_TELEMETRY) {
+            rov_power_telemetry_t latest_power{};
             if (rov_can_unpack_power_telemetry(frame.data, frame.len, &latest_power) == ROV_OK) {
-                if (verbose) {
-                    std::printf("[PWR 0x300] Tether: %4.1fV @ %4.1fA | 5V: %4.2fV | PCB Temp: %4.1fC\n",
-                                static_cast<double>(latest_power.tether_voltage_mv) / 1000.0,
-                                static_cast<double>(latest_power.tether_current_ma) / 1000.0,
-                                static_cast<double>(latest_power.v5_voltage_mv) / 1000.0,
-                                static_cast<double>(latest_power.pcb_temp_c) / 10.0);
-                }
+                std::printf("[PWR 0x300] Tether: %4.1fV @ %4.1fA | 5V: %4.2fV | Max Temp: %4.1fC | Flags: 0x%04X%s\n",
+                            static_cast<double>(latest_power.tether_voltage_mv) / 1000.0,
+                            static_cast<double>(latest_power.tether_current_ma) / 1000.0,
+                            static_cast<double>(latest_power.v5_voltage_mv) / 1000.0,
+                            static_cast<double>(latest_power.pcb_temp_c) / 10.0,
+                            static_cast<unsigned>(latest_power.status_flags),
+                            (latest_power.status_flags & 1U) ? " | Node 3 fault, zero values may be missing readings"
+                                                             : "");
             }
         }
     }
 
-    void run(int max_cycles = 0, double rate_hz = 50.0) {
-        if (!transport->open()) {
-            std::cerr << "[PiGateway] Failed to open transport\n";
-            return;
+  public:
+    PiGateway(ICanTransport &t, bool v) : transport(t), verbose(v) {}
+
+    bool request_estop() {
+        const uint8_t alert[8] = {0xAA, 0x55, 0x01};
+        if (!transport.send(ROV_CAN_ID_EMERGENCY_BREAK, alert, sizeof(alert))) {
+            std::cerr << "[PiGateway] Failed to write emergency stop request. Output state unknown.\n";
+            return false;
         }
+        std::cout << "[PiGateway] Submitted emergency stop request (0x001). No output confirmation.\n";
+        return true;
+    }
 
-        running = true;
-        const auto loop_period = std::chrono::duration<double>(1.0 / rate_hz);
-        int cycle = 0;
-
-        std::cout << "[PiGateway] Gateway loop running at " << rate_hz << " Hz (Watchdog: 250ms)\n";
-
-        while (running && (max_cycles <= 0 || cycle < max_cycles)) {
-            const auto start_time = std::chrono::steady_clock::now();
-
-            // 1. Drain incoming CAN frames (up to 32 frames per cycle)
-            CanFrame rx_frame;
-            int frames_processed = 0;
-            while (frames_processed < 32 && transport->receive(rx_frame, 1)) {
-                process_incoming_frame(rx_frame);
-                frames_processed++;
-            }
-
-            // 2. Watchdog & Thruster Command Transmission (CAN 0x100)
-            rov_thruster_cmd_t thruster_cmd;
-            const auto elapsed_since_js = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                              std::chrono::steady_clock::now() - last_joystick_time)
-                                              .count();
-
-            // If emergency stop is active or joystick timed out (>ROV_HEARTBEAT_TIMEOUT_MS), send stop throttle
-            if (emergency_stop || elapsed_since_js > ROV_HEARTBEAT_TIMEOUT_MS) {
-                for (int i = 0; i < 8; ++i) {
-                    thruster_cmd.throttle[i] = ROV_THROTTLE_STOP;
-                }
-            } else {
-                thruster_cmd = ThrusterKinematics::mix(latest_joystick);
-            }
-
-            // Pack and transmit 0x100
-            uint8_t tx_buf[64];
-            size_t packed_len = 0;
-            if (rov_can_pack_thruster_cmd(&thruster_cmd, tx_buf, sizeof(tx_buf), &packed_len) == ROV_OK) {
-                transport->send(ROV_CAN_ID_THRUSTER_CMD, tx_buf, static_cast<uint8_t>(packed_len));
-            }
-
-            cycle++;
-            const auto elapsed = std::chrono::steady_clock::now() - start_time;
-            if (elapsed < loop_period) {
-                std::this_thread::sleep_for(loop_period - elapsed);
-            }
-        }
-
-        // Clean disarm upon exit
-        rov_thruster_cmd_t neutral_cmd;
+    bool run(int cycles, double rate_hz, const JoystickInput *sample,
+             std::chrono::steady_clock::time_point sampled_at) {
+        using Clock = std::chrono::steady_clock;
+        const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / rate_hz));
+        const auto deadline = sampled_at + std::chrono::milliseconds(ROV_HEARTBEAT_TIMEOUT_MS);
+        const auto command = sample ? ThrusterKinematics::mix(*sample) : rov_thruster_cmd_t{};
+        bool moving = false;
         for (int i = 0; i < 8; ++i) {
-            neutral_cmd.throttle[i] = ROV_THROTTLE_STOP;
+            moving = moving || command.throttle[i] != ROV_THROTTLE_STOP;
         }
-        uint8_t tx_buf[64];
-        size_t packed_len = 0;
-        if (rov_can_pack_thruster_cmd(&neutral_cmd, tx_buf, sizeof(tx_buf), &packed_len) == ROV_OK) {
-            transport->send(ROV_CAN_ID_THRUSTER_CMD, tx_buf, static_cast<uint8_t>(packed_len));
-        }
+        enum class State { Monitor, Pending, Holding };
+        State state = sample ? State::Pending : State::Monitor;
+        std::cout << "[PiGateway] " << (sample ? "Single input sample" : "Receive only") << " at " << rate_hz
+                  << " Hz\n";
+        while (!interrupted) {
+            const auto start = Clock::now();
+            bool drained = false;
+            for (int i = 0; i < 32; ++i) {
+                CanFrame frame;
+                const auto result = transport.receive(frame);
+                if (result == ReceiveResult::Idle) {
+                    drained = true;
+                    break;
+                }
+                if (result == ReceiveResult::Pending) {
+                    break;
+                }
+                if (result == ReceiveResult::Error) {
+                    std::cerr << "[PiGateway] Transport closed or read failed. Output state unknown.\n";
+                    return false;
+                }
+                process_incoming_frame(frame);
+            }
 
-        transport->close();
-        std::cout << "[PiGateway] Shutdown complete. Sent neutral safety frame.\n";
+            // Every valid 0x100, even zero throttle, refreshes Node 2's
+            // watchdog. Release once and let it expire to clear solenoids.
+            if (state != State::Monitor) {
+                const bool release = inhibited || interrupted || Clock::now() >= deadline;
+                if (release && state == State::Pending) {
+                    std::cerr << "[PiGateway] Input inhibited or expired before transmission\n";
+                    return false;
+                }
+                // A stop can be in a partial packet or just past the batch
+                // limit. Wait for Idle before starting or refreshing a sample.
+                if (drained || release) {
+                    if (!send_throttle(release ? rov_thruster_cmd_t{} : command)) {
+                        return false;
+                    }
+                    state = moving && !release ? State::Holding : State::Monitor;
+                }
+            }
+
+            // A slow monitor rate must not postpone the one-shot release.
+            const auto next = start + period;
+            std::this_thread::sleep_until(state == State::Monitor ? next : std::min(next, deadline));
+            if (cycles > 0) {
+                --cycles;
+                if (cycles == 0) {
+                    break;
+                }
+            }
+        }
+        if (state == State::Pending) {
+            std::cerr << "[PiGateway] Exited before transmission\n";
+            return false;
+        }
+        return state != State::Holding || send_throttle({});
     }
-
-    void stop() { running = false; }
 };
 
 }  // namespace rov
 
-// ============================================================================
-// CLI & Main Entrypoint
-// ============================================================================
-
 static void print_usage(const char *prog) {
-    std::cout << "Usage: " << prog << " [options]\n"
-              << "Options:\n"
-              << "  --sil <host:port>   Connect to SIL Bridge server (default: 127.0.0.1:8765)\n"
+    std::cout << "Usage: " << prog << " --sil <host:port> [options]\n"
+              << "  --sil <host:port>   Use an owned SIL listener. Replaces its previous client.\n"
 #ifdef __linux__
-              << "  --can <interface>   Connect to Linux SocketCAN (e.g. can0, vcan0)\n"
+              << "  --can <interface>   Use Linux SocketCAN instead of SIL\n"
 #endif
-              << "  --test-mix          Run 6-DOF kinematics mixing self-test and exit\n"
-              << "  --thrust <F> <S> <V> <R> <P> <Y>  Inject fixed thrust [-1.0 .. 1.0]\n"
+              << "  --test-mix          Test the mixer offline and exit\n"
+              << "  --thrust <F> <S> <V> <R> <P> <Y>  One input sample [-1 .. 1], expires after "
+              << ROV_HEARTBEAT_TIMEOUT_MS << " ms\n"
               << "  --cycles <N>        Exit after N cycles (0 = infinite)\n"
-              << "  --rate <Hz>         Loop update rate in Hz (default: 50)\n"
-              << "  --verbose, -v       Enable verbose telemetry logging\n"
-              << "  --estop             Immediately send E-Stop command and exit\n";
+              << "  --rate <Hz>         Loop rate 1 to 1000 Hz (default 50)\n"
+              << "  --verbose, -v       Log telemetry\n"
+              << "  --estop             Submit one emergency stop request and exit\n"
+              << "Without --thrust or --estop the gateway only listens.\n";
 }
 
 static int run_mix_self_test() {
@@ -638,9 +307,9 @@ static int run_mix_self_test() {
 
     // Neutral test
     rov::JoystickInput js_zero{};
-    auto pwms_zero = rov::ThrusterKinematics::mix(js_zero);
+    auto throttles_zero = rov::ThrusterKinematics::mix(js_zero);
     for (int i = 0; i < 8; ++i) {
-        if (pwms_zero.throttle[i] != 0) {
+        if (throttles_zero.throttle[i] != 0) {
             std::cerr << "FAIL: Zero input did not produce 0 throttle on channel " << i + 1 << "\n";
             return 1;
         }
@@ -649,15 +318,15 @@ static int run_mix_self_test() {
     // Pure Surge test (forward = 1.0)
     rov::JoystickInput js_fwd{};
     js_fwd.forward = 1.0f;
-    auto pwms_fwd = rov::ThrusterKinematics::mix(js_fwd);
+    auto throttles_fwd = rov::ThrusterKinematics::mix(js_fwd);
     for (int i = 0; i < 4; ++i) {
-        if (pwms_fwd.throttle[i] != 1000) {
+        if (throttles_fwd.throttle[i] != 1000) {
             std::cerr << "FAIL: Full forward did not produce 1000 throttle on horizontal thruster " << i + 1 << "\n";
             return 1;
         }
     }
     for (int i = 4; i < 8; ++i) {
-        if (pwms_fwd.throttle[i] != 0) {
+        if (throttles_fwd.throttle[i] != 0) {
             std::cerr << "FAIL: Horizontal thrust leaked into vertical thruster " << i + 1 << "\n";
             return 1;
         }
@@ -669,10 +338,10 @@ static int run_mix_self_test() {
     js_sat.forward = 1.0f;
     js_sat.strafe = 1.0f;
     js_sat.yaw = 1.0f;
-    auto pwms_sat = rov::ThrusterKinematics::mix(js_sat);
+    auto throttles_sat = rov::ThrusterKinematics::mix(js_sat);
     for (int i = 0; i < 8; ++i) {
-        if (pwms_sat.throttle[i] < -1000 || pwms_sat.throttle[i] > 1000) {
-            std::cerr << "FAIL: Throttle out of bounds on saturated input: " << pwms_sat.throttle[i] << "\n";
+        if (throttles_sat.throttle[i] < -1000 || throttles_sat.throttle[i] > 1000) {
+            std::cerr << "FAIL: Throttle out of bounds on saturated input: " << throttles_sat.throttle[i] << "\n";
             return 1;
         }
     }
@@ -681,79 +350,130 @@ static int run_mix_self_test() {
     return 0;
 }
 
-int main(int argc, char **argv) {
-    std::string sil_addr = "127.0.0.1:8765";
-    std::string can_iface = "";
-    bool verbose = false;
-    int cycles = 0;
-    double rate_hz = 50.0;
-    bool estop_only = false;
-    rov::JoystickInput custom_thrust{};
-    bool has_custom_thrust = false;
+static bool parse_integer(const std::string &arg, int &value) {
+    const char *end = arg.data() + arg.size();
+    const auto parsed = std::from_chars(arg.data(), end, value);
+    return parsed.ec == std::errc{} && parsed.ptr == end && value >= 0;
+}
 
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--test-mix") {
-            return run_mix_self_test();
-        } else if (arg == "--sil" && i + 1 < argc) {
-            sil_addr = argv[++i];
-        } else if (arg == "--can" && i + 1 < argc) {
-            can_iface = argv[++i];
-        } else if (arg == "--verbose" || arg == "-v") {
-            verbose = true;
-        } else if (arg == "--cycles" && i + 1 < argc) {
-            cycles = std::atoi(argv[++i]);
-        } else if (arg == "--rate" && i + 1 < argc) {
-            rate_hz = std::atof(argv[++i]);
-        } else if (arg == "--estop") {
-            estop_only = true;
-        } else if (arg == "--thrust" && i + 6 < argc) {
-            custom_thrust.forward = static_cast<float>(std::atof(argv[++i]));
-            custom_thrust.strafe = static_cast<float>(std::atof(argv[++i]));
-            custom_thrust.vertical = static_cast<float>(std::atof(argv[++i]));
-            custom_thrust.roll = static_cast<float>(std::atof(argv[++i]));
-            custom_thrust.pitch = static_cast<float>(std::atof(argv[++i]));
-            custom_thrust.yaw = static_cast<float>(std::atof(argv[++i]));
-            has_custom_thrust = true;
-        } else if (arg == "--help" || arg == "-h") {
-            print_usage(argv[0]);
-            return 0;
-        }
-    }
+static bool parse_number(const char *arg, double low, double high, double &value) {
+    char *end = nullptr;
+    errno = 0;
+    value = std::strtod(arg, &end);
+    return errno == 0 && end != arg && *end == '\0' && std::isfinite(value) && value >= low && value <= high;
+}
 
-    std::unique_ptr<rov::ICanTransport> transport;
+struct Options {
+    std::string host;
+    int port{8765};
+    std::string interface_name;
+    int cycles{0};
+    double rate_hz{50.0};
+    bool verbose{false};
+    bool estop{false};
+    bool thrust{false};
+    rov::JoystickInput sample{};
 
+    bool parse(int argc, char **argv) {
+        bool endpoint = false;
+        bool rate_set = false;
+        bool cycles_set = false;
+        for (int i = 1; i < argc; ++i) {
+            const std::string arg = argv[i];
+            if (arg == "--sil" && !endpoint && i + 1 < argc) {
+                const std::string addr = argv[++i];
+                const auto colon = addr.find(':');
+                host = addr.substr(0, colon);
+                if (addr.empty() || addr.front() == '-' ||
+                    (colon != std::string::npos &&
+                     (!parse_integer(addr.substr(colon + 1), port) || port == 0 || port > 65535))) {
+                    return false;
+                }
+                if (host.empty()) {
+                    host = "127.0.0.1";
+                }
+                endpoint = true;
 #ifdef __linux__
-    if (!can_iface.empty()) {
-        transport = std::make_unique<rov::SocketCanTransport>(can_iface);
-    }
+            } else if (arg == "--can" && !endpoint && i + 1 < argc) {
+                interface_name = argv[++i];
+                if (interface_name.empty() || interface_name.front() == '-') {
+                    return false;
+                }
+                endpoint = true;
 #endif
-
-    if (!transport) {
-        // Parse host:port for SIL
-        std::string host = "127.0.0.1";
-        int port = 8765;
-        const auto colon_pos = sil_addr.find(':');
-        if (colon_pos != std::string::npos) {
-            host = sil_addr.substr(0, colon_pos);
-            port = std::atoi(sil_addr.substr(colon_pos + 1).c_str());
-        } else {
-            host = sil_addr;
+            } else if (arg == "--verbose" || arg == "-v") {
+                verbose = true;
+            } else if (arg == "--cycles" && !cycles_set && i + 1 < argc) {
+                if (!parse_integer(argv[++i], cycles)) {
+                    return false;
+                }
+                cycles_set = true;
+            } else if (arg == "--rate" && !rate_set && i + 1 < argc) {
+                if (!parse_number(argv[++i], 1.0, 1000.0, rate_hz)) {
+                    return false;
+                }
+                rate_set = true;
+            } else if (arg == "--estop" && !estop && !thrust) {
+                estop = true;
+            } else if (arg == "--thrust" && !estop && !thrust && i + 6 < argc) {
+                for (float *axis :
+                     {&sample.forward, &sample.strafe, &sample.vertical, &sample.roll, &sample.pitch, &sample.yaw}) {
+                    double value = 0;
+                    if (!parse_number(argv[++i], -1.0, 1.0, value)) {
+                        return false;
+                    }
+                    *axis = static_cast<float>(value);
+                }
+                thrust = true;
+            } else {
+                return false;
+            }
         }
-        transport = std::make_unique<rov::SilTcpTransport>(host, port);
+        return endpoint;
     }
+};
 
-    rov::PiGateway gateway(std::move(transport), verbose);
-
-    if (estop_only) {
-        gateway.trigger_estop();
+int main(int argc, char **argv) try {
+    if (argc == 2 && std::string(argv[1]) == "--test-mix") {
+        return run_mix_self_test();
+    }
+    if (argc == 2 && (std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h")) {
+        print_usage(argv[0]);
         return 0;
     }
-
-    if (has_custom_thrust) {
-        gateway.set_joystick(custom_thrust);
+    Options options;
+    if (!options.parse(argc, argv)) {
+        std::cerr << "[PiGateway] Invalid arguments. Specify one transport and at most one command.\n";
+        print_usage(argv[0]);
+        return 2;
     }
 
-    gateway.run(cycles, rate_hz);
-    return 0;
+    const auto sampled_at = std::chrono::steady_clock::now();
+    std::unique_ptr<rov::ICanTransport> transport;
+#ifdef __linux__
+    if (!options.interface_name.empty()) {
+        transport = rov::make_socketcan_transport(options.interface_name);
+    } else
+#endif
+    {
+        transport = rov::make_sil_transport(options.host, static_cast<uint16_t>(options.port));
+    }
+    if (!transport->open()) {
+        std::cerr << "[PiGateway] Cannot open transport. No request sent.\n";
+        return 1;
+    }
+
+    rov::PiGateway gateway(*transport, options.verbose);
+    if (options.estop) {
+        return gateway.request_estop() ? 0 : 1;
+    }
+    if (std::signal(SIGINT, rov::interrupt_handler) == SIG_ERR ||
+        std::signal(SIGTERM, rov::interrupt_handler) == SIG_ERR) {
+        std::cerr << "[PiGateway] Cannot install shutdown handlers\n";
+        return 1;
+    }
+    return gateway.run(options.cycles, options.rate_hz, options.thrust ? &options.sample : nullptr, sampled_at) ? 0 : 1;
+} catch (const std::exception &error) {
+    std::cerr << "[PiGateway] " << error.what() << ". Output state unknown.\n";
+    return 1;
 }

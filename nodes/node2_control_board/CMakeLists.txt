@@ -15,14 +15,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_subdirectory(cmake/stm32cubemx)
 
     # Use the same bench platform and CAN implementation as the root G474 target.
-    set(G474_PLATFORM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../boards/g474_nucleo/platform")
-    set(G474_PLATFORM_SOURCES
-        ${G474_PLATFORM_DIR}/bsp_g474.c
-        ${G474_PLATFORM_DIR}/platform_can.c
-        ${G474_PLATFORM_DIR}/platform_i2c.c
-        ${G474_PLATFORM_DIR}/platform_pwm.c
-        ${G474_PLATFORM_DIR}/platform_time.c
-    )
+    include(../../boards/bench/platform.cmake)
 
     # Node 2 application layer
     target_sources(node2_control_board PRIVATE
@@ -92,6 +85,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     get_filename_component(SANDBOX_FILE_ABS "${SANDBOX_FILE}" ABSOLUTE)
 
     add_executable(sandbox)
+    include(../../boards/bench/sandbox.cmake)
+    x19_configure_sandbox(sandbox "${SANDBOX_FILE_ABS}")
     target_sources(sandbox PRIVATE
         ${MX_Application_Src}
         ${SANDBOX_FILE_ABS}

@@ -32,8 +32,11 @@ from sil_dashboard_client import (
     ControlState,
     SilDashboardClient,
     environment_available,
+    output_status_is_current,
     stream_age_label,
+    stream_is_current,
 )
+from tools.rov_can.protocol import SOLENOID_VALVES, ThrusterCommand, solenoid_channel_label
 
 # --- Control-surface handlers ------------------------------------------------
 # Every action that can put a command on the wire, or decide that the command
@@ -53,21 +56,20 @@ _CONTROL_STATE_PRESENTATION = {
     ControlState.RUNNING: (
         "RUNNING",
         "green",
-        "20 Hz control worker is transmitting. Node 2's heartbeat is being "
-        "refreshed, so the board is out of its failsafe.",
+        "The 20 Hz control worker is transmitting heartbeat refreshes. "
+        "Check output readback to see how the simulated board responded.",
     ),
     ControlState.ARMED: (
         "ARMED",
         "blue",
-        "Transport up, no command held. Outputs are neutral and the heartbeat "
-        "is deliberately not refreshed, so the firmware watchdog can lapse and "
-        "release the solenoids.",
+        "Transport up, no command held. The heartbeat is not refreshed, "
+        "so the firmware watchdog can lapse and release the solenoids.",
     ),
     ControlState.STOPPED: (
         "STOPPED",
         "orange",
-        "Explicit operator stop. Outputs are neutral and no command is being "
-        "transmitted.",
+        "Explicit stop or worker fault. No command is being transmitted. "
+        "Check output readback for neutral.",
     ),
     ControlState.ESTOP: (
         "ESTOP",
@@ -119,16 +121,10 @@ def restart_engine(client, settle_s: float = 0.3) -> bool:
     """
     Operator "Restart Engine": the explicit action that clears a latched E-stop.
 
-    ``start_server_process()`` is one of exactly two ways out of a latched ESTOP
-    (the other is a fresh transport via ``connect()``), and the dashboard offers
-    this as the only one.  ``settle_s`` is the pause that lets the old engine
-    release the port; it is a parameter so tests need not wait for it.
+    The new child has to confirm its own listener before the dashboard
+    connects. A failed launch could mean somebody else owns the port.
     """
-    client.stop_server_process()
-    time.sleep(settle_s)
-    started = client.start_server_process()
-    connected = client.connect()
-    return bool(started and connected)
+    return client.restart_engine(settle_s)
 
 
 def trip_emergency_break(client) -> bool:
@@ -376,18 +372,45 @@ def ensure_transport(client) -> bool:
     ``disconnect()`` overwrites the state with ``DISCONNECTED`` while leaving the
     latch set, so a state check lets "Stop Engine" -- whose whole intent is to
     shut the engine *down* -- clear a tripped emergency break on the very next
-    render, because ``start_server_process()`` and ``connect()`` both clear the
-    latch.
+    render by starting another engine.
 
     Clearing it therefore requires the explicit "Restart Engine" button, which
     calls :func:`restart_engine`.
     """
     if client.connected:
         return True
-    if client.estop_latched:
+    if client.estop_latched or client.engine_stopped or client.feedback_error:
         return False
-    client.start_server_process()
-    return bool(client.connect())
+    return bool(client.start_server_process(automatic=True) and client.connect())
+
+
+def thruster_command_preview(pwms):
+    """Show a single operator target using the same encoding as the sender."""
+    command = ThrusterCommand(pwm_us=pwms)
+    payload = command.pack()
+    positions = (
+        ("Front-left horizontal", "Surge + Sway + Yaw"),
+        ("Front-right horizontal", "Surge - Sway - Yaw"),
+        ("Aft-left horizontal", "Surge - Sway + Yaw"),
+        ("Aft-right horizontal", "Surge + Sway - Yaw"),
+        ("Front-left vertical", "-Heave + Pitch - Roll"),
+        ("Front-right vertical", "-Heave + Pitch + Roll"),
+        ("Aft-left vertical", "-Heave - Pitch - Roll"),
+        ("Aft-right vertical", "-Heave - Pitch + Roll"),
+    )
+    rows = [
+        {
+            "Thruster": f"T{index}",
+            "Position": position,
+            "Pilot mix": formula,
+            "Target PWM": f"{command.pwm_us[index]} us",
+            "Throttle": command.throttle[index],
+            "LE Hex": payload[index * 2:index * 2 + 2].hex(" ").upper(),
+        }
+        for index, (position, formula) in enumerate(positions)
+    ]
+    return rows, payload.hex(" ").upper()
+
 
 # Global client cache
 @st.cache_resource
@@ -418,10 +441,17 @@ def main():
                     "clear the latch. Click **Restart Engine** to start a new SIL "
                     "engine and re-arm the control path."
                 )
+            elif client.engine_stopped:
+                st.info("SIL engine stopped. Choose **Restart Engine** to run a fresh simulation.")
+            elif client.feedback_error:
+                st.error(
+                    f"{client.feedback_error} The dashboard stopped sending commands. "
+                    "Output state is unknown. Choose **Restart Engine** to start a fresh simulation."
+                )
             else:
                 st.error(
-                    "SIL engine unreachable on 127.0.0.1:8765. Use **Restart "
-                    "Engine** in this panel to start it."
+                    "No fresh SIL output on 127.0.0.1:8765. Check the simulator build "
+                    "and whether another process owns this port before restarting."
                 )
 
         col_srv1, col_srv2 = st.columns(2)
@@ -476,14 +506,15 @@ def main():
         st.divider()
         st.subheader("Fault & Safety Injection")
         if st.button("TRIP EMERGENCY BREAK (0x001)", type="primary", width="stretch", disabled=not client.connected):
-            trip_emergency_break(client)
-            st.warning("Emergency-break command sent. Waiting for the simulated board readback to confirm the latch.")
+            if not trip_emergency_break(client):
+                st.error("The dashboard could not confirm delivery of the stop sequence. Check the SIL output state.")
 
-        if client.emergency_break_tripped:
+        output_current = output_status_is_current(client)
+        if output_current and client.emergency_break_tripped:
             st.error("SIL board readback: emergency brake latched")
             st.caption("Restart the SIL engine to clear its latch. This display cannot reset target hardware.")
         elif client.emergency_break_requested:
-            st.warning("Emergency break sent; waiting for the board output snapshot.")
+            st.warning("Emergency break requested. Waiting for a fresh snapshot to confirm the simulated latch.")
 
         st.divider()
         st.markdown("### Subsea Nodes")
@@ -500,8 +531,8 @@ def main():
         "Surface Pilot & Pipeline Tracer",
         "Direct Thrusters & Solenoids",
         "Navigation & Attitude (100 Hz)",
-        "Environmental & Leak (10 Hz)",
-        "Power Slab Telemetry (20 Hz)",
+        "Environmental & Leak (1 Hz)",
+        "Power Slab Telemetry (1 Hz)",
         "Raw CAN Bus Monitor & Packet Inspector",
         "Live C Firmware Console & Code Verification"
     ])
@@ -624,44 +655,23 @@ UPLINK (mock sensors to dashboard views):
                 hide_index=True
             )
             st.markdown("**Protobuf Wire Serialization (Hex):**")
-            st.code(client.pipeline_surface_cmd.get("raw_hex", "08 00 15 00 00 00 00"), language="text")
+            st.code(client.pipeline_surface_cmd.get("raw_hex") or "No serialized sample", language="text")
 
         # STAGE 2
         with col_stg2:
             st.markdown("##### [Stage 2] SIL mapper -> simulated CAN")
-            st.caption("CAN FD Arbitration ID `0x100` (`THRUSTER_CMD`, DLC: 16 Bytes)")
+            st.caption("CAN FD Arbitration ID `0x100` (`THRUSTER_CMD`, 16 payload bytes)")
             st.info(
                 "**SIL adapter:** this dashboard maps pilot axes to PWM targets and injects CAN ID 0x100 into the "
                 "Embedded simulator. It does not run the X19-Core application or a physical Pi."
             )
 
-            pwms = client.pipeline_core_pwms
-            thruster_meta = [
-                ("T0", "Front-Left Horiz (45°)", "Surge + Sway + Yaw", pwms[0]),
-                ("T1", "Front-Right Horiz (45°)", "Surge - Sway - Yaw", pwms[1]),
-                ("T2", "Aft-Left Horiz (45°)", "Surge - Sway + Yaw", pwms[2]),
-                ("T3", "Aft-Right Horiz (45°)", "Surge + Sway - Yaw", pwms[3]),
-                ("T4", "Front-Left Vert", "-Heave + Pitch - Roll", pwms[4]),
-                ("T5", "Front-Right Vert", "-Heave + Pitch + Roll", pwms[5]),
-                ("T6", "Aft-Left Vert", "-Heave - Pitch - Roll", pwms[6]),
-                ("T7", "Aft-Right Vert", "-Heave - Pitch + Roll", pwms[7]),
-            ]
-            matrix_table = []
-            for tid, name, formula, pwm in thruster_meta:
-                effort = pwm - 1500
-                effort_str = f"{effort:+d} us ({'Fwd' if effort > 0 else 'Rev' if effort < 0 else 'Stop'})"
-                hex_le = f"{(pwm & 0xFF):02X} {((pwm >> 8) & 0xFF):02X}"
-                matrix_table.append({
-                    "Thruster": tid,
-                    "Position": name,
-                    "Target PWM": f"{pwm} us",
-                    "Effort": effort_str,
-                    "LE Hex": hex_le,
-                })
+            pwms = client.pwms
+            matrix_table, payload = thruster_command_preview(pwms)
             st.dataframe(matrix_table, width="stretch", hide_index=True)
-
-            st.markdown("**CAN FD ID 0x100 Payload (8x uint16_t Little-Endian):**")
-            st.code(client.pipeline_core_can_hex or "DC 05 DC 05 DC 05 DC 05 DC 05 DC 05 DC 05 DC 05", language="text")
+            st.markdown("**Last operator target for 0x100 (8 signed 16-bit throttles, little-endian)**")
+            st.code(payload, language="text")
+            st.caption("The target stays visible after a stop. Check the output snapshot for the simulated response.")
 
         # STAGE 3
         with col_stg3:
@@ -672,20 +682,22 @@ UPLINK (mock sensors to dashboard views):
                 "updates mocked PWM state. The host SIL does not emulate STM32 timers, BDTR hardware, or rail behavior."
             )
 
-            e_status = "SIL brake latch observed" if client.emergency_break_tripped else "No brake latch observed"
+            e_status = pwm_readback = "Unavailable"
+            if output_current:
+                e_status = "SIL brake latch observed" if client.emergency_break_tripped else "No brake latch observed"
+                pwm_readback = f"T0={client.actual_pwms[0]} us, T1={client.actual_pwms[1]} us"
             st.dataframe(
                 [
                     {"Parameter": "Safety State", "Status": e_status, "Detail": "Emergency Break / Leak Interlock"},
                     {"Parameter": "PWM target", "Status": f"T0={pwms[0]} us, T1={pwms[1]} us", "Detail": "Dashboard-generated command"},
-                    {"Parameter": "Mock PWM readback", "Status": f"T0={client.actual_pwms[0]} us, T1={client.actual_pwms[1]} us", "Detail": "Latest SIL output snapshot"},
+                    {"Parameter": "Mock PWM readback", "Status": pwm_readback, "Detail": "Latest SIL output snapshot"},
                     {"Parameter": "Output snapshot", "Status": stream_age_label(client, CAN_ID_SIL_OUTPUT_STATUS), "Detail": f"Virtual time {client.sim_time_ms} ms"},
                     {"Parameter": "Build type", "Status": "Native host SIL", "Detail": "No STM32 HAL or physical I/O"},
                 ],
                 width="stretch",
                 hide_index=True
             )
-            st.markdown("**Compiled Machine Code:**")
-            st.code("Target: build/tests/sil_bridge_server.exe\nModule: nodes/node2_control_board/Core/Src/app.c", language="text")
+            st.caption("Native SIL module `nodes/node2_control_board/Core/Src/app.c`")
 
         st.divider()
 
@@ -700,25 +712,27 @@ UPLINK (mock sensors to dashboard views):
         # STAGE 4
         with col_stg4:
             st.markdown("##### [Stage 4] Native nodes -> simulated CAN telemetry")
-            st.caption("CAN Arbitration IDs `0x200` (Nav @ 100 Hz), `0x210` (Env @ 10 Hz), `0x300` (Power @ 20 Hz)")
+            st.caption("CAN Arbitration IDs `0x200` (Nav @ 100 Hz), `0x210` (Env @ 1 Hz), `0x300` (Power @ 1 Hz)")
             st.info(
-                "**Purpose of Stage 4 (Subsea Sensor Acquisition):**\n"
-                "Native C node applications read injected mock sensor values and publish telemetry on the simulated CAN bus. Node 2 streams 100 Hz Navigation (BMI270 IMU + MS5837 Depth), Node 1 streams 10 Hz "
-                "Enclosure health (BME280 pressure/temp/humidity and leak probes), and Node 3 streams 20 Hz Power distribution."
+                "The SIL bridge forwards each navigation frame. It sends the first enclosure and power "
+                "samples immediately, then forwards each stream at most once per simulated second. "
+                "Leak flags bypass the enclosure rate limit."
             )
 
-            nav = client.nav_data
+            nav = client.nav_data if stream_is_current(client, CAN_ID_NAV_TELEMETRY) else None
+            imu_ready = nav is not None and nav.imu_available
             env = client.env_data
             env_ready = environment_available(client, env)
-            pwr = client.power_data
+            last_power = client.power_data
+            pwr = last_power if stream_is_current(client, CAN_ID_POWER_TELEMETRY) else None
 
             sensor_rows = [
-                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "MS5837 Depth", "Live Value": nav.depth_label if nav else "No sample"},
-                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Gyro Z", "Live Value": f"{nav.gyro_z_rad_s:.3f} rad/s" if nav else "No sample"},
-                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Quaternion", "Live Value": f"({nav.q_w:.2f}, {nav.q_x:.2f}, {nav.q_y:.2f}, {nav.q_z:.2f})" if nav else "No sample"},
+                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "MS5837 Depth", "Live Value": nav.depth_label if nav else "Unavailable"},
+                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Gyro Z", "Live Value": f"{nav.gyro_z_rad_s:.3f} rad/s" if imu_ready else "Unavailable"},
+                {"Node & Board": "Node 2: Control Board", "CAN ID": "0x200 (Nav)", "Sensor": "IMU Quaternion", "Live Value": f"({nav.q_w:.2f}, {nav.q_x:.2f}, {nav.q_y:.2f}, {nav.q_z:.2f})" if imu_ready else "Unavailable"},
                 {"Node & Board": "Node 1: Pi Shield", "CAN ID": "0x210 (Env)", "Sensor": "BME280 Pressure", "Live Value": f"{env.pressure_hpa:.1f} hPa" if env_ready else "Unavailable"},
                 {"Node & Board": "Node 1: Pi Shield", "CAN ID": "0x210 (Env)", "Sensor": "Leak Probes", "Live Value": env.enclosure_status if env and (env_ready or env.leak_flags) else "Unavailable"},
-                {"Node & Board": "Node 3: Power Slab", "CAN ID": "0x300 (Pwr)", "Sensor": "Tether Rail", "Live Value": f"{pwr.tether_voltage_mv/1000:.1f} V @ {pwr.tether_current_ma/1000:.1f} A" if pwr else "No sample"},
+                {"Node & Board": "Node 3: Power Slab", "CAN ID": "0x300 (Pwr)", "Sensor": "Tether Rail", "Live Value": f"{pwr.tether_voltage_mv/1000:.1f} V @ {pwr.tether_current_ma/1000:.1f} A" if pwr and not pwr.faulted else "Unavailable"},
             ]
             st.dataframe(sensor_rows, width="stretch", hide_index=True)
 
@@ -734,34 +748,40 @@ UPLINK (mock sensors to dashboard views):
             )
 
             p_srf = client.pipeline_core_to_surface
-            st.dataframe(
-                [
-                    {"Field": "depth", "Decoded Value": f"{p_srf['depth']:.2f} meters" if p_srf['depth'] is not None else "Unavailable", "Role on Pilot Heads-Up Display (HUD)": "Vertical depth tape & auto-depth PID target"},
-                    {"Field": "temperature", "Decoded Value": f"{p_srf['temp']:.1f} °C" if p_srf["temp"] is not None and env_ready else "Unavailable", "Role on Pilot Heads-Up Display (HUD)": "Hull overheating alarm indicator"},
-                    {"Field": "angular_velocity", "Decoded Value": f"X:{p_srf['gyro_x']:.2f}, Y:{p_srf['gyro_y']:.2f}, Z:{p_srf['gyro_z']:.2f} rad/s", "Role on Pilot Heads-Up Display (HUD)": "Rate-of-turn indicator & gyro stabilization"},
-                    {"Field": "acceleration", "Decoded Value": f"X:{p_srf['accel_x']:.2f}, Y:{p_srf['accel_y']:.2f}, Z:{p_srf['accel_z']:.2f} m/s²", "Role on Pilot Heads-Up Display (HUD)": "Fixed SIL placeholder; not measured IMU data"},
-                    {"Field": "timestamp_us", "Decoded Value": f"{p_srf['timestamp_us']}", "Role on Pilot Heads-Up Display (HUD)": "Tether latency & packet freshness heartbeat"},
-                ],
-                width="stretch",
-                hide_index=True
-            )
-            st.markdown("**Protobuf Wire Serialization (Hex):**")
-            st.code(p_srf.get("raw_hex") or "No serialized sample", language="text")
+            gyro_ready = imu_ready and all(p_srf.get(f"gyro_{axis}") is not None for axis in "xyz")
+            if nav is None or not p_srf.get("timestamp_us"):
+                st.info("Waiting for a current navigation sample to preview.")
+            else:
+                st.dataframe(
+                    [
+                        {"Field": "depth", "Decoded Value": f"{p_srf['depth']:.2f} meters" if p_srf['depth'] is not None else "Unavailable", "Role on Pilot Heads-Up Display (HUD)": "Vertical depth tape & auto-depth PID target"},
+                        {"Field": "temperature", "Decoded Value": f"{p_srf['temp']:.1f} °C" if p_srf["temp"] is not None and env_ready else "Unavailable", "Role on Pilot Heads-Up Display (HUD)": "Hull overheating alarm indicator"},
+                        {"Field": "angular_velocity", "Decoded Value": f"X:{p_srf['gyro_x']:.2f}, Y:{p_srf['gyro_y']:.2f}, Z:{p_srf['gyro_z']:.2f} rad/s" if gyro_ready else "Unavailable", "Role on Pilot Heads-Up Display (HUD)": "Rate-of-turn indicator & gyro stabilization"},
+                        {"Field": "acceleration", "Decoded Value": f"X:{p_srf['accel_x']:.2f}, Y:{p_srf['accel_y']:.2f}, Z:{p_srf['accel_z']:.2f} m/s²", "Role on Pilot Heads-Up Display (HUD)": "Fixed simulated gravity vector"},
+                        {"Field": "timestamp_us", "Decoded Value": f"{p_srf['timestamp_us']}", "Role on Pilot Heads-Up Display (HUD)": "Navigation sample time, or host receive time for legacy frames"},
+                    ],
+                    width="stretch",
+                    hide_index=True
+                )
+                st.markdown("**Protobuf Wire Serialization (Hex):**")
+                raw_hex = p_srf.get("raw_hex") if nav.depth_available and gyro_ready and env_ready else None
+                st.code(raw_hex or "No serialized sample", language="text")
 
     # =========================================================================
     # TAB 2: DIRECT THRUSTERS & SOLENOIDS
     # =========================================================================
     with tab2:
         st.subheader("8-Channel Thruster ESC Command & PWM Monitor")
-        st.caption("Controls send target PWM over simulated CAN; actual values below come from the mock BSP output snapshot.")
+        st.caption("Sliders map PWM targets to signed throttle over simulated CAN. Readback comes from the mock BSP.")
         st.markdown("#### Native Control Board output readback")
         st.caption(f"{stream_age_label(client, CAN_ID_SIL_OUTPUT_STATUS)} · virtual time {client.sim_time_ms} ms")
         output_cols = st.columns(8)
+        output_current = output_status_is_current(client)
         for channel, column in enumerate(output_cols):
             column.metric(
                 f"T{channel} actual",
-                f"{client.actual_pwms[channel]} µs",
-                delta=f"{client.actual_pwms[channel] - client.pwms[channel]:+d} µs vs target",
+                f"{client.actual_pwms[channel]} µs" if output_current else "Unavailable",
+                delta=f"{client.actual_pwms[channel] - client.pwms[channel]:+d} µs vs target" if output_current else None,
             )
 
         col_all1, col_all2, col_all3 = st.columns([1, 1, 2])
@@ -815,23 +835,26 @@ UPLINK (mock sensors to dashboard views):
             "changes, the thrust heartbeat expires, or a safety stop clears the outputs."
         )
 
-        sol_cols = st.columns(5)
+        sol_cols = st.columns(SOLENOID_VALVES)
         new_mask = 0
-        for valve in range(5):
+        for valve in range(SOLENOID_VALVES):
             with sol_cols[valve]:
                 st.markdown(f"**Valve {valve + 1}**")
-                chA = st.toggle(f"V{valve+1} Extend (Ch {valve*2})", value=bool(client.solenoid_mask & (1 << (valve*2))), key=f"sol_ext_{valve}")
-                chB = st.toggle(f"V{valve+1} Retract (Ch {valve*2+1})", value=bool(client.solenoid_mask & (1 << (valve*2+1))), key=f"sol_ret_{valve}")
-                if chA:
-                    new_mask |= (1 << (valve * 2))
-                if chB:
-                    new_mask |= (1 << (valve * 2 + 1))
+                for channel, key in ((valve * 2, "ext"), (valve * 2 + 1, "ret")):
+                    selected = st.toggle(
+                        solenoid_channel_label(channel),
+                        value=bool(client.solenoid_mask & (1 << channel)),
+                        key=f"sol_{key}_{valve}",
+                    )
+                    if selected:
+                        new_mask |= 1 << channel
 
         if new_mask != client.solenoid_mask:
             # Keep the last valid target until the operator resolves a conflict.
             client.send_solenoids(new_mask)
+        readback = f"0x{client.actual_solenoid_mask:03X}" if output_status_is_current(client) else "unavailable"
         st.caption(
-            f"Command target 0x{client.solenoid_mask:03X} · mock readback 0x{client.actual_solenoid_mask:03X} · "
+            f"Command target 0x{client.solenoid_mask:03X} · mock readback {readback} · "
             f"{stream_age_label(client, CAN_ID_SIL_OUTPUT_STATUS)}"
         )
         refusal = getattr(client, "last_solenoid_refusal", None)
@@ -844,36 +867,39 @@ UPLINK (mock sensors to dashboard views):
     with tab3:
         st.subheader("100 Hz Navigation Telemetry Stream (CAN ID 0x200)")
         st.caption(f"Stream freshness: {stream_age_label(client, CAN_ID_NAV_TELEMETRY)}")
-        nav = client.nav_data
         if nav:
             col_nav1, col_nav2, col_nav3, col_nav4 = st.columns(4)
             col_nav1.metric("Depth (Hydrostatic)", nav.depth_label)
-            col_nav2.metric("Angular Rate (Yaw)", f"{nav.gyro_z_rad_s:.3f} rad/s")
-            col_nav3.metric("IMU Status", f"State {nav.imu_status} (High Precision)" if nav.imu_status == 3 else f"State {nav.imu_status}")
-            col_nav4.metric("Attitude Norm", f"{(nav.q_w**2 + nav.q_x**2 + nav.q_y**2 + nav.q_z**2)**0.5:.3f}")
+            if not imu_ready:
+                col_nav3.metric("IMU Status", f"Unavailable (state {nav.imu_status})")
+                st.info("Waiting for a valid IMU orientation and angular velocity.")
+            else:
+                col_nav2.metric("Angular Rate (Yaw)", f"{nav.gyro_z_rad_s:.3f} rad/s")
+                col_nav3.metric("IMU Status", f"State {nav.imu_status} (High Precision)" if nav.imu_status == 3 else f"State {nav.imu_status}")
+                col_nav4.metric("Attitude Norm", f"{(nav.q_w**2 + nav.q_x**2 + nav.q_y**2 + nav.q_z**2)**0.5:.3f}")
 
-            st.markdown("#### Orientation Quaternions & Gyro Rates")
-            q_cols = st.columns(4)
-            q_cols[0].metric("Q_w", f"{nav.q_w:.4f}")
-            q_cols[1].metric("Q_x", f"{nav.q_x:.4f}")
-            q_cols[2].metric("Q_y", f"{nav.q_y:.4f}")
-            q_cols[3].metric("Q_z", f"{nav.q_z:.4f}")
+                st.markdown("#### Orientation Quaternions & Gyro Rates")
+                q_cols = st.columns(4)
+                q_cols[0].metric("Q_w", f"{nav.q_w:.4f}")
+                q_cols[1].metric("Q_x", f"{nav.q_x:.4f}")
+                q_cols[2].metric("Q_y", f"{nav.q_y:.4f}")
+                q_cols[3].metric("Q_z", f"{nav.q_z:.4f}")
 
-            gyro_cols = st.columns(3)
-            gyro_cols[0].metric("Gyro X (Roll Rate)", f"{nav.gyro_x_rad_s:.4f} rad/s")
-            gyro_cols[1].metric("Gyro Y (Pitch Rate)", f"{nav.gyro_y_rad_s:.4f} rad/s")
-            gyro_cols[2].metric("Gyro Z (Yaw Rate)", f"{nav.gyro_z_rad_s:.4f} rad/s")
+                gyro_cols = st.columns(3)
+                gyro_cols[0].metric("Gyro X (Roll Rate)", f"{nav.gyro_x_rad_s:.4f} rad/s")
+                gyro_cols[1].metric("Gyro Y (Pitch Rate)", f"{nav.gyro_y_rad_s:.4f} rad/s")
+                gyro_cols[2].metric("Gyro Z (Yaw Rate)", f"{nav.gyro_z_rad_s:.4f} rad/s")
 
             if len(client.history_depth) > 1:
                 st.line_chart(client.history_depth)
         else:
-            st.info("Waiting for Navigation Telemetry stream from Control Board (Node 2)... Ensure the SIL Engine is Online.")
+            st.info("Waiting for current navigation data from Node 2.")
 
     # =========================================================================
-    # TAB 4: ENVIRONMENTAL & LEAK (10 Hz)
+    # TAB 4: ENVIRONMENTAL & LEAK (1 Hz)
     # =========================================================================
     with tab4:
-        st.subheader("10 Hz Enclosure Environmental & Leak Telemetry (CAN ID 0x210)")
+        st.subheader("1 Hz Enclosure Environmental & Leak Telemetry (CAN ID 0x210)")
         st.caption(f"Stream freshness: {stream_age_label(client, CAN_ID_ENV_TELEMETRY)}")
         env = client.env_data
         if env:
@@ -896,37 +922,49 @@ UPLINK (mock sensors to dashboard views):
             st.info("Waiting for Environmental Telemetry from Pi Shield (Node 1)...")
 
     # =========================================================================
-    # TAB 5: POWER SLAB TELEMETRY (20 Hz)
+    # TAB 5: POWER SLAB TELEMETRY (1 Hz)
     # =========================================================================
     with tab5:
-        st.subheader("20 Hz Power Distribution & PMBus Telemetry (CAN ID 0x300)")
+        st.subheader("1 Hz Power Distribution & PMBus Telemetry (CAN ID 0x300)")
         st.caption(f"Stream freshness: {stream_age_label(client, CAN_ID_POWER_TELEMETRY)}")
-        pwr = client.power_data
+        if last_power and last_power.faulted:
+            st.error(f"Node 3 fault in the latest power sample (flags 0x{last_power.status_flags:04X}). "
+                     "Zeroes may indicate missing readings.")
         if pwr:
-            col_pwr1, col_pwr2, col_pwr3, col_pwr4, col_pwr5, col_pwr6 = st.columns(6)
-            col_pwr1.metric("48V Tether Voltage", f"{pwr.tether_voltage_mv / 1000.0:.2f} V")
-            col_pwr2.metric("48V Tether Current", f"{pwr.tether_current_ma / 1000.0:.2f} A")
-            col_pwr3.metric("5.2V Logic Rail", f"{pwr.v5_voltage_mv / 1000.0:.2f} V")
-            col_pwr4.metric("5.2V Load", f"{pwr.v5_current_ma / 1000.0:.2f} A")
-            col_pwr5.metric("PCB Copper Temp", f"{pwr.pcb_temp_c_tenths / 10.0:.1f} °C")
-            col_pwr6.metric("Power Status Flags", f"0x{pwr.status_flags:04X}")
+            def reading(value, unit, scale=1000, places=2):
+                if pwr.faulted and value == 0:
+                    return "Unknown"
+                return f"{value / scale:.{places}f} {unit}"
 
-            st.markdown("#### 4x 12V 300W Converter Bricks (VCB4812EBO-300WFR3-N)")
+            col_pwr1, col_pwr2, col_pwr3, col_pwr4, col_pwr5, col_pwr6 = st.columns(6)
+            col_pwr1.metric("48V Tether Voltage", reading(pwr.tether_voltage_mv, "V"))
+            col_pwr2.metric("48V Tether Current", reading(pwr.tether_current_ma, "A"))
+            col_pwr3.metric("5.2V Logic Rail", reading(pwr.v5_voltage_mv, "V"))
+            col_pwr4.metric("5.2V Load", reading(pwr.v5_current_ma, "A"))
+            col_pwr5.metric("Max slab temp", reading(pwr.pcb_temp_c_tenths, "°C", scale=10, places=1))
+            col_pwr6.metric("Power Status Flags", f"0x{pwr.status_flags:04X}")
+            st.caption("Max slab temp is the highest valid PCB or converter reading in this sample.")
+
+            st.markdown("#### Four simulated 12 V converter channels")
+            st.caption("Power estimates use a nominal 12 V and the reported current.")
             brick_cols = st.columns(4)
-            for b in range(4):
-                curr = pwr.v12_current_ma[b] / 1000.0
-                watts = curr * 12.0
-                brick_cols[b].metric(f"Brick {b+1} (ESCs {b*2},{b*2+1})", f"{curr:.2f} A", f"{watts:.1f} W")
+            for b, milliamps in enumerate(pwr.v12_current_ma):
+                label = f"Brick {b+1} (ESCs {b*2},{b*2+1})"
+                if pwr.faulted and milliamps == 0:
+                    brick_cols[b].metric(label, "Unknown")
+                    continue
+                curr = milliamps / 1000.0
+                brick_cols[b].metric(label, f"{curr:.2f} A", f"{curr * 12.0:.1f} W")
                 brick_cols[b].progress(min(1.0, curr / 25.0))
         else:
-            st.info("Waiting for Power Telemetry from Power Slab (Node 3)...")
+            st.info("Waiting for current power data from Node 3.")
 
     # =========================================================================
     # TAB 6: RAW CAN BUS MONITOR & PACKET INSPECTOR
     # =========================================================================
     with tab6:
         st.subheader("Raw CAN Bus Monitor & Packet Inspector")
-        st.caption("Real-time inspection of all CAN FD arbitration IDs, DLCs, hex payloads, and decoded data flowing across the virtual bus.")
+        st.caption("Real-time inspection of all CAN arbitration IDs, payload lengths, hex data, and decoded data flowing across the virtual bus.")
 
         col_can_filter1, col_can_filter2, col_can_filter3 = st.columns([2, 1, 1])
         with col_can_filter1:
@@ -956,7 +994,7 @@ UPLINK (mock sensors to dashboard views):
                     "Direction": p.direction,
                     "ID": f"0x{p.can_id:03X}",
                     "Name": p.name,
-                    "DLC": p.dlc,
+                    "Bytes": p.dlc,
                     "Hex Payload": p.hex_data,
                     "Decoded Summary": p.decoded_summary,
                 })
@@ -968,43 +1006,29 @@ UPLINK (mock sensors to dashboard views):
     # TAB 7: LIVE C FIRMWARE CONSOLE & CODE VERIFICATION
     # =========================================================================
     with tab7:
-        st.subheader("Live C Firmware Console & Native Execution Verification")
+        st.subheader("Firmware console")
         st.markdown(
-            "Verify that your **actual C firmware code** is compiling, linking, and executing inside `sil_bridge_server.exe`."
+            "The host bridge runs the three node applications with simulated board I/O, CAN and sensors. "
+            "Messages here come from the local `sil_bridge_server` process."
         )
-
-        st.markdown("#### 1. Live C Standard Output (stdout stream from `sil_bridge_server.exe`)")
         c_lines = list(client.c_stdout_log)
         if c_lines:
-            st.text_area("C Engine Terminal Output", value="\n".join(c_lines[-40:]), height=300, disabled=True)
+            st.text_area("C engine output", value="\n".join(c_lines[-40:]), height=300, disabled=True)
         else:
-            st.info("No C stdout output yet. Make sure the SIL Engine is running in the sidebar.")
+            st.info("No C output yet. Check the engine status in the sidebar.")
 
         st.divider()
-        st.markdown("#### 2. How to Verify Your C Code is Actually Running")
+        st.markdown("#### Check a firmware change")
         st.markdown(
             """
-            This host SIL runs **native machine code compiled from the listed C application sources**, with mocked BSP, CAN, and sensors:
-            - `nodes/node2_control_board/Core/Src/app.c`
-            - `nodes/node1_pi_shield/Core/Src/app.c`
-            - `nodes/node3_power_slab/Core/Src/app.c`
-            - `shared/src/rov_pwm_ramp.c`, `shared/src/rov_safety.c`, `shared/src/can_interface.c`
-            - `drivers/src/lsm6dsoxtr.c`, `drivers/src/ms5837.c`, `drivers/src/bme280.c`
+            Node 2 processes signed throttle commands in `nodes/node2_control_board/Core/Src/app.c`.
+            The ramp uses `shared/src/rov_throttle_ramp.c`. The CAN transport runs through
+            `tests/mocks/mock_can.c`.
 
-            **To rebuild the native C SIL after changing application code:**
-            1. Open `nodes/node2_control_board/Core/Src/app.c` in your editor.
-            2. Add any custom debug statement, for example:
-               ```c
-               printf(">>> MY CUSTOM C CODE: Target T0=%u us, Current Depth=%.2f m\n",
-                      g_target_pwms.pwm_us[0], g_depth_dev.depth_m);
-               fflush(stdout);
-               ```
-            3. In a terminal, recompile the C target:
-               ```powershell
-               cmake --build build-native --target sil_bridge_server
-               ```
-            4. In the dashboard sidebar, click **Restart Engine**.
-            5. Watch your custom `printf` statements appear live right in the box above!
+            1. Run `python rov.py test -R 'throttle_ramp|node2_control_board' --compact` from the repository root.
+            2. If the dashboard uses a different build directory, rebuild the `sil_bridge_server` target there.
+            3. **Restart Engine** starts a new simulation and clears the simulated E-stop latch.
+               Check the console for the server startup message and inspect the simulated output.
             """
         )
 

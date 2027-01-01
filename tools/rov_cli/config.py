@@ -3,19 +3,15 @@
 from __future__ import annotations
 
 import os
-import shutil
+import re
+import shlex
 import subprocess
 import sys
+import tempfile
+from collections import deque
 from pathlib import Path
 
-# Python 3.11+ tomllib support
-try:
-    import tomllib
-except ImportError:
-    try:
-        import tomli as tomllib  # type: ignore
-    except ImportError:
-        sys.exit("Error: 'tomllib' or 'tomli' package is required for Python < 3.11.")
+from tools import check_prereqs
 
 # Enable ANSI escape processing on Windows console
 if sys.platform == "win32":
@@ -26,6 +22,15 @@ if sys.platform == "win32":
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CONFIG_PATH = REPO_ROOT / "rov.toml"
+TEST_NODES = ("pi_shield", "control_board", "power_slab", "pi_core")
+TEST_SUITES = ("app", "driver", "shared", "integration", "safety", "power",
+               "fuzz", "burnin", "bsp", "services", "gateway")
+
+
+def project_build_roots(root: Path) -> list[Path]:
+    """Root builds and standalone CubeMX and bench builds, in search order."""
+    return [root / "build", *sorted(root.glob("boards/*/build")), *sorted(root.glob("nodes/*/build")),
+            root / "nodes/testing_and_rnd/Projects/build"]
 
 
 def parse_ioc_info(ioc_file: Path | str) -> dict[str, str]:
@@ -33,7 +38,7 @@ def parse_ioc_info(ioc_file: Path | str) -> dict[str, str]:
 
     Defaults to STM32G474RET6 / Cortex-M4 if not specified.
     """
-    mcu = "STM32G474RET6"
+    mcu = ""
     family = ""
     arch = "arm-cortex-m4"
 
@@ -50,13 +55,17 @@ def parse_ioc_info(ioc_file: Path | str) -> dict[str, str]:
                     elif line.startswith("Mcu.Family="):
                         family = line.split("=", 1)[1].strip().upper()
                     elif line.startswith("Mcu.Name="):
-                        if not mcu or mcu == "STM32G474RET6":
+                        if not mcu:
                             val = line.split("=", 1)[1].strip()
                             if val:
                                 mcu = val
         except Exception:
             pass
 
+    # Keep the historical parser fallback for callers inspecting incomplete projects.
+    # A real CPN, including STM32G474RET6, takes priority over a generic Mcu.Name.
+    declared_mcu = mcu.upper()
+    mcu = mcu or "STM32G474RET6"
     # Infer family from MCU model if missing
     mcu_upper = mcu.upper()
     if not family:
@@ -81,60 +90,33 @@ def parse_ioc_info(ioc_file: Path | str) -> dict[str, str]:
         else:
             family = "STM32G4"
 
-    # Architecture, CPU flags, and fallback baseline board
+    # The bench CMake helper resolves device support from the current .ioc.
+    # Use these flags for compilation only.
     if "STM32C5" in family:
         arch = "arm-cortex-m33"
         cpu_flags = "-mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=hard -mthumb"
-        fallback_board = "stm32c5_mx2"
-        fallback_lib = "stm32c5_mx2_platform"
     elif "STM32H7" in family:
         arch = "arm-cortex-m7"
         cpu_flags = "-mcpu=cortex-m7 -mfpu=fpv5-d16 -mfloat-abi=hard -mthumb"
-        fallback_board = "g474_nucleo"
-        fallback_lib = "g474_platform"
     elif "STM32F7" in family:
         arch = "arm-cortex-m7"
         cpu_flags = "-mcpu=cortex-m7 -mfpu=fpv5-sp-d16 -mfloat-abi=hard -mthumb"
-        fallback_board = "f411_nucleo"
-        fallback_lib = "f411_platform"
-    elif "STM32F4" in family:
-        arch = "arm-cortex-m4"
-        cpu_flags = "-mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb"
-        fallback_board = "f411_nucleo"
-        fallback_lib = "f411_platform"
-    elif "STM32G4" in family:
-        arch = "arm-cortex-m4"
-        cpu_flags = "-mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb"
-        fallback_board = "g474_nucleo"
-        fallback_lib = "g474_platform"
-    elif "STM32L4" in family:
-        arch = "arm-cortex-m4"
-        cpu_flags = "-mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb"
-        fallback_board = "g474_nucleo"
-        fallback_lib = "g474_platform"
     elif "STM32F0" in family or "STM32G0" in family:
         arch = "arm-cortex-m0plus"
         cpu_flags = "-mcpu=cortex-m0plus -mthumb"
-        fallback_board = "f411_nucleo"
-        fallback_lib = "f411_platform"
     elif "STM32F1" in family:
         arch = "arm-cortex-m3"
         cpu_flags = "-mcpu=cortex-m3 -mthumb"
-        fallback_board = "f411_nucleo"
-        fallback_lib = "f411_platform"
     else:
         arch = "arm-cortex-m4"
         cpu_flags = "-mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb"
-        fallback_board = "f411_nucleo"
-        fallback_lib = "f411_platform"
 
     return {
         "mcu": mcu,
         "family": family,
         "arch": arch,
         "cpu_flags": cpu_flags,
-        "fallback_board": fallback_board,
-        "fallback_lib": fallback_lib,
+        "declared_mcu": declared_mcu,
     }
 
 
@@ -147,26 +129,33 @@ def _parse_ioc_mcu(ioc_file: Path) -> tuple[str, str]:
     return info["mcu"], info["arch"]
 
 
+def _board_projects():
+    """Find classic CubeMX projects. CubeMX2 has explicit image mappings in rov.toml."""
+    for folder in sorted((REPO_ROOT / "boards").glob("*")):
+        if not folder.is_dir() or folder.name.startswith((".", "_")):
+            continue
+        candidates = sorted(p for p in folder.glob("*.ioc") if not p.name.startswith(".") and p.is_file())
+        if candidates:
+            yield folder, candidates[0]
+
+
 def _auto_discover_boards(config: dict) -> dict:
-    """Auto-discover board folders in boards/ and register them in config."""
-    boards_dir = REPO_ROOT / "boards"
-    if not boards_dir.is_dir():
-        return config
+    """Register boards from project files, skipping shared platform directories."""
 
     boards_map = config.setdefault("boards", {})
     nodes_map = config.setdefault("nodes", {})
 
-    for b_dir in boards_dir.iterdir():
-        if not b_dir.is_dir() or b_dir.name.startswith((".", "_")):
-            continue
-
+    for b_dir, ioc_file in _board_projects():
         folder_name = b_dir.name
         short_name = folder_name.split("_")[0] if "_" in folder_name else folder_name
 
-        ioc_files = [p for p in b_dir.glob("*.ioc") if not p.name.endswith(".bak")]
-        ioc_file = ioc_files[0] if ioc_files else Path("")
-
         info = parse_ioc_info(ioc_file)
+        if not info["declared_mcu"]:
+            continue
+        # f411_nucleo is the historical shared directory. Its CubeMX project
+        # describes the F446, while the public folder alias builds the F411.
+        if folder_name == "f411_nucleo" and "f411" in boards_map:
+            boards_map[folder_name] = boards_map["f411"].copy()
         mcu = info["mcu"]
         arch = info["arch"]
         family = info["family"]
@@ -218,12 +207,19 @@ def _auto_discover_boards(config: dict) -> dict:
     return config
 
 
+def _toml():
+    try:
+        return check_prereqs.toml_parser()
+    except RuntimeError as exc:
+        sys.exit(f"Error: {exc}")
+
+
 def load_config() -> dict:
     """Load and parse the declarative rov.toml configuration file, with auto-discovered boards."""
     if not CONFIG_PATH.is_file():
         sys.exit(f"Error: Missing configuration file at {CONFIG_PATH}")
     with open(CONFIG_PATH, "rb") as f:
-        cfg = tomllib.load(f)
+        cfg = _toml().load(f)
     return _auto_discover_boards(cfg)
 
 
@@ -342,23 +338,21 @@ def sync_rov_toml() -> None:
         return
 
     content = CONFIG_PATH.read_text(encoding="utf-8")
-    existing_cfg = tomllib.loads(content)
+    existing_cfg = _toml().loads(content)
     existing_boards = existing_cfg.get("boards", {})
 
     new_boards_found = []
 
-    for b_dir in sorted(boards_dir.iterdir()):
-        if not b_dir.is_dir() or b_dir.name.startswith((".", "_")):
-            continue
-
+    for b_dir, ioc_file in _board_projects():
         folder_name = b_dir.name
         base_name = folder_name.removesuffix("_nucleo")
         if folder_name in existing_boards or base_name in existing_boards:
             continue
 
-        ioc_files = [p for p in b_dir.glob("*.ioc") if not p.name.endswith(".bak")]
-        ioc_file = ioc_files[0] if ioc_files else Path("")
-        mcu, arch = _parse_ioc_mcu(ioc_file)
+        info = parse_ioc_info(ioc_file)
+        if not info["declared_mcu"]:
+            continue
+        mcu, arch = info["mcu"], info["arch"]
 
         board_key = folder_name
         sync_preset = "arm-c542-debug" if arch == "arm-cortex-m33" else "arm-m4-debug"
@@ -388,49 +382,87 @@ default_baud = 115200
     print(f"\033[1;32m[SUCCESS] Synced {len(new_boards_found)} new board(s) into rov.toml.\033[0m")
 
 
-def run_cmd(cmd: list[str], cwd: Path = REPO_ROOT) -> None:
+def command_text(cmd: list[str]) -> str:
+    """Quote command previews for the documented POSIX and PowerShell launchers."""
+    if sys.platform != "win32":
+        return shlex.join(cmd)
+    words = [word if re.fullmatch(r"[-\w./\\:=]+", word) else "'" + word.replace("'", "''") + "'"
+             for word in cmd]
+    return ("& " if words[0].startswith("'") else "") + " ".join(words)
+
+
+def show_checkout(root: Path) -> None:
+    """Make relative commands usable when rov was launched elsewhere."""
+    if Path.cwd().resolve() != root:
+        change = ["Set-Location", "-LiteralPath"] if sys.platform == "win32" else ["cd"]
+        print(command_text([*change, str(root)]))
+
+
+def _run_compact(cmd: list[str], cwd: Path, env: dict[str, str]) -> None:
+    """Keep verbose builds off the terminal and preserve failed CTest assertions."""
+    progress = re.compile(r"^(?:\[\d+/\d+\] |\s*Start +\d+:|\s*\d+/\d+ Test +#\d+:.*\sPassed\s)")
+    diagnostic = re.compile(
+        r"\b(?:assertion failed|\w*error(?: [A-Z]\d+)?:|fail(?:ed)?:|CMake Error\b)"
+        r"|\[(?:FAIL|ERROR)\]|\*\*\*(?:Failed|Timeout|Exception)",
+        re.IGNORECASE,
+    )
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as log:
+        result = subprocess.run(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
+        log.seek(0)
+        if not result.returncode:
+            if cmd[0] == "ctest":
+                for line in log:
+                    if re.match(r"^\d+% tests passed\b", line) or "***Skipped" in line:
+                        print(line.strip())
+            return
+
+        print(f"{command_text(cmd)} failed (exit {result.returncode})", file=sys.stderr)
+        tail = deque(maxlen=6)
+        diagnostics = {}
+        context_until = 0
+        count = 0
+        for line in log:
+            if not line.strip() or progress.match(line):
+                continue
+            count += 1
+            message = line.rstrip()
+            if len(message) > 320:
+                message = message[:150] + " ... " + message[-150:]
+            if count >= 20 and len(diagnostics) < 8 and diagnostic.search(line):
+                context_until = count + 1
+            if count <= 20:
+                print(message, file=sys.stderr)
+            else:
+                # A compiler error or Unity failure can be buried between
+                # setup logs and CTest's summary. Keep its continuation too.
+                if count <= context_until and len(diagnostics) < 8:
+                    diagnostics[count] = message
+                tail.append((count, message))
+        diagnostics.update(tail)
+        previous = 20
+        for index in sorted(diagnostics):
+            omitted = index - previous - 1
+            if omitted:
+                print(f"... {omitted} line{'s' if omitted != 1 else ''} omitted ...", file=sys.stderr)
+            print(diagnostics[index], file=sys.stderr)
+            previous = index
+        if count > 20 + len(diagnostics):
+            print("Rerun without compact output for the full log.", file=sys.stderr)
+        sys.exit(result.returncode)
+
+
+def run_cmd(cmd: list[str], cwd: Path = REPO_ROOT, *, compact: bool = False,
+            env_overrides: dict[str, str] | None = None) -> None:
     """Execute a system command in the given directory with colored terminal logs."""
-    display = " ".join(cmd)
-    print(f"\033[1;34m>>> Running:\033[0m {display}")
     env = os.environ.copy()
+    if env_overrides:
+        env.update(env_overrides)
     msys_bin = Path("C:/msys64/ucrt64/bin")
     if msys_bin.is_dir():
         env["PATH"] = str(msys_bin) + os.pathsep + env.get("PATH", "")
+    if compact:
+        return _run_compact(cmd, cwd, env)
+    print(f"\033[1;34m>>> Running:\033[0m {command_text(cmd)}")
     result = subprocess.run(cmd, cwd=cwd, env=env)
     if result.returncode != 0:
         sys.exit(f"\033[1;31mCommand failed with exit code {result.returncode}\033[0m")
-
-
-def clean_stray_parent_cache(build_dir: Path) -> None:
-    """Remove a stray CMake cache written at the preset parent by a raw `cmake -B build`.
-
-    Presets own their build trees under `build/<preset>/`. A cache at the parent pins the
-    compiler for that directory and makes CMake silently ignore a changed toolchain file on
-    every later configure, which is the recurring 'stale build' failure. Only a parent
-    directory literally named `build` is touched, so the repo root and non-preset trees
-    (for example `build-native`) are never affected, and the preset subdirectories survive.
-    """
-    parent = build_dir.parent
-    if parent.name != "build" or not (parent / "CMakeCache.txt").exists():
-        return
-
-    print(
-        f"\033[1;33mStray CMake cache at {parent.name}/CMakeCache.txt "
-        f"(written by a raw `cmake -B {parent.name}`). Removing parent-level configure "
-        f"artifacts so presets stay authoritative...\033[0m"
-    )
-    for cache_copy in parent.glob("CMakeCache*.txt"):
-        cache_copy.unlink()
-    for directory in ("CMakeFiles", "Testing"):
-        shutil.rmtree(parent / directory, ignore_errors=True)
-    for name in (
-        "build.ninja",
-        "cmake_install.cmake",
-        "compile_commands.json",
-        "CTestTestfile.cmake",
-        ".ninja_deps",
-        ".ninja_log",
-    ):
-        artifact = parent / name
-        if artifact.exists():
-            artifact.unlink()

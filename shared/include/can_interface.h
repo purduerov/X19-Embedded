@@ -57,18 +57,24 @@ bool can_send(uint32_t id, const uint8_t *data, uint8_t len);
  */
 bool can_send_emergency(uint32_t id, const uint8_t *data, uint8_t len);
 
+typedef enum {
+    CAN_POLL_EMPTY,   /**< Both receive queues were observed empty. */
+    CAN_POLL_FRAME,   /**< A standard data frame was delivered. */
+    CAN_POLL_IGNORED, /**< A rejected entry was consumed. Keep polling within the budget. */
+    CAN_POLL_ERROR    /**< A pending frame could not be read, or the arguments were invalid. */
+} can_poll_result_t;
+
 /**
- * @brief Retrieve an incoming CAN frame from the RX FIFO (polling).
- *
- * If a message is waiting in the hardware RX FIFO, copies the header and data
- * out, releases the FIFO element, and returns true.
- *
- * @param[out] id Pointer to store the received CAN ID.
- * @param[out] data Buffer to store received payload (must be at least 8 bytes, or 64 for CAN FD).
- * @param[out] len Pointer to store the received payload length (DLC).
- * @return true if a message was successfully retrieved, false if RX FIFO is empty.
+ * @brief Poll one receive entry, giving safety traffic priority where supported.
+ * All three output pointers must be valid. Supply 64 bytes for data (8 on
+ * classic CAN). Only CAN_POLL_FRAME supplies a valid ID, payload and byte count.
  */
-bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len);
+can_poll_result_t can_poll(uint32_t *id, uint8_t *data, uint8_t *len);
+
+/** Convenience for observers. Control loops need can_poll() to confirm an empty queue. */
+static inline bool can_receive(uint32_t *id, uint8_t *data, uint8_t *len) {
+    return can_poll(id, data, len) == CAN_POLL_FRAME;
+}
 
 /**
  * @brief Check if the CAN controller is currently in Bus-Off state.

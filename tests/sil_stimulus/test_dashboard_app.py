@@ -17,7 +17,7 @@ sending a neutral command, and why the emergency button must call
 that actually reach the wire, so an accidental reversion to the old one-shot UI
 fails here.
 
-Three layers, cheapest first:
+Four layers, cheapest first:
 
 * ``TestDashboardAppModule``      -- the handlers are importable module-level
   functions, so the safety wiring stays testable at all.
@@ -45,46 +45,42 @@ import threading
 import time
 import unittest
 from typing import List, Tuple
+from unittest.mock import patch
 
-try:
-    from .sil_test_support import (
-        CAN_ID_EMERGENCY_BREAK,
-        CAN_ID_THRUSTER_CMD,
-        REPO_ROOT,
-        SIL_PACKET_SIZE,
-        ServerBackedTestCase,
-        SilServerProcess,
-        ThrusterCommand,
-        pack_sil_can_frame,
-        require_server_executable,
-    )
-except ImportError:  # pragma: no cover - direct execution fallback
-    from sil_test_support import (  # type: ignore[no-redef]
-        CAN_ID_EMERGENCY_BREAK,
-        CAN_ID_THRUSTER_CMD,
-        REPO_ROOT,
-        SIL_PACKET_SIZE,
-        ServerBackedTestCase,
-        SilServerProcess,
-        ThrusterCommand,
-        pack_sil_can_frame,
-        require_server_executable,
-    )
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tests.sil_stimulus.sil_test_support import (
+    ServerBackedTestCase,
+    SilServerProcess,
+    ThrusterSendSpy,
+    require_server_executable,
+)
+from tools.rov_params import ROV_ESC_ARMING_TIME_MS, ROV_NUM_THRUSTERS
+from tools.rov_can.protocol import (
+    CAN_ID_EMERGENCY_BREAK,
+    CAN_ID_ENV_TELEMETRY,
+    CAN_ID_NAV_TELEMETRY,
+    CAN_ID_POWER_TELEMETRY,
+    CAN_ID_SIL_OUTPUT_STATUS,
+    CAN_ID_THRUSTER_CMD,
+    SIL_MAGIC_HEADER_LEGACY,
+    EnvTelemetry,
+    NavTelemetry,
+    PowerTelemetry,
+    read_sil_frames,
+    SIL_PACKET_SIZE,
+    ThrusterCommand,
+    pack_sil_can_frame,
+)
 
 # tests/sil_stimulus/test_dashboard_app.py -> tests/sil_stimulus -> tests
 DASHBOARD_DIR = REPO_ROOT / "tests" / "sil_dashboard"
 if str(DASHBOARD_DIR) not in sys.path:
     sys.path.insert(0, str(DASHBOARD_DIR))
-
-# sil_test_support puts tests/sil_companion_bridge on sys.path, so sil_protocol
-# resolves by name once the import above has run.  These are read from the
-# protocol module rather than off sil_dashboard_client on purpose: the point of
-# the legacy-magic test is that the reader honours the protocol's accepted set,
-# so sourcing them from the reader would make the assertion circular.
-import sil_protocol  # noqa: E402  (path setup must precede it)
-
-CAN_ID_ENV_TELEMETRY = sil_protocol.CAN_ID_ENV_TELEMETRY
-SIL_MAGIC_HEADER_LEGACY = sil_protocol.SIL_MAGIC_HEADER_LEGACY
 
 from sil_dashboard_client import (  # noqa: E402  (path setup must precede it)
     CONTROL_PERIOD_S,
@@ -97,34 +93,24 @@ from sil_dashboard_client import (  # noqa: E402  (path setup must precede it)
     conflicting_solenoid_valve,
 )
 
-# Importing the dashboard module pulls in streamlit.  A missing streamlit must
-# skip the whole module rather than error at import time, or a skipped suite
-# would be indistinguishable from a passing one.
-dashboard_app = None
-_DASHBOARD_IMPORT_ERROR: "BaseException | None" = None
+# Keep direct unittest selection working without the optional UI dependency.
+# The strict SIL runner reports module skips as failures.
 try:
-    import dashboard_app  # type: ignore[no-redef]  # noqa: F811
-except Exception as exc:  # noqa: BLE001 - classified immediately below
-    _DASHBOARD_IMPORT_ERROR = exc
+    import dashboard_app
+except ModuleNotFoundError as exc:
+    if exc.name != "streamlit":
+        raise
+    dashboard_app = None
 
 
 def setUpModule() -> None:
-    if _DASHBOARD_IMPORT_ERROR is None:
-        return
-    missing = getattr(_DASHBOARD_IMPORT_ERROR, "name", "") or ""
-    if missing.split(".")[0] == "streamlit" or "streamlit" in str(_DASHBOARD_IMPORT_ERROR):
+    if dashboard_app is None:
         raise unittest.SkipTest(
-            "streamlit is not installed, so tests/sil_dashboard/dashboard_app.py "
-            "cannot be imported. This suite is SKIPPED, not passing. Install it "
-            "with 'pip install streamlit' and re-run."
+            'The dashboard tests need Streamlit. Run python -m pip install "streamlit>=1.40,<2" and retry.'
         )
-    raise _DASHBOARD_IMPORT_ERROR
 
 
-NEUTRAL_PWMS = [NEUTRAL_PWM_US] * 8
-# Node 2 refuses thruster commands until ESC_ARMING_TIME_MS of virtual time has
-# elapsed (nodes/node2_control_board/Core/Src/app.c).
-ESC_ARMING_SIM_MS = 3000
+NEUTRAL_PWMS = [NEUTRAL_PWM_US] * ROV_NUM_THRUSTERS
 SIM_MS_PER_WALL_S = 0.8  # generous lower bound; the C engine sleeps 10 ms per tick
 # Long enough to span several control periods *and* the firmware heartbeat
 # window, so "the command path went quiet" cannot be a timing accident.
@@ -204,6 +190,8 @@ class _RecordingClient:
     def __init__(self, control_state: ControlState = ControlState.ARMED,
                  connected: bool = True, estop_latched: bool = False) -> None:
         self.connected = connected
+        self.engine_stopped = False
+        self.feedback_error = None
         self.control_state = control_state
         self.estop_latched = estop_latched
         self.pwms: List[int] = list(NEUTRAL_PWMS)
@@ -264,7 +252,7 @@ class _RecordingClient:
         valve = conflicting_solenoid_valve(mask)
         if valve is not None:
             self.last_solenoid_refusal = (
-                f"refused 0x{mask:03X}: it energises both coils of valve {valve}"
+                f"refused 0x{mask:03X}: it energises both coils of valve {valve + 1}"
             )
             return False
         self.last_solenoid_refusal = None
@@ -278,13 +266,18 @@ class _RecordingClient:
         return self._record("stop_control_loop", send_neutral)
 
     # -- transport ------------------------------------------------------
-    def start_server_process(self) -> bool:
-        self.calls.append(("start_server_process", ()))
+    def restart_engine(self, settle_s: float) -> bool:
+        self.calls.append(("restart_engine", (settle_s,)))
+        return True
+
+    def start_server_process(self, *, automatic: bool = False) -> bool:
+        self.calls.append(("start_server_process", (automatic,)))
         self.started_server = True
         return True
 
     def stop_server_process(self) -> None:
         self.calls.append(("stop_server_process", ()))
+        self.engine_stopped = True
         self.connected = False
 
     def connect(self) -> bool:
@@ -358,7 +351,7 @@ class _WireRecorder:
             if not chunk:
                 return
             with self._lock:
-                self._frames.extend(sil_protocol.read_sil_frames(self._buffer, chunk))
+                self._frames.extend(read_sil_frames(self._buffer, chunk))
 
     def frames(self) -> List[Tuple[int, bytes]]:
         with self._lock:
@@ -506,6 +499,17 @@ class TestDashboardAppModule(unittest.TestCase):
 
     def test_dashboard_app_imports_and_exposes_main(self):
         self.assertTrue(callable(dashboard_app.main))
+
+    def test_command_preview_uses_signed_throttle_in_both_the_table_and_payload(self):
+        rows, payload = dashboard_app.thruster_command_preview(NEUTRAL_PWMS)
+        self.assertEqual(bytes.fromhex(payload), bytes(16))
+        self.assertTrue(all(row["Throttle"] == 0 and row["LE Hex"] == "00 00" for row in rows))
+        pwms = [1000, 1100, 1499, 1500, 1501, 1600, 1900, 2000]
+        rows, payload = dashboard_app.thruster_command_preview(pwms)
+        self.assertEqual([row["Throttle"] for row in rows], [-1000, -800, -2, 0, 2, 200, 800, 1000])
+        self.assertEqual(payload, "18 FC E0 FC FE FF 00 00 02 00 C8 00 20 03 E8 03")
+        self.assertEqual(" ".join(row["LE Hex"] for row in rows), payload)
+        self.assertEqual(bytes.fromhex(payload), ThrusterCommand(pwm_us=pwms).pack())
 
     def test_control_handlers_are_module_level_functions(self):
         """
@@ -690,14 +694,12 @@ class TestPresetDisplayTarget(unittest.TestCase):
     so nothing here can re-arm an All Stop.
     """
 
-    PILOT_KEYS = dashboard_app.PILOT_SLIDER_KEYS
-
     def test_a_pilot_preset_publishes_the_axes_it_commanded(self):
         client = _RecordingClient(control_state=ControlState.RUNNING)
         state: dict = {}
         self.assertTrue(dashboard_app.pilot_preset(client, 0.5, 0.0, 0.0, 0.0, state=state))
         self.assertEqual(
-            [state[key] for key in self.PILOT_KEYS],
+            [state[key] for key in dashboard_app.PILOT_SLIDER_KEYS],
             [0.5, 0.0, 0.0, 0.0],
             "the panel must display the command the preset just published",
         )
@@ -731,7 +733,7 @@ class TestPresetDisplayTarget(unittest.TestCase):
         state: dict = {}
         dashboard_app.pilot_preset(client, 0.5, 0.0, 0.0, 0.0, state=state)
         calls_before = len(client.calls)
-        displayed = [state[key] for key in self.PILOT_KEYS]
+        displayed = [state[key] for key in dashboard_app.PILOT_SLIDER_KEYS]
         for render in range(3):
             with self.subTest(render=render):
                 self.assertFalse(
@@ -1017,6 +1019,28 @@ class TestDashboardHandlerWiring(unittest.TestCase):
         self.assertNotIn("start_server_process", [name for name, _ in client.calls])
         self.assertNotIn("connect", [name for name, _ in client.calls])
 
+    def test_feedback_fault_cannot_reconnect_on_an_automatic_refresh(self):
+        client = SilDashboardClient()
+        client.feedback_error = "Output feedback stopped"
+        with patch.object(client, "start_server_process", return_value=True) as start, \
+                patch.object(client, "connect", return_value=True) as connect:
+            self.assertFalse(dashboard_app.ensure_transport(client))
+            start.assert_not_called()
+            connect.assert_not_called()
+
+    def test_stop_engine_survives_automatic_refresh_without_an_estop(self):
+        client = SilDashboardClient()
+        dashboard_app.stop_engine(client)
+        with (
+            patch("sil_dashboard_client.server_executable", return_value=None) as find,
+            patch("sil_dashboard_client.socket.socket") as sock,
+        ):
+            for _ in range(3):
+                self.assertFalse(dashboard_app.ensure_transport(client))
+            self.assertFalse(client.start_server_process(automatic=True))
+            find.assert_not_called()
+            sock.assert_not_called()
+
     def test_restart_engine_is_the_explicit_path_that_clears_the_latch(self):
         """
         Invariant: restarting the engine is the only dashboard action that
@@ -1025,10 +1049,17 @@ class TestDashboardHandlerWiring(unittest.TestCase):
         client = _RecordingClient(control_state=ControlState.ESTOP,
                                   connected=False, estop_latched=True)
         self.assertTrue(dashboard_app.restart_engine(client, settle_s=0.0))
-        self.assertEqual(
-            [name for name, _ in client.calls],
-            ["stop_server_process", "start_server_process", "connect"],
-        )
+        self.assertEqual(client.calls, [("restart_engine", (0.0,))])
+
+    def test_failed_start_does_not_attach_to_an_unrelated_listener(self):
+        for operation in (dashboard_app.ensure_transport, lambda c: dashboard_app.restart_engine(c, settle_s=0.0)):
+            client = SilDashboardClient()
+            with (
+                patch("sil_dashboard_client.server_executable", return_value=None),
+                patch.object(client, "connect") as connect,
+            ):
+                self.assertFalse(operation(client))
+            connect.assert_not_called()
 
     def test_auto_refresh_loop_sends_no_second_command(self):
         """
@@ -1126,10 +1157,8 @@ class TestDashboardHandlerWiring(unittest.TestCase):
         """
         Invariant: a latched E-stop cannot be cleared by a transport hiccup.
 
-        ``SilDashboardClient.connect()`` clears the E-stop latch.  If the UI
-        reconnected automatically whenever the transport looked down, a reader
-        error would silently disarm a tripped emergency break with no operator
-        action.  The reconnect therefore requires an explicit button press.
+        The operator must explicitly restart a stopped engine. An automatic
+        render should leave both the process and the transport alone.
         """
         client = _RecordingClient(control_state=ControlState.ESTOP, connected=False,
                                   estop_latched=True)
@@ -1368,13 +1397,12 @@ class TestDashboardHandlerWiring(unittest.TestCase):
 
     def test_the_latch_property_states_the_caller_requirement_it_imposes(self):
         """
-        The docstring is the contract for the next caller, and the requirement is
-        easy to miss: any successful ``connect()`` clears the latch, so a caller
-        that reconnects without asking first disarms a tripped emergency break.
+        The next UI caller needs to distinguish connection from engine start.
         """
         doc = inspect.getdoc(SilDashboardClient.estop_latched.fget) or ""
         self.assertIn("BEFORE RECONNECTING", doc)
-        self.assertIn("clears the latch", doc)
+        self.assertIn("Reconnecting preserves the latch", doc)
+        self.assertIn("explicit start clears the latch", doc)
 
     def test_the_latch_gate_does_not_depend_on_the_displayed_state(self):
         """
@@ -1406,8 +1434,8 @@ class TestDashboardHandlerWiring(unittest.TestCase):
                 client = _RecordingClient(control_state=state, connected=False)
                 self.assertTrue(dashboard_app.ensure_transport(client))
                 self.assertEqual(
-                    [name for name, _ in client.calls],
-                    ["start_server_process", "connect"],
+                    client.calls,
+                    [("start_server_process", (True,)), ("connect", ())],
                 )
 
     def test_ensure_transport_leaves_a_live_connection_alone(self):
@@ -1837,18 +1865,14 @@ class TestDashboardHandlersAgainstRealClient(unittest.TestCase):
         Invariant: the real client's latch survives "Stop Engine" and the next
         automatic render.
 
-        This is the I-1 hole: ``stop_server_process()`` calls ``disconnect()``,
-        which overwrites ``control_state`` with ``DISCONNECTED`` while leaving the
-        latch set.  A gate that read ``control_state`` would therefore start a
-        new engine on the next render, and ``start_server_process()`` clears the
-        latch -- disarming a tripped emergency break as the side effect of an
-        operator asking for the engine to be shut *down*.
+        ``stop_server_process()`` sets the visible state to DISCONNECTED.
+        The UI still needs to honor the independent stop latch.
 
         The engine calls are recorded rather than delegated, so the test stays
         hermetic and cannot actually launch the native simulator.
         """
         engine_calls = []
-        self.client.start_server_process = lambda: (
+        self.client.start_server_process = lambda **_: (
             engine_calls.append("start_server_process"), True
         )[1]
         self.client.connect = lambda: (engine_calls.append("connect"), True)[1]
@@ -1882,38 +1906,20 @@ class TestDashboardHandlersAgainstRealClient(unittest.TestCase):
         )
         self.assertTrue(self.client.estop_latched, "the latch must still be set")
 
-    def test_restart_engine_clears_the_latch_for_real(self):
-        """
-        Invariant: the operator's documented escape hatch works.
-
-        ``restart_engine`` is the one dashboard action allowed to start a new
-        engine, and ``start_server_process()`` is what clears the latch.  Only
-        the engine start is recorded, so no simulator is launched, but the latch
-        clear itself is the real client's own behaviour.
-        """
+    def test_failed_explicit_restart_keeps_the_latch(self):
         self.assertTrue(self.client.request_emergency_break())
+        with patch("sil_dashboard_client.server_executable", return_value=None):
+            self.assertFalse(dashboard_app.restart_engine(self.client, settle_s=0.0))
         self.assertTrue(self.client.estop_latched)
-
-        def _fake_start() -> bool:
-            # Mirror the real start_server_process(), which clears the latch.
-            self.client._estop_latched = False
-            return True
-
-        self.client.start_server_process = _fake_start
-        dashboard_app.restart_engine(self.client, settle_s=0.0)
-        self.assertFalse(
-            self.client.estop_latched,
-            "Restart Engine is the documented way out of a latched E-stop",
-        )
+        self.assertFalse(self.client.connected)
 
     def _reset_to_armed(self) -> None:
         """
         Return the shared fixture to a clean armed transport between subtests.
 
         Done by hand rather than via ``disconnect()``/``connect()``: a real
-        reconnect would dial a port that is not listening, and ``connect()``
-        clearing the E-stop latch is exactly the behaviour under test
-        elsewhere, so it must not be used as test setup here.
+        reconnect would dial a port that is not listening. Reset the test-only
+        transport and its local latch together.
         """
         self.client._control_stop.set()
         thread = self.client._control_thread
@@ -2264,16 +2270,20 @@ class TestDashboardClientStreamResync(unittest.TestCase):
         )
 
     def test_bad_payload_cannot_renew_the_previous_sample(self):
+        # A genuinely expired output stream closes the session immediately.
+        # Inject bad frames while the previous snapshot is still current.
         old = time.monotonic() - 10
-        for can_id in (0x200, 0x210, 0x300, 0x7FE):
-            self.client.last_rx_monotonic[can_id] = old
+        previous = {0x200: old, 0x210: old, 0x300: old, CAN_ID_SIL_OUTPUT_STATUS: time.monotonic() - 0.01}
+        self.client.last_rx_monotonic.update(previous)
+        for can_id in previous:
             self.board_side.sendall(pack_sil_can_frame(can_id, b"\x00"))
         self.board_side.sendall(pack_sil_can_frame(CAN_ID_ENV_TELEMETRY, bytes(19)))
         self.board_side.shutdown(socket.SHUT_WR)
         self.rx.join(timeout=2)
         self.assertFalse(self.rx.is_alive())
         self.assertEqual(self.client.frame_count, 5)
-        self.assertTrue(all(t == old for t in self.client.last_rx_monotonic.values()))
+        self.assertEqual(self.client.last_rx_monotonic, previous)
+        self.assertEqual(self.client.invalid_streams, {0x200, 0x210, 0x300})
 
     def test_an_undecodable_payload_is_dropped_and_the_next_frame_survives(self) -> None:
         """
@@ -2338,6 +2348,9 @@ class TestDashboardHandlersAgainstServer(ServerBackedTestCase):
 
         self.client = SilDashboardClient(port=self.server.port)
         self.assertTrue(self.client.connect(), "Dashboard client must reach the SIL server")
+        # The 250-entry UI log can evict old commands during the quiet window.
+        self.spy = ThrusterSendSpy(self.client)
+        self.addCleanup(self.spy.restore)
         self.addCleanup(self.client.stop_server_process)
 
     def _wait_for(self, predicate, timeout_s: float, what: str) -> None:
@@ -2356,15 +2369,9 @@ class TestDashboardHandlersAgainstServer(ServerBackedTestCase):
 
     def _wait_until_esc_armed(self) -> None:
         self._wait_for(
-            lambda: self.client.sim_time_ms >= ESC_ARMING_SIM_MS,
-            timeout_s=ESC_ARMING_SIM_MS / 1000.0 / SIM_MS_PER_WALL_S + 6.0,
+            lambda: self.client.sim_time_ms >= ROV_ESC_ARMING_TIME_MS,
+            timeout_s=ROV_ESC_ARMING_TIME_MS / 1000.0 / SIM_MS_PER_WALL_S + 6.0,
             what="the control board to finish ESC arming",
-        )
-
-    def _thruster_frames_sent(self) -> int:
-        return sum(
-            1 for record in self.client.packet_log
-            if record.can_id == CAN_ID_THRUSTER_CMD and record.direction == "Core -> STM32"
         )
 
     def test_all_stop_button_returns_the_board_to_neutral(self):
@@ -2385,10 +2392,9 @@ class TestDashboardHandlersAgainstServer(ServerBackedTestCase):
             lambda: self.client.actual_pwms == NEUTRAL_PWMS,
             timeout_s=1.0, what="the board outputs to return to neutral",
         )
-        sent_at_stop = self._thruster_frames_sent()
-        time.sleep(QUIET_WINDOW_S)
-        self.assertEqual(
-            self._thruster_frames_sent(), sent_at_stop,
+        self.assertGreater(self.spy.count(), 0)
+        self.assertTrue(
+            self.spy.quiet_for(QUIET_WINDOW_S),
             "The dashboard kept commanding after All Stop; the firmware "
             "watchdog could never lapse",
         )
@@ -2460,9 +2466,7 @@ class TestDashboardHandlersAgainstServer(ServerBackedTestCase):
             lambda: self.client.actual_pwms == NEUTRAL_PWMS,
             timeout_s=1.0, what="the board outputs to be forced neutral",
         )
-        sent_at_trip = self._thruster_frames_sent()
-        time.sleep(QUIET_WINDOW_S)
-        self.assertEqual(self._thruster_frames_sent(), sent_at_trip)
+        self.assertTrue(self.spy.quiet_for(QUIET_WINDOW_S))
         self.assertEqual(
             self.client.actual_solenoid_mask, 0,
             "A latched firmware emergency break must release every solenoid",
@@ -2512,8 +2516,7 @@ class _StreamlitFakeClient(_RecordingClient):
         self.emergency_break_tripped = False
         self.emergency_break_requested = False
         self.last_rx_monotonic: dict = {}
-        self.pipeline_core_pwms = list(NEUTRAL_PWMS)
-        self.pipeline_core_can_hex = ""
+        self.invalid_streams = set()
         self.pipeline_core_to_surface = {
             "depth": 0.0, "temp": 0.0, "gyro_x": 0.0, "gyro_y": 0.0, "gyro_z": 0.0,
             "accel_x": 0.0, "accel_y": 0.0, "accel_z": 9.81, "timestamp_us": 0,
@@ -2542,8 +2545,14 @@ class _StreamlitFakeClient(_RecordingClient):
     def reset(self) -> None:
         self.calls.clear()
         self.connected = False
+        self.feedback_error = None
         self.connected_after_start = False
         self.started_server = False
+        self.last_rx_monotonic.clear()
+        self.nav_data = self.env_data = self.power_data = None
+        self.emergency_break_tripped = self.emergency_break_requested = False
+        self.actual_pwms = list(NEUTRAL_PWMS)
+        self.actual_solenoid_mask = 0
         self.pwms = list(NEUTRAL_PWMS)
         self.solenoid_mask = 0
         self.last_solenoid_refusal = None
@@ -2793,7 +2802,7 @@ class TestDashboardUiThroughStreamlit(unittest.TestCase):
         self.client.calls.clear()
         self.at.toggle(key="sol_ext_0").set_value(True)
         self._run()
-        self.assertEqual(self.client.solenoid_mask, 0x001, "precondition: valve 0 extend went out")
+        self.assertEqual(self.client.solenoid_mask, 0x001, "precondition: valve 1 extend went out")
         self.client.calls.clear()
         self.at.toggle(key="sol_ret_0").set_value(True)
         self._run()
@@ -2801,7 +2810,7 @@ class TestDashboardUiThroughStreamlit(unittest.TestCase):
         self.assertEqual(
             self.client.solenoid_mask,
             0x001,
-            "the rejected mask must not become the command target: valve 0 extend is "
+            "the rejected mask must not become the command target: valve 1 extend is "
             "still latched on the board and the UI must keep saying so",
         )
         self.assertIn(
@@ -2810,7 +2819,7 @@ class TestDashboardUiThroughStreamlit(unittest.TestCase):
             "the toggles still asked for it, so the refusal is what must hold",
         )
         warnings = " ".join(element.value for element in self.at.warning)
-        self.assertIn("both coils of valve 0", warnings)
+        self.assertIn("both coils of valve 1", warnings)
         self.assertIn("0x110 not sent", warnings)
 
     def test_enclosure_health_requires_fresh_measurements_and_preserves_wet_probes(self):
@@ -2819,7 +2828,7 @@ class TestDashboardUiThroughStreamlit(unittest.TestCase):
         self.client.engage(ControlState.ARMED)
 
         def render(pressure, flags=0, age=0):
-            self.client.env_data = sil_protocol.EnvTelemetry(pressure, 40.0, 0.0, flags, 5200, 300)
+            self.client.env_data = EnvTelemetry(pressure, 40.0, 0.0, flags, 5200, 300)
             self.client.last_rx_monotonic[CAN_ID_ENV_TELEMETRY] = time.monotonic() - age
             self._run()
             return " ".join(e.value for e in self.at.success)
@@ -2830,6 +2839,72 @@ class TestDashboardUiThroughStreamlit(unittest.TestCase):
         self.assertIn("LEAK DETECTED", " ".join(e.value for e in self.at.error))
         self.assertNotIn("No ingress", render(1013, age=4))
         self.assertIn("No ingress", render(1013))
+
+    def test_only_current_sensor_values_reach_the_live_tables_metrics_and_preview(self):
+        self._run()
+        self._disable_auto_refresh()
+        self.client.nav_data = NavTelemetry(1, 0, 0, 0, 1, 2, 3, 4.25, 3)
+        self.client.env_data = EnvTelemetry(1013, 40, 19, 0, 5200, 300)
+        self.client.power_data = PowerTelemetry(48000, 2000, 5200, 500, [1000] * 4, -45, 0)
+
+        def render(age, connected=True):
+            self.client.engage(ControlState.ARMED)
+            if not connected:
+                self.client.connected = False
+            for can_id in (CAN_ID_NAV_TELEMETRY, CAN_ID_ENV_TELEMETRY, CAN_ID_POWER_TELEMETRY):
+                self.client.last_rx_monotonic[can_id] = time.monotonic() - age
+            self._run()
+            return (
+                {item.label: item.value for item in self.at.metric},
+                " ".join(str(table.value.to_dict("records")) for table in self.at.dataframe),
+                " ".join(item.value for item in self.at.code),
+            )
+
+        with patch.dict(self.client.pipeline_core_to_surface, depth=4.25, temp=19.0, timestamp_us=123, raw_hex="AB CD EF"):
+            metrics, tables, code = render(0)
+            self.assertEqual(metrics["Max slab temp"], "-4.5 °C")
+            self.assertEqual(metrics["Depth (Hydrostatic)"], "4.25 m")
+            self.assertIn("48.0 V @ 2.0 A", tables)
+            self.assertIn("4.25 meters", tables)
+            self.assertIn("AB CD EF", code)
+            for age, connected in ((3, True), (0, False)):
+                metrics, tables, code = render(age, connected)
+                self.assertNotIn("Max slab temp", metrics)
+                self.assertNotIn("Depth (Hydrostatic)", metrics)
+                self.assertNotIn("48.0 V @ 2.0 A", tables)
+                self.assertNotIn("4.25", tables)
+                self.assertNotIn("AB CD EF", code)
+
+    def test_missing_imu_keeps_depth_visible_without_showing_an_identity_pose(self):
+        self._run()
+        self._disable_auto_refresh()
+        self.client.engage(ControlState.ARMED)
+        self.client.nav_data = NavTelemetry(1, 0, 0, 0, 0, 0, 0, 4.25, 0)
+        self.client.env_data = EnvTelemetry(1013, 40, 19, 0, 5200, 300)
+        for can_id in (CAN_ID_NAV_TELEMETRY, CAN_ID_ENV_TELEMETRY):
+            self.client.last_rx_monotonic[can_id] = time.monotonic()
+        with patch.dict(self.client.pipeline_core_to_surface, depth=4.25, temp=19.0, timestamp_us=123,
+                        raw_hex="AA BB CC", gyro_x=None, gyro_y=None, gyro_z=None):
+            self._run()
+        metrics = {item.label: item.value for item in self.at.metric}
+        self.assertEqual(metrics["Depth (Hydrostatic)"], "4.25 m")
+        self.assertIn("Unavailable", metrics["IMU Status"])
+        self.assertNotIn("Q_w", metrics)
+        self.assertNotIn("Gyro Z (Yaw Rate)", metrics)
+        self.assertNotIn("AA BB CC", " ".join(item.value for item in self.at.code))
+        tables = " ".join(str(table.value.to_dict("records")) for table in self.at.dataframe)
+        self.assertNotIn("(1.00, 0.00, 0.00, 0.00)", tables)
+
+    def test_power_fault_survives_stale_data_without_displaying_missing_sensor_values(self):
+        self._run()
+        self._disable_auto_refresh()
+        self.client.power_data = PowerTelemetry(0, 0, 0, 0, [0] * 4, 0, 1)
+        for age in (0, 3):
+            self.client.engage(ControlState.ARMED)
+            self.client.last_rx_monotonic[CAN_ID_POWER_TELEMETRY] = time.monotonic() - age
+            self._run()
+            self.assertIn("Node 3 fault", " ".join(e.value for e in self.at.error))
+            self.assertFalse(any(m.label == "Max slab temp" and m.value == "0.0 °C" for m in self.at.metric))
 
     def test_a_valid_solenoid_mask_still_shows_no_refusal(self):
         self._run()
@@ -2900,6 +2975,57 @@ class TestDashboardUiThroughStreamlit(unittest.TestCase):
             "the emergency button must not put a thruster command on the wire",
         )
         self.assertIs(self.client.control_state, ControlState.ESTOP)
+
+    def test_failed_emergency_write_does_not_claim_transmission(self):
+        self._run()
+        self._disable_auto_refresh()
+        self.client.engage(ControlState.RUNNING)
+        self._run()
+        self._button(self.at, "TRIP EMERGENCY BREAK (0x001)").click()
+        with patch.object(self.client, "request_emergency_break", return_value=False):
+            self._run()
+        self.assertIn("could not confirm delivery", " ".join(msg.value for msg in self.at.error))
+        self.assertNotIn("command sent", " ".join(msg.value for msg in self.at.warning))
+
+    def test_only_current_snapshots_show_output_values_and_brake_confirmation(self):
+        def check_output(pwm, mask, brake):
+            actual = [m for m in self.at.metric if m.label.endswith(" actual")]
+            self.assertEqual([m.value for m in actual], [pwm] * 8)
+            if pwm == "Unavailable":
+                self.assertFalse(any(m.delta for m in actual))
+            captions = " ".join(msg.value for msg in self.at.caption)
+            self.assertIn(f"mock readback {mask}", captions)
+            errors = " ".join(msg.value for msg in self.at.error)
+            self.assertEqual("SIL board readback: emergency brake latched" in errors, brake)
+
+        self._run()
+        check_output("Unavailable", "unavailable", False)
+        self._disable_auto_refresh()
+        self.client.last_rx_monotonic[CAN_ID_SIL_OUTPUT_STATUS] = 100.0
+        self.client.emergency_break_tripped = True
+        with patch("sil_dashboard_client.time") as clock:
+            for age in (0.01, HEARTBEAT_TIMEOUT_S + 0.01):
+                self.client.engage(ControlState.ESTOP)
+                clock.monotonic.return_value = 100.0 + age
+                self._run()
+                if age < HEARTBEAT_TIMEOUT_S:
+                    check_output("1500 µs", "0x000", True)
+                else:
+                    check_output("Unavailable", "unavailable", False)
+            self.client.connected = False
+            clock.monotonic.return_value = 100.02
+            self._run()
+            check_output("Unavailable", "unavailable", False)
+
+    def test_silent_output_stream_shows_recovery_without_restarting(self):
+        self.client.feedback_error = "SIL output clock stopped advancing for 250 ms."
+        self._run()
+        messages = " ".join(element.value for element in self.at.error)
+        self.assertIn(self.client.feedback_error, messages)
+        self.assertIn("Output state is unknown", messages)
+        self.assertIn("Restart Engine", messages)
+        self.assertFalse(self.client.started_server)
+        self.assertFalse(self.client.connected_after_start)
 
     def test_emergency_button_is_disabled_without_a_transport(self):
         """
