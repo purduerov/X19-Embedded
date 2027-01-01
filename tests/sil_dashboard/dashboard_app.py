@@ -242,9 +242,8 @@ def thruster_preset(client, pwms, state=None) -> bool:
 # first render.  :func:`publish_tab_baseline` therefore seeds a tab's first
 # baseline from :func:`tab_seed_value` -- the same source its widgets seed from --
 # and the predicates additionally treat "the sliders already show the command" as
-# nothing to send.  The baseline is deliberately NOT keyed on the browser session:
-# ``st.session_state`` is not reliably readable outside a script run, and these
-# predicates must stay callable (and testable) without a Streamlit runtime.
+# nothing to send. main() attaches the browser's own dictionary on each script
+# run. The predicates are also callable outside the Streamlit runtime.
 #
 # Keyed weakly by client so a replaced client cannot leak baselines, and held in
 # the UI rather than the client because these are dashboard-owned records of
@@ -417,6 +416,11 @@ def thruster_command_preview(pwms):
 def get_sil_client() -> SilDashboardClient:
     return SilDashboardClient()
 
+
+def _mark_valve_edit():
+    st.session_state["_x19_valve_edit"] = True
+
+
 def main():
     st.set_page_config(
         page_title="Purdue ROV - Embedded SIL Testing Station",
@@ -425,6 +429,18 @@ def main():
     )
 
     client = get_sil_client()
+    # Streamlit re-executes this module on every widget event. Keep each
+    # browser's slider history across those runs, separate from the cached client.
+    if st.session_state.get("_x19_client") != id(client):
+        if "_x19_client" in st.session_state:
+            write_display_targets(st.session_state, PILOT_SLIDER_KEYS, tab_seed_value(client, TAB_PILOT))
+            targets = tab_seed_value(client, TAB_THRUSTER)
+            keys = [THRUSTER_SLIDER_KEY(i) for i in range(len(targets))]
+            write_display_targets(st.session_state, keys, targets)
+        st.session_state["_x19_client"] = id(client)
+        st.session_state["_x19_baselines"] = {}
+        st.session_state.pop("_x19_valve_target", None)
+    _TAB_BASELINES[client] = st.session_state["_x19_baselines"]
 
     # --- SIDEBAR: Master Controls & System State ---
     with st.sidebar:
@@ -836,22 +852,34 @@ UPLINK (mock sensors to dashboard views):
         )
 
         sol_cols = st.columns(SOLENOID_VALVES)
+        # An external release or reconnect wins over stale widget state.
+        # Never infer an operator edit from a difference with the shared client.
+        target = client.solenoid_mask
+        edited = st.session_state.pop("_x19_valve_edit", False)
+        resync = st.session_state.get("_x19_valve_target") != target
         new_mask = 0
         for valve in range(SOLENOID_VALVES):
             with sol_cols[valve]:
                 st.markdown(f"**Valve {valve + 1}**")
                 for channel, key in ((valve * 2, "ext"), (valve * 2 + 1, "ret")):
+                    widget = f"sol_{key}_{valve}"
+                    active = bool(target & (1 << channel))
+                    if resync and widget in st.session_state:
+                        st.session_state[widget] = active
                     selected = st.toggle(
                         solenoid_channel_label(channel),
-                        value=bool(client.solenoid_mask & (1 << channel)),
-                        key=f"sol_{key}_{valve}",
+                        value=active,
+                        key=widget,
+                        on_change=_mark_valve_edit,
                     )
                     if selected:
                         new_mask |= 1 << channel
 
-        if new_mask != client.solenoid_mask:
+        if edited and not resync and new_mask != target and target == client.solenoid_mask:
             # Keep the last valid target until the operator resolves a conflict.
-            client.send_solenoids(new_mask)
+            if client.send_solenoids(new_mask):
+                target = new_mask
+        st.session_state["_x19_valve_target"] = target
         readback = f"0x{client.actual_solenoid_mask:03X}" if output_status_is_current(client) else "unavailable"
         st.caption(
             f"Command target 0x{client.solenoid_mask:03X} · mock readback {readback} · "

@@ -219,6 +219,7 @@ class PiGateway {
         using Clock = std::chrono::steady_clock;
         const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / rate_hz));
         const auto deadline = sampled_at + std::chrono::milliseconds(ROV_HEARTBEAT_TIMEOUT_MS);
+        auto next_refresh = sampled_at;
         const auto command = sample ? ThrusterKinematics::mix(*sample) : rov_thruster_cmd_t{};
         bool moving = false;
         for (int i = 0; i < 8; ++i) {
@@ -258,10 +259,13 @@ class PiGateway {
                 }
                 // A stop can be in a partial packet or just past the batch
                 // limit. Wait for Idle before starting or refreshing a sample.
-                if (drained || release) {
+                // A fast monitor must not build up stale commands ahead of
+                // the release. Never delay a release or catch up missed sends.
+                if (release || (drained && Clock::now() >= next_refresh)) {
                     if (!send_throttle(release ? rov_thruster_cmd_t{} : command)) {
                         return false;
                     }
+                    next_refresh = Clock::now() + std::chrono::milliseconds(20);
                     state = moving && !release ? State::Holding : State::Monitor;
                 }
             }
@@ -296,7 +300,7 @@ static void print_usage(const char *prog) {
               << "  --thrust <F> <S> <V> <R> <P> <Y>  One input sample [-1 .. 1], expires after "
               << ROV_HEARTBEAT_TIMEOUT_MS << " ms\n"
               << "  --cycles <N>        Exit after N cycles (0 = infinite)\n"
-              << "  --rate <Hz>         Loop rate 1 to 1000 Hz (default 50)\n"
+              << "  --rate <Hz>         Monitor at 1 to 1000 Hz (default 50). Thrust refreshes at most 50 Hz.\n"
               << "  --verbose, -v       Log telemetry\n"
               << "  --estop             Submit one emergency stop request and exit\n"
               << "Without --thrust or --estop the gateway only listens.\n";

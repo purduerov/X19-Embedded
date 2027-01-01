@@ -198,6 +198,20 @@ class TestCompanionLink(unittest.TestCase):
         self.link.step(0)
         self.assertEqual(peer.recv(4096), can.pack_sil_can_frame(can.CAN_ID_THRUSTER_CMD, bytes(16)))
 
+    def test_empty_poll_before_feedback_does_not_finish_reconnect(self):
+        self.link._disconnect()
+        peer = self.pair()
+        self.link.step(0)
+        self.queue_pilots(pilot())
+        peer.sendall(can.pack_sil_can_frame(can.CAN_ID_SIL_OUTPUT_STATUS, status(0)))
+        self.link.step(0)
+        self.assertTrue(self.link.output_status_fresh)
+        with self.assertRaises(BlockingIOError):
+            peer.recv(1)
+        self.queue_pilots(pilot(0))
+        self.link.step(0)
+        self.assertEqual(peer.recv(4096), can.pack_sil_can_frame(can.CAN_ID_THRUSTER_CMD, bytes(16)))
+
     def test_recovery_does_not_forward_input_waiting_during_a_feedback_gap(self):
         peer = self.pair()
         with patch.object(companion.time, "monotonic", return_value=1.0) as clock:

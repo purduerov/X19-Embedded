@@ -284,8 +284,11 @@ and any refresh until the gateway observes an empty queue. The gateway
 returns 1 if it cannot submit the sample before expiry or exit.
 Expiry, a recognized stop or a normal exit releases held thrust with
 one neutral frame. Sending neutral continuously would refresh Node 2's
-watchdog and could keep solenoid commands active. `--rate` accepts
-1 through 1000 Hz and does not extend the sample lifetime.
+watchdog and could keep solenoid commands active. `--rate` sets the
+monitor rate from 1 through 1000 Hz. The gateway refreshes a held sample
+at most every 20 ms (50 Hz) and releases without waiting for that interval.
+The sample lifetime stays at 250 ms. An empty receive queue suffices for
+the initial send, even before the first output snapshot arrives.
 
 `--estop` opens the selected transport, submits one eight-byte
 `0x001` request and exits. Exit 0 for that command means the local

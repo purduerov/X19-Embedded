@@ -112,6 +112,14 @@ class TestGateway(unittest.TestCase):
         self.assertTrue(all(frame == self.FORWARD for frame in frames[:-1]))
         self.assertLess(len(frames), 24)
 
+    def test_fast_monitor_does_not_queue_motion_ahead_of_release(self):
+        frames = self._capture("--cycles", "320", "--rate", "1000", *self.THRUST)
+        self.assertGreaterEqual(len(frames), 2)
+        self.assertTrue(all(frame == self.FORWARD for frame in frames[:-1]))
+        self.assertEqual(frames[-1], self.NEUTRAL)
+        # At most 13 sends at 50 Hz within 250 ms, plus one release.
+        self.assertLessEqual(len(frames), 14)
+
     def test_explicit_neutral_does_not_become_a_heartbeat(self):
         self.assertEqual(self._capture("--cycles", "4", "--thrust", *(["0"] * 6)), [self.NEUTRAL])
 

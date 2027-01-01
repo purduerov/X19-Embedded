@@ -150,6 +150,13 @@ class TestDashboardControlStateMachine(unittest.TestCase):
         self.assertIs(self.client.control_state, ControlState.DISCONNECTED)
         self.assertFalse(self.client.pipeline_surface_cmd["raw_hex"])
 
+    def test_stop_forgets_valve_selection_and_preserves_readback(self):
+        self.client.solenoid_mask = 1
+        self.client.actual_solenoid_mask = 1
+        self.assertTrue(self.client.request_stop())
+        self.assertEqual(self.client.solenoid_mask, 0)
+        self.assertEqual(self.client.actual_solenoid_mask, 1)
+
     def test_offline_commands_cannot_change_the_last_operator_target(self):
         self.assertFalse(self.client.send_pwms([1600] * 8))
         self.assertFalse(self.client.send_surface_pilot_command(1.0, 0.0, 0.0, 0.0))

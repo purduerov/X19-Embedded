@@ -138,8 +138,10 @@ accelerated burn-in for routine reviews.
   monotonic navigation time while synchronized. Signed sensor fields and
   DShot packet arithmetic now use explicit widths. Keep the boundary cases
   in the sanitizer suite.
-- **Host control.** The dashboard, bridge and Pi gateway discard stale control
-  input and honor queued stops. A new connection needs fresh feedback.
+- **Host control.** The dashboard and companion bridge require fresh output
+  feedback on a new connection. The Pi gateway checks for queued stops before
+  sending a sample but can start without a snapshot. A faster monitor rate
+  keeps command refreshes capped at 50 Hz.
   [Companion telemetry](sil_simulation_guide.md) needs valid depth, usable IMU
   data and an enclosure temperature received within 2.5 s on that connection.
   A missing reading cannot be replaced with a plausible zero.

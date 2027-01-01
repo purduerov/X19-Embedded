@@ -413,7 +413,9 @@ class PiCoreSilBridge:
 
         latest, self._pending_pilot = self._pending_pilot, None
         if self._discard_pilot_backlog:
-            self._discard_pilot_backlog = False
+            # An empty poll before this connection's first usable snapshot
+            # says nothing about commands arriving in the remaining gap.
+            self._discard_pilot_backlog = self._motion_inhibited()
             return
         if latest is not None and not self._motion_inhibited():
             self._receive_bus(0)  # A stop may have arrived during the ZMQ poll.

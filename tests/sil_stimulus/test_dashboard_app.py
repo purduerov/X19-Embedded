@@ -2785,6 +2785,65 @@ class TestDashboardUiThroughStreamlit(unittest.TestCase):
                     f"{key} must show the held command, not the pre-preset position",
                 )
 
+    def test_real_sliders_send_once_across_script_reruns(self):
+        self._run()
+        self._disable_auto_refresh()
+        self.client.engage(ControlState.RUNNING)
+        self._run()
+        self._button(self.at, "Forward (+0.5 Surge)").click()
+        self._run()
+        self.client.calls.clear()
+        self.at.slider(key=dashboard_app.PILOT_SLIDER_KEYS[0]).set_value(0.0)
+        self._run()
+        self._run()
+        self.assertEqual(self.client.send_calls(), [("send_surface_pilot_command", (0.0, 0.0, 0.0, 0.0))])
+        self.assertEqual(self.client.pwms, [1500] * 8)
+        self.client.calls.clear()
+        self.at.slider(key=dashboard_app.THRUSTER_SLIDER_KEY(2)).set_value(1600)
+        self._run()
+        self._run()
+        self.assertEqual(self.client.send_calls(), [("send_pwms", ([1500, 1500, 1600] + [1500] * 5,))])
+
+    def test_replacing_the_client_cannot_replay_a_previous_slider(self):
+        self._run()
+        self._disable_auto_refresh()
+        self.client.engage(ControlState.RUNNING)
+        self._run()
+        self._button(self.at, "Forward (+0.5 Surge)").click()
+        self._run()
+        # Replace the history associated with this browser, leaving the
+        # keyed slider on-screen when the new client reports neutral.
+        self.at.session_state["_x19_client"] = None
+        self.client.pipeline_surface_cmd["surge"] = 0.0
+        self.client.pwms = [1500] * 8
+        self.client.calls.clear()
+        self._run()
+        self._run()
+        self.assertEqual(self.client.send_calls(), [])
+        self.assertEqual(self.at.slider(key=dashboard_app.PILOT_SLIDER_KEYS[0]).value, 0.0)
+
+    def test_cleared_valve_is_not_replayed_on_refresh_or_stop(self):
+        self._run()
+        self._disable_auto_refresh()
+        self.client.engage(ControlState.ARMED)
+        self._run()
+        for stopping in (False, True):
+            self.at.toggle(key="sol_ext_0").set_value(True)
+            self._run()
+            self.assertEqual(self.client.solenoid_mask, 1)
+            self.client.calls.clear()
+            self.client.solenoid_mask = 0  # Reconnect or another session's release.
+            if stopping:
+                self._button(self.at, "All Stop (Hover)").click()
+            self._run()
+            self.assertEqual(self.client.send_calls(), [])
+            self.assertFalse(self.at.toggle(key="sol_ext_0").value)
+            self.at.toggle(key="sol_ext_1").set_value(True)
+            self._run()
+            self.assertEqual(self.client.solenoid_mask, 4)
+            self.at.toggle(key="sol_ext_1").set_value(False)
+            self._run()
+
     def test_turning_on_both_coils_of_one_valve_is_refused_and_said_out_loud(self):
         """
         The operator-reachable interlock violation, through the real script.

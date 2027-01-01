@@ -556,6 +556,9 @@ class SilDashboardClient:
                 self.connected = False
         with self.lock:
             self._last_command = list(NEUTRAL_PWMS)
+            # A later edit must not carry an old coil into a new mask.
+            # Only incoming feedback can change actual_solenoid_mask.
+            self.solenoid_mask = 0
             if self._estop_latched:
                 # A latched ESTOP outranks every other transition: a socket
                 # error arriving after an emergency break must not make the
