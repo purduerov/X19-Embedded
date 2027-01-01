@@ -1,9 +1,11 @@
 #include "transport.hpp"
 
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <thread>
 #include <utility>
 
 #ifdef _WIN32
@@ -129,6 +131,31 @@ class SilTcpTransport final : public ICanTransport {
 #endif
     uint8_t rx_buf[sizeof(SilPacket) * 4]{};
     size_t rx_len{0};
+    bool wrote_packet{false};
+
+    void finish_writes() {
+        // WSACleanup can discard pending data even after closesocket. Send
+        // FIN after the last request and let the bridge consume it. A peer
+        // close is a transport event, never proof of a brake latch.
+#ifdef _WIN32
+        constexpr int write_side = SD_SEND;
+#else
+        constexpr int write_side = SHUT_WR;
+#endif
+        if (shutdown(sock, write_side) != 0)
+            return;
+
+        using Clock = std::chrono::steady_clock;
+        const auto deadline = Clock::now() + std::chrono::milliseconds(250);
+        char discard[1024];
+        while (Clock::now() < deadline) {
+            const auto n = ::recv(sock, discard, sizeof(discard), 0);
+            if (n == 0 || (n < 0 && read_error() == ReceiveResult::Error))
+                return;
+            if (n < 0)
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    }
 
     bool extract_buffered_frame(CanFrame &frame) {
         // Keep partial frames, discard noise and reject overlong payloads.
@@ -159,6 +186,8 @@ class SilTcpTransport final : public ICanTransport {
 
     ~SilTcpTransport() override {
         if (!IS_INVALID_SOCKET(sock)) {
+            if (wrote_packet)
+                finish_writes();
             CLOSE_SOCKET(sock);
         }
 #ifdef _WIN32
@@ -205,7 +234,10 @@ class SilTcpTransport final : public ICanTransport {
         constexpr int flags = 0;
 #endif
         // Never append another packet to a partial write or queue stale commands.
-        return ::send(sock, reinterpret_cast<const char *>(&pkt), sizeof(pkt), flags) == sizeof(pkt);
+        if (::send(sock, reinterpret_cast<const char *>(&pkt), sizeof(pkt), flags) != sizeof(pkt))
+            return false;
+        wrote_packet = true;
+        return true;
     }
 
     ReceiveResult receive(CanFrame &frame) override {

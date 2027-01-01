@@ -273,8 +273,13 @@ brake state from a new client after an emergency stop request.
 
 For manual tests, the gateway now requires an explicit endpoint. Use
 `--sil 127.0.0.1:8765` only with a simulator you own. Connecting
-displaces its previous client. Linux `--can` selects a real SocketCAN
-interface and is never used by these tests.
+displaces its previous client. During replacement the simulator checks the
+old socket for queued emergency and eFuse alerts, discards ordinary commands
+and never joins partial packets across connections. It allows eight
+nonblocking reads (at most 32 packets). If more bytes remain, the simulator
+latches a safety stop because a stop request could be hidden in that backlog.
+Linux `--can` selects a real SocketCAN interface and is never used by these
+tests.
 
 The gateway listens by default. `--thrust` supplies a single six-axis
 sample in the range −1 to +1. The sample expires after 250 ms, including
@@ -291,8 +296,11 @@ The sample lifetime stays at 250 ms. An empty receive queue suffices for
 the initial send, even before the first output snapshot arrives.
 
 `--estop` opens the selected transport, submits one eight-byte
-`0x001` request and exits. Exit 0 for that command means the local
-write succeeded. Only a separate observation can confirm the result.
+`0x001` request and exits. After writing, the SIL gateway closes its send
+side and allows the peer up to 250 ms to finish closing. This happens after
+the final frame and never delays the initial stop request. Exit 0 for that
+command means the local write succeeded. Only a separate observation can
+confirm the result.
 Transport errors return 1. Invalid or conflicting arguments return 2
 before a connection opens. Never infer physical power cutoff from these
 checks.

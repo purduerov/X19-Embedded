@@ -70,6 +70,10 @@ void mock_can_use_fdcan_depth(void) {
     g_nodes[node_to_index(g_current_node)].fdcan_depth = true;
 }
 
+void mock_can_mark_safety_loss(rov_node_id_t target_node) {
+    g_nodes[node_to_index(target_node)].safety.lost = true;
+}
+
 static bool enqueue_node_frame(uint8_t node_idx, const mock_can_frame_t *frame) {
     mock_node_bus_state_t *st = &g_nodes[node_idx];
     if (st->is_bus_off)

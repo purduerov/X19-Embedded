@@ -162,6 +162,87 @@ static sil_send_result_t send_sil_frame(socket_t sock, uint32_t id, const uint8_
     return SIL_SEND_ERROR;
 }
 
+typedef struct {
+    uint8_t bytes[sizeof(sil_can_packet_t) * 4];
+    size_t len;
+} sil_input_t;
+
+static void dispatch_packet(sil_can_packet_t pkt, bool quiet) {
+    mock_can_set_current_node(ROV_NODE_PI_CORE);
+    can_send(pkt.id, pkt.data, pkt.len);
+
+    /* Log the request. Only the output snapshot confirms its effect. */
+    if (!quiet && pkt.id == ROV_CAN_ID_THRUSTER_CMD && pkt.len >= 16) {
+        int16_t throttles[ROV_NUM_THRUSTERS];
+        memcpy(throttles, pkt.data, sizeof(throttles));
+        printf("[SIL CAN-RX] ID=0x%03X (THRUSTER_CMD) -> Throttles: [%d, %d, %d, %d, %d, %d, "
+               "%d, %d]\n",
+               pkt.id, throttles[0], throttles[1], throttles[2], throttles[3], throttles[4], throttles[5], throttles[6],
+               throttles[7]);
+        fflush(stdout);
+    } else if (!quiet && pkt.id == ROV_CAN_ID_SOLENOID_CMD && pkt.len >= 2) {
+        /* The payload begins at byte 9, which can be unaligned. */
+        unsigned mask = pkt.data[0] | ((unsigned)pkt.data[1] << 8);
+        printf("[SIL CAN-RX] ID=0x%03X (SOLENOID_CMD) -> Mask: 0x%04X\n", pkt.id, mask);
+        fflush(stdout);
+    } else if (pkt.id == ROV_CAN_ID_EMERGENCY_BREAK) {
+        printf("[SIL CAN-RX] ID=0x%03X (EMERGENCY_BREAK) request received\n", pkt.id);
+        fflush(stdout);
+    }
+}
+
+/* Preserve partial packets within one connection. During handoff only
+ * safety traffic from the outgoing client can reach the vehicle. */
+static int read_client_frames(socket_t fd, sil_input_t *input, bool stops_only, bool quiet) {
+    int n = (int)recv(fd, (char *)(input->bytes + input->len), (int)(sizeof(input->bytes) - input->len), 0);
+    if (n <= 0)
+        return n;
+
+    input->len += (size_t)n;
+    size_t offset = 0U;
+    while (input->len - offset >= sizeof(sil_can_packet_t)) {
+        sil_can_packet_t pkt;
+        memcpy(&pkt, input->bytes + offset, sizeof(pkt));
+        if (pkt.magic != SIL_MAGIC_HEADER && pkt.magic != SIL_MAGIC_HEADER_LEGACY) {
+            ++offset;
+            continue;
+        }
+        if (pkt.len > sizeof(pkt.data)) {
+            printf("SIL Bridge: WARNING: Dropped malformed packet with length %u (exceeds maximum 64)\n", pkt.len);
+            fflush(stdout);
+            ++offset;
+            continue;
+        }
+        if (!stops_only || pkt.id == ROV_CAN_ID_EMERGENCY_BREAK || pkt.id == ROV_CAN_ID_EFUSE_FAULT_ALERT)
+            dispatch_packet(pkt, quiet);
+        offset += sizeof(pkt);
+    }
+    input->len -= offset;
+    memmove(input->bytes, input->bytes + offset, input->len);
+    return n;
+}
+
+static void retire_client(socket_t fd, sil_input_t *input) {
+    /* A new observer can arrive before the next 10 ms tick. Check the
+     * departing socket for stops without letting a busy sender stall the
+     * watchdog. Eight nonblocking reads cover up to 32 packets. */
+    for (unsigned i = 0; i < 8U; ++i) {
+        if (read_client_frames(fd, input, true, true) <= 0) {
+            CLOSE_SOCKET(fd);
+            return;
+        }
+    }
+    char pending;
+    if (recv(fd, &pending, 1, MSG_PEEK) > 0) {
+        /* The unread tail might contain a stop. Use the same fail-safe
+         * path as a lost safety FIFO entry, without inventing a CAN frame. */
+        mock_can_mark_safety_loss(ROV_NODE_CONTROL_BOARD);
+        mock_can_mark_safety_loss(ROV_NODE_POWER_SLAB);
+        fprintf(stderr, "SIL Bridge: unread handoff backlog, latching simulated safety stop\n");
+    }
+    CLOSE_SOCKET(fd);
+}
+
 typedef enum { SIL_MODE_LOGICAL, SIL_MODE_REALTIME } sil_scheduler_mode_t;
 
 static bool parse_number(const char *arg, int min_value, int max_value, int *result) {
@@ -334,8 +415,7 @@ int main(int argc, char **argv) {
 
     socket_t client_fd = INVALID_SOCKET;
     uint32_t cycle_count = 0;
-    uint8_t rx_stream_buf[sizeof(sil_can_packet_t) * 4];
-    size_t rx_stream_len = 0;
+    sil_input_t input = {0};
 
     static uint32_t s_last_tx_env = 0;
     static uint32_t s_last_tx_pwr = 0;
@@ -358,10 +438,10 @@ int main(int argc, char **argv) {
             CLOSE_SOCKET(new_client);
         } else if (!IS_INVALID_SOCKET(new_client)) {
             if (!IS_INVALID_SOCKET(client_fd)) {
-                CLOSE_SOCKET(client_fd);
+                retire_client(client_fd, &input);
             }
             client_fd = new_client;
-            rx_stream_len = 0;
+            input.len = 0;
             s_env_initial_sent = false;
             s_pwr_initial_sent = false;
             char peer[INET_ADDRSTRLEN];
@@ -375,60 +455,11 @@ int main(int argc, char **argv) {
 
         /* 2. Read any incoming CAN packets from companion client */
         if (!IS_INVALID_SOCKET(client_fd)) {
-            int bytes_read = recv(client_fd, (char *)(rx_stream_buf + rx_stream_len),
-                                  (int)(sizeof(rx_stream_buf) - rx_stream_len), 0);
-            if (bytes_read > 0) {
-                rx_stream_len += (size_t)bytes_read;
-                while (rx_stream_len >= sizeof(sil_can_packet_t)) {
-                    sil_can_packet_t pkt;
-                    memcpy(&pkt, rx_stream_buf, sizeof(pkt));
-                    if (pkt.magic == SIL_MAGIC_HEADER || pkt.magic == SIL_MAGIC_HEADER_LEGACY) {
-                        /* Security: Validate payload length to prevent buffer over-read */
-                        if (pkt.len > 64) {
-                            printf(
-                                "SIL Bridge: WARNING: Dropped malformed packet with length %u (exceeds maximum 64)\n",
-                                pkt.len);
-                            fflush(stdout);
-                            memmove(rx_stream_buf, rx_stream_buf + 1, rx_stream_len - 1);
-                            rx_stream_len--;
-                            continue;
-                        }
-
-                        mock_can_set_current_node(ROV_NODE_PI_CORE);
-                        can_send(pkt.id, pkt.data, pkt.len);
-
-                        /* Log the request. Only the output snapshot confirms its effect. */
-                        if (!quiet && pkt.id == ROV_CAN_ID_THRUSTER_CMD && pkt.len >= 16) {
-                            int16_t throttles[ROV_NUM_THRUSTERS];
-                            memcpy(throttles, pkt.data, sizeof(throttles));
-                            printf("[SIL CAN-RX] ID=0x%03X (THRUSTER_CMD) -> Throttles: [%d, %d, %d, %d, %d, %d, "
-                                   "%d, %d]\n",
-                                   pkt.id, throttles[0], throttles[1], throttles[2], throttles[3], throttles[4],
-                                   throttles[5], throttles[6], throttles[7]);
-                            fflush(stdout);
-                        } else if (!quiet && pkt.id == ROV_CAN_ID_SOLENOID_CMD && pkt.len >= 2) {
-                            /* The payload begins at byte 9, which can be unaligned. */
-                            unsigned mask = pkt.data[0] | ((unsigned)pkt.data[1] << 8);
-                            printf("[SIL CAN-RX] ID=0x%03X (SOLENOID_CMD) -> Mask: 0x%04X\n", pkt.id, mask);
-                            fflush(stdout);
-                        } else if (pkt.id == ROV_CAN_ID_EMERGENCY_BREAK) {
-                            printf("[SIL CAN-RX] ID=0x%03X (EMERGENCY_BREAK) request received\n", pkt.id);
-                            fflush(stdout);
-                        }
-
-                        size_t consumed = sizeof(sil_can_packet_t);
-                        memmove(rx_stream_buf, rx_stream_buf + consumed, rx_stream_len - consumed);
-                        rx_stream_len -= consumed;
-                    } else {
-                        memmove(rx_stream_buf, rx_stream_buf + 1, rx_stream_len - 1);
-                        rx_stream_len--;
-                    }
-                }
-            } else if (bytes_read == 0) {
+            if (read_client_frames(client_fd, &input, false, quiet) == 0) {
                 /* Disconnected */
                 CLOSE_SOCKET(client_fd);
                 client_fd = INVALID_SOCKET;
-                rx_stream_len = 0;
+                input.len = 0;
                 printf("SIL Bridge: Client disconnected, waiting for reconnection...\n");
                 fflush(stdout);
                 if (max_cycles > 0) {

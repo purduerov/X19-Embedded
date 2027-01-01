@@ -38,6 +38,9 @@ void mock_can_reset(void);
 /** Limit the current node's ordinary FIFO to the three STM32 FDCAN slots. */
 void mock_can_use_fdcan_depth(void);
 
+/** Report possible safety traffic loss without manufacturing a stop payload. */
+void mock_can_mark_safety_loss(rov_node_id_t target_node);
+
 /**
  * @brief Set which node context is currently executing (Node 1, Node 2, Node 3, or Pi Core).
  */

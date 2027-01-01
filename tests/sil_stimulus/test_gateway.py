@@ -66,6 +66,45 @@ class TestGateway(unittest.TestCase):
             self.assertTrue(snapshots)
             self.assertTrue(snapshots[-1][1], "No simulated brake latch after --estop")
 
+    def test_replacement_preserves_stops_queued_by_previous_client(self):
+        ordinary = can.pack_sil_can_frame(*self.FORWARD)
+        emergency = can.pack_sil_can_frame(can.CAN_ID_EMERGENCY_BREAK, can.EMERGENCY_FRAME)
+        fault = can.pack_sil_can_frame(can.CAN_ID_EFUSE_FAULT_ALERT, can.EFUSE_SIGNATURE)
+        cases = (
+            ("one packet", b"", emergency),
+            ("split fault", fault[:20], fault[20:]),
+            ("behind commands", b"", ordinary * 5 + emergency),
+            ("past the handoff budget", b"", ordinary * 64 + emergency),
+        )
+        for name, prefix, tail in cases:
+            with self.subTest(name=name), SilServerProcess(self.server) as engine:
+                with engine.connect_socket() as previous:
+                    previous.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    if prefix:
+                        previous.sendall(prefix)
+                    # The first snapshot proves the old connection was accepted.
+                    # Replace it immediately after writing, without a grace period.
+                    self.assertTrue(previous.recv(1))
+                    previous.sendall(tail)
+                    with engine.connect_socket() as observer:
+                        snapshots = [can.unpack_sil_output_status(data, validate=True)
+                                     for mid, data in recv_frames(observer, 0.25)
+                                     if mid == can.CAN_ID_SIL_OUTPUT_STATUS]
+                self.assertTrue(snapshots, engine.failure_report())
+                self.assertTrue(snapshots[0][1], engine.failure_report())
+
+    def test_replacement_does_not_join_partial_packets_across_clients(self):
+        emergency = can.pack_sil_can_frame(can.CAN_ID_EMERGENCY_BREAK, can.EMERGENCY_FRAME)
+        with SilServerProcess(self.server) as engine, engine.connect_socket() as previous:
+            previous.sendall(emergency[:20])
+            self.assertTrue(previous.recv(1))
+            with engine.connect_socket() as observer:
+                observer.sendall(emergency[20:])
+                snapshots = [can.unpack_sil_output_status(data, validate=True)
+                             for mid, data in recv_frames(observer, 0.25) if mid == can.CAN_ID_SIL_OUTPUT_STATUS]
+            self.assertTrue(snapshots, engine.failure_report())
+            self.assertFalse(any(snapshot[1] for snapshot in snapshots), engine.failure_report())
+
     def test_unavailable_endpoint_fails_for_stop_and_monitor(self):
         # The port is reserved by this test but never listens.
         for args in (("--estop",), ("--cycles", "1")):
