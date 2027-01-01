@@ -710,7 +710,21 @@ static void test_power_fault_during_bus_off(void) {
     assert(power_sequence_get_state() == PWR_SEQ_FAULT);
 }
 
+static void test_dropped_safety_frame_blocks_converter_enable(void) {
+    app_reach_stagger(0U);
+    const uint8_t invalid[] = {0U, 0U};
+    const uint8_t stop[] = {0xEF, 0x01};
+    for (unsigned i = 0; i < 3U; ++i)
+        assert(mock_can_inject_rx(ROV_CAN_ID_EFUSE_FAULT_ALERT, invalid, sizeof(invalid)));
+    assert(!mock_can_inject_rx(ROV_CAN_ID_EFUSE_FAULT_ALERT, stop, sizeof(stop)));
+    mock_bsp_advance_time_ms(50U);
+    node3_app_step();
+    assert(power_sequence_get_state() == PWR_SEQ_FAULT);
+    assert(mock_bsp_power_brick_enable_count() == 0U);
+}
+
 int main(void) {
+    test_dropped_safety_frame_blocks_converter_enable();
     test_unread_stop_blocks_converter_enable();
     test_app_stagger_across_rollover();
     test_stop_arriving_during_power_sample();

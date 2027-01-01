@@ -143,6 +143,10 @@ void node2_app_step(void) {
         }
         if (result == CAN_POLL_IGNORED)
             continue;
+        if (result == CAN_POLL_SAFETY_LOST) {
+            node2_latch_emergency();
+            continue;
+        }
         if (result != CAN_POLL_FRAME)
             break;
         if (rx_len >= 2U && ((rx_id == ROV_CAN_ID_EMERGENCY_BREAK && rx_data[0] == 0xAA && rx_data[1] == 0x55) ||
@@ -198,7 +202,7 @@ void node2_app_step(void) {
         }
     }
 
-    /* A failed read or exhausted budget can leave a stop behind motion.
+    /* A lost frame, failed read or exhausted budget can hide a release.
      * Invalidate the whole batch. Discard further motion until both FIFOs
      * are observed empty online, including across arming and recovery. */
     g_discard_queued_motion = !drained || g_can_recovery.offline;

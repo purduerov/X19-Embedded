@@ -858,7 +858,52 @@ static void test_stop_has_space_even_when_the_command_fifo_is_full(void) {
     }
 }
 
+static void test_dropped_release_invalidates_the_batch(void) {
+    setup();
+    node2_app_init();
+    complete_esc_arming();
+    mock_can_use_fdcan_depth();
+    const uint8_t thrust[sizeof(rov_thruster_cmd_t)] = {0x58U, 0x02U};
+    const uint8_t valve[sizeof(rov_solenoid_cmd_t)] = {1U};
+    const uint8_t release[sizeof(rov_solenoid_cmd_t)] = {0U};
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+    assert(!mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, release, sizeof(release)));
+    mock_bsp_advance_time_ms(10U);
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_history() == 0U);
+    assert(mock_bsp_get_pwm_us(0U) == ROV_PWM_STOP_US);
+    assert(!mock_bsp_is_emergency_brake_tripped());
+
+    /* A clean drain, then a new heartbeat and command, can resume operation. */
+    node2_app_step();
+    assert(mock_can_inject_rx(ROV_CAN_ID_THRUSTER_CMD, thrust, sizeof(thrust)));
+    assert(mock_can_inject_rx(ROV_CAN_ID_SOLENOID_CMD, valve, sizeof(valve)));
+    mock_bsp_advance_time_ms(10U);
+    node2_app_step();
+    assert(mock_bsp_get_solenoid_mask() == 1U);
+    assert(mock_bsp_get_pwm_us(0U) > ROV_PWM_STOP_US);
+}
+
+static void test_dropped_safety_frame_latches(void) {
+    setup();
+    node2_app_init();
+    complete_esc_arming();
+    const uint8_t invalid[] = {0U, 0U};
+    const uint8_t stop[] = {0xAA, 0x55};
+    for (unsigned i = 0; i < 3U; ++i)
+        assert(mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, invalid, sizeof(invalid)));
+    assert(!mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, stop, sizeof(stop)));
+    node2_app_step();
+    assert(mock_bsp_is_emergency_brake_tripped());
+    node2_app_step();
+    assert(mock_bsp_is_emergency_brake_tripped());
+}
+
 int main(void) {
+    test_dropped_release_invalidates_the_batch();
+    test_dropped_safety_frame_latches();
     test_full_receive_budget_cannot_hide_a_release();
     test_valve_writes_wait_for_the_receive_batch();
     test_receive_failure_clears_motion_and_discards_backlog();

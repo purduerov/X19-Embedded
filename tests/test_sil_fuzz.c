@@ -245,6 +245,7 @@ static void test_invalid_bus_arguments_preserve_queued_stops(void) {
     }
     assert(!mock_can_inject_rx(ROV_CAN_ID_EMERGENCY_BREAK, stop, sizeof(stop)));
     mock_can_set_bus_off(true);
+    assert(can_poll(&id, received, &len) == CAN_POLL_SAFETY_LOST);
     for (unsigned i = 0; i < 3U; ++i) {
         assert(can_receive(&id, received, &len));
         assert(id == ROV_CAN_ID_EMERGENCY_BREAK && len == sizeof(stop));

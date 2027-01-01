@@ -113,6 +113,10 @@ static bool node3_poll_stops(void) {
         can_poll_result_t result = can_poll(&id, data, &len);
         if (result == CAN_POLL_IGNORED)
             continue;
+        if (result == CAN_POLL_SAFETY_LOST) {
+            power_sequence_emergency_stop();
+            return false;
+        }
         if (result != CAN_POLL_FRAME) {
             return result == CAN_POLL_EMPTY;
         }

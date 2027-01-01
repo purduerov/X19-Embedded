@@ -35,6 +35,9 @@ typedef struct {
  */
 void mock_can_reset(void);
 
+/** Limit the current node's ordinary FIFO to the three STM32 FDCAN slots. */
+void mock_can_use_fdcan_depth(void);
+
 /**
  * @brief Set which node context is currently executing (Node 1, Node 2, Node 3, or Pi Core).
  */

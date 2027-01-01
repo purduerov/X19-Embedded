@@ -131,8 +131,23 @@ can_poll_result_t can_poll(uint32_t *id, uint8_t *data, uint8_t *len) {
     if (fill_level == 0U) {
         fifo = HAL_FDCAN_RX_FIFO_0;
         HAL_FDCAN_GetRxFifoFillLevel(g_hfdcan1, fifo, &fill_level);
-        if (fill_level == 0U)
-            return CAN_POLL_EMPTY;
+    }
+
+    /* IR is write-one-to-clear. Only acknowledge the loss being reported.
+     * Preserve queued stops ahead of ordinary loss. Never certify a clean
+     * drain if a release may have been dropped. */
+    FDCAN_GlobalTypeDef *bus = (FDCAN_GlobalTypeDef *)(uintptr_t)g_hfdcan1->instance;
+    const uint32_t flags = bus->IR;
+    if (flags & HAL_FDCAN_FLAG_RX_FIFO_1_MSG_LOST) {
+        bus->IR = HAL_FDCAN_FLAG_RX_FIFO_1_MSG_LOST;
+        return CAN_POLL_SAFETY_LOST;
+    }
+    if (fill_level == 0U) {
+        if (flags & HAL_FDCAN_FLAG_RX_FIFO_0_MSG_LOST) {
+            bus->IR = HAL_FDCAN_FLAG_RX_FIFO_0_MSG_LOST;
+            return CAN_POLL_ERROR;
+        }
+        return CAN_POLL_EMPTY;
     }
 
     hal_fdcan_rx_header_t rx_header;

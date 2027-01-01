@@ -13,12 +13,14 @@ typedef struct {
     mock_can_frame_t queue[MOCK_CAN_QUEUE_SIZE];
     uint8_t head;
     uint8_t count;
+    bool lost;
 } mock_can_fifo_t;
 
 typedef struct {
     mock_can_fifo_t normal;
     mock_can_fifo_t safety;
     can_rx_mode_t rx_mode;
+    bool fdcan_depth;
     bool is_bus_off;
     bool rx_fail;
     unsigned reads_until_failure;
@@ -64,6 +66,10 @@ rov_node_id_t mock_can_get_current_node(void) {
     return g_current_node;
 }
 
+void mock_can_use_fdcan_depth(void) {
+    g_nodes[node_to_index(g_current_node)].fdcan_depth = true;
+}
+
 static bool enqueue_node_frame(uint8_t node_idx, const mock_can_frame_t *frame) {
     mock_node_bus_state_t *st = &g_nodes[node_idx];
     if (st->is_bus_off)
@@ -79,9 +85,11 @@ static bool enqueue_node_frame(uint8_t node_idx, const mock_can_frame_t *frame) 
         else if (i == ROV_CONTROL_FILTER_COUNT || st->rx_mode == CAN_RX_SAFETY_ONLY)
             return false;
     }
-    /* The FDCAN safety FIFO has three slots. Keep the existing SIL depth for normal traffic. */
-    if (fifo->count >= (fifo == &st->safety ? 3U : MOCK_CAN_QUEUE_SIZE))
+    /* Keep the larger queue available for the receive budget stress tests. */
+    if (fifo->count >= (fifo == &st->safety || st->fdcan_depth ? 3U : MOCK_CAN_QUEUE_SIZE)) {
+        fifo->lost = true;
         return false;
+    }
     fifo->queue[(fifo->head + fifo->count) % MOCK_CAN_QUEUE_SIZE] = *frame;
     ++fifo->count;
     return true;
@@ -249,8 +257,16 @@ can_poll_result_t can_poll(uint32_t *id, uint8_t *data, uint8_t *len) {
     uint8_t cur_idx = node_to_index(g_current_node);
     mock_node_bus_state_t *st = &g_nodes[cur_idx];
     /* Stops take priority even when reading a backlog during bus-off. */
+    if (st->safety.lost) {
+        st->safety.lost = false;
+        return CAN_POLL_SAFETY_LOST;
+    }
     mock_can_fifo_t *fifo = st->safety.count ? &st->safety : &st->normal;
     if (fifo->count == 0) {
+        if (st->normal.lost) {
+            st->normal.lost = false;
+            return CAN_POLL_ERROR;
+        }
         return CAN_POLL_EMPTY;
     }
     if (st->rx_fail) {

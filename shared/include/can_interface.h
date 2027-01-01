@@ -58,10 +58,11 @@ bool can_send(uint32_t id, const uint8_t *data, uint8_t len);
 bool can_send_emergency(uint32_t id, const uint8_t *data, uint8_t len);
 
 typedef enum {
-    CAN_POLL_EMPTY,   /**< Both receive queues were observed empty. */
-    CAN_POLL_FRAME,   /**< A standard data frame was delivered. */
-    CAN_POLL_IGNORED, /**< A rejected entry was consumed. Keep polling within the budget. */
-    CAN_POLL_ERROR    /**< A pending frame could not be read, or the arguments were invalid. */
+    CAN_POLL_EMPTY,      /**< Both receive queues were observed empty. */
+    CAN_POLL_FRAME,      /**< A standard data frame was delivered. */
+    CAN_POLL_IGNORED,    /**< A rejected entry was consumed. Keep polling within the budget. */
+    CAN_POLL_ERROR,      /**< Lost ordinary traffic, failed read or invalid arguments. Invalidate this batch. */
+    CAN_POLL_SAFETY_LOST /**< A lost safety frame could have been a stop. Latch the emergency. */
 } can_poll_result_t;
 
 /**

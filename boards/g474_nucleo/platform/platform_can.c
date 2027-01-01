@@ -93,15 +93,30 @@ bool can_send_emergency(uint32_t id, const uint8_t *data, uint8_t len) {
 }
 
 can_poll_result_t can_poll(uint32_t *id, uint8_t *data, uint8_t *len) {
-    if (!id || !data || !len) {
+    if (!hfdcan1.Instance || !id || !data || !len) {
         return CAN_POLL_ERROR;
     }
 
     uint32_t fifo = FDCAN_RX_FIFO1;
-    if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, fifo) == 0U) {
+    uint32_t fill_level = HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, fifo);
+    if (fill_level == 0U) {
         fifo = FDCAN_RX_FIFO0;
-        if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, fifo) == 0U)
-            return CAN_POLL_EMPTY;
+        fill_level = HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, fifo);
+    }
+
+    /* Observe safety loss even under continuous load. Keep servicing
+     * queued stops before reporting an incomplete ordinary batch. */
+    const uint32_t flags = hfdcan1.Instance->IR;
+    if (flags & FDCAN_FLAG_RX_FIFO1_MESSAGE_LOST) {
+        __HAL_FDCAN_CLEAR_FLAG(&hfdcan1, FDCAN_FLAG_RX_FIFO1_MESSAGE_LOST);
+        return CAN_POLL_SAFETY_LOST;
+    }
+    if (fill_level == 0U) {
+        if (flags & FDCAN_FLAG_RX_FIFO0_MESSAGE_LOST) {
+            __HAL_FDCAN_CLEAR_FLAG(&hfdcan1, FDCAN_FLAG_RX_FIFO0_MESSAGE_LOST);
+            return CAN_POLL_ERROR;
+        }
+        return CAN_POLL_EMPTY;
     }
 
     FDCAN_RxHeaderTypeDef rx_header;
