@@ -120,6 +120,13 @@ class TestGhHardened(unittest.TestCase):
             pr_ci_status("abc", env=self.env, baseline_branch="master"),
             "red")
 
+    def test_ci_status_flags_failure_after_master_recovers(self):
+        marker(self.scratch, ".ci_red").touch()
+        marker(self.scratch, ".ci_base_recovered").touch()
+        self.assertEqual(
+            pr_ci_status("abc", env=self.env, baseline_branch="master"),
+            "red")
+
 
 class TestKept(unittest.TestCase):
     def test_get_pr_number(self):

@@ -26,7 +26,9 @@ case "$1 $2" in
   "run list")
     case "$*" in
       *"--branch"*)
-        if [ -f "$GH_LOG.ci_base_red" ]; then
+        if [ -f "$GH_LOG.ci_base_recovered" ]; then
+          echo '[{"workflowName":"CI","status":"completed","conclusion":"SUCCESS"},{"workflowName":"CI","status":"completed","conclusion":"FAILURE"}]'
+        elif [ -f "$GH_LOG.ci_base_red" ]; then
           echo '[{"workflowName":"CI","status":"completed","conclusion":"FAILURE"}]'
         else echo '[]'; fi ;;
       *)

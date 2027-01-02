@@ -177,22 +177,28 @@ def pr_ci_status(head_sha: str, cwd: Path | None = None,
     if not isinstance(runs, list) or not runs:
         return "none"
 
-    def failed_workflows(items: list) -> set:
-        return {str(r.get("workflowName", "")) for r in items
-                if str(r.get("conclusion", "")).upper() in CI_RED_CONCLUSIONS}
+    def latest_failed_workflows(items: list) -> set:
+        latest: dict[str, str] = {}
+        for r in items:
+            wf = str(r.get("workflowName", ""))
+            status = str(r.get("status", "")).lower()
+            if status in CI_PENDING_STATUSES or wf in latest:
+                continue
+            latest[wf] = str(r.get("conclusion", "")).upper()
+        return {wf for wf, concl in latest.items() if concl in CI_RED_CONCLUSIONS}
 
-    pr_failed = failed_workflows(runs)
+    pr_failed = latest_failed_workflows(runs)
 
     baseline_failed: set = set()
     if baseline_branch:
         rc2, out2, _ = gh(["run", "list", "--branch", baseline_branch,
-                           "--json", "workflowName,conclusion", "--limit", "10"],
+                           "--json", "workflowName,status,conclusion", "--limit", "10"],
                           cwd=cwd, env=env)
         if rc2 == 0:
             try:
                 base_runs = json.loads(out2)
                 if isinstance(base_runs, list):
-                    baseline_failed = failed_workflows(base_runs)
+                    baseline_failed = latest_failed_workflows(base_runs)
             except json.JSONDecodeError:
                 pass
 
